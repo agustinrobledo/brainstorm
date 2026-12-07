@@ -1,0 +1,357 @@
+use crate::{
+    CLAIM_TIMEOUT_SECS, Edge, Graph, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Shot,
+};
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// One SQLite file is the single source of truth shared by the app and the MCP
+/// server. SQLite serializes the writers; readers notice foreign commits through
+/// `data_version`.
+pub struct Store {
+    conn: Connection,
+    dir: PathBuf,
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS nodes (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('note','link')),
+    title TEXT NOT NULL DEFAULT '',
+    title_is_placeholder INTEGER NOT NULL DEFAULT 0,
+    body TEXT NOT NULL DEFAULT '',
+    url TEXT,
+    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+    shot_state TEXT CHECK (shot_state IN ('pending','capturing','ready','failed')),
+    shot_detail TEXT,
+    shot_claimed_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS edges (
+    src TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    dst TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    label TEXT,
+    PRIMARY KEY (src, dst)
+);
+";
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+impl Store {
+    pub fn open_default() -> Result<Self> {
+        Self::open(&crate::data_dir())
+    }
+
+    pub fn open(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir.join("shots"))?;
+        let conn = Connection::open(dir.join("brain.db"))
+            .with_context(|| format!("opening {}", dir.display()))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn, dir: dir.to_path_buf() })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn shot_path(&self, id: &NodeId) -> PathBuf {
+        self.dir.join("shots").join(format!("{id}.png"))
+    }
+
+    /// Changes whenever another connection commits. Poll it to detect edits made
+    /// by the MCP server (or a second app window).
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
+    pub fn graph(&self) -> Result<Graph> {
+        let mut stmt = self.conn.prepare(&format!("{SELECT_NODE} ORDER BY created_at"))?;
+        let nodes = stmt.query_map([], row_to_node)?.collect::<Result<_, _>>()?;
+        let mut stmt = self.conn.prepare("SELECT src, dst, label FROM edges")?;
+        let edges = stmt
+            .query_map([], |r| {
+                Ok(Edge { from: NodeId(r.get(0)?), to: NodeId(r.get(1)?), label: r.get(2)? })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(Graph { nodes, edges })
+    }
+
+    pub fn node(&self, id: &NodeId) -> Result<Option<Node>> {
+        Ok(self
+            .conn
+            .query_row(&format!("{SELECT_NODE} WHERE id = ?1"), [&id.0], row_to_node)
+            .optional()?)
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Node>> {
+        let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+        let mut stmt = self.conn.prepare(&format!(
+            "{SELECT_NODE} WHERE title LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' \
+             OR url LIKE ?1 ESCAPE '\\' ORDER BY updated_at DESC LIMIT ?2"
+        ))?;
+        Ok(stmt
+            .query_map(params![pattern, limit as i64], row_to_node)?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// `at` is the top-left corner; `None` places the node in free space.
+    pub fn create_note(&self, title: &str, body: &str, at: Option<(f32, f32)>) -> Result<Node> {
+        let id = NodeId::new();
+        let (x, y) = match at {
+            Some(p) => p,
+            None => self.free_spot()?,
+        };
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO nodes (id, kind, title, body, x, y, w, h, created_at, updated_at) \
+             VALUES (?1, 'note', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![id.0, title, body, x, y, NOTE_SIZE.0, NOTE_SIZE.1, t],
+        )?;
+        Ok(self.node(&id)?.expect("just inserted"))
+    }
+
+    /// Creates a link node in `Pending`; a capture worker fills in the screenshot.
+    pub fn create_link(
+        &self,
+        url: &str,
+        title: Option<&str>,
+        body: &str,
+        at: Option<(f32, f32)>,
+    ) -> Result<Node> {
+        let url = normalize_url(url)?;
+        let id = NodeId::new();
+        let (x, y) = match at {
+            Some(p) => p,
+            None => self.free_spot()?,
+        };
+        let t = now();
+        let placeholder = title.is_none();
+        let title = title.map(str::to_owned).unwrap_or_else(|| host_of(&url));
+        self.conn.execute(
+            "INSERT INTO nodes (id, kind, title, title_is_placeholder, body, url, x, y, w, h, shot_state, created_at, updated_at) \
+             VALUES (?1, 'link', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10, ?10)",
+            params![id.0, title, placeholder, body, url, x, y, LINK_SIZE.0, LINK_SIZE.1, t],
+        )?;
+        Ok(self.node(&id)?.expect("just inserted"))
+    }
+
+    pub fn update_text(&self, id: &NodeId, title: Option<&str>, body: Option<&str>) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE nodes SET title = COALESCE(?2, title), body = COALESCE(?3, body), \
+             title_is_placeholder = title_is_placeholder AND ?2 IS NULL, \
+             updated_at = ?4 WHERE id = ?1",
+            params![id.0, title, body, now()],
+        )?;
+        ensure_found(n, id)
+    }
+
+    pub fn set_rect(&self, id: &NodeId, rect: Rect) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE nodes SET x = ?2, y = ?3, w = ?4, h = ?5 WHERE id = ?1",
+            params![id.0, rect.x, rect.y, rect.w, rect.h],
+        )?;
+        ensure_found(n, id)
+    }
+
+    pub fn delete_node(&self, id: &NodeId) -> Result<()> {
+        let n = self.conn.execute("DELETE FROM nodes WHERE id = ?1", [&id.0])?;
+        let _ = std::fs::remove_file(self.shot_path(id));
+        ensure_found(n, id)
+    }
+
+    /// Idempotent: connecting twice updates the label.
+    pub fn connect(&self, from: &NodeId, to: &NodeId, label: Option<&str>) -> Result<()> {
+        if from == to {
+            bail!("cannot connect a node to itself");
+        }
+        self.conn.execute(
+            "INSERT INTO edges (src, dst, label) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (src, dst) DO UPDATE SET label = excluded.label",
+            params![from.0, to.0, label],
+        )?;
+        Ok(())
+    }
+
+    pub fn disconnect(&self, from: &NodeId, to: &NodeId) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM edges WHERE (src = ?1 AND dst = ?2) OR (src = ?2 AND dst = ?1)",
+            params![from.0, to.0],
+        )?;
+        Ok(())
+    }
+
+    /// Re-queues a link capture (e.g. the user hit "retry").
+    pub fn recapture(&self, id: &NodeId) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE nodes SET shot_state = 'pending', shot_detail = NULL, shot_claimed_at = NULL \
+             WHERE id = ?1 AND kind = 'link'",
+            [&id.0],
+        )?;
+        ensure_found(n, id)
+    }
+
+    /// Atomically claims one pending (or stale) capture. Safe with many workers in
+    /// many processes: the UPDATE is the compare-and-swap.
+    pub fn claim_capture(&self) -> Result<Option<(NodeId, String)>> {
+        let t = now();
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE nodes SET shot_state = 'capturing', shot_claimed_at = ?1 \
+                 WHERE id = (SELECT id FROM nodes WHERE kind = 'link' AND \
+                   (shot_state = 'pending' OR (shot_state = 'capturing' AND shot_claimed_at < ?2)) \
+                   ORDER BY created_at LIMIT 1) \
+                 RETURNING id, url",
+                params![t, t - CLAIM_TIMEOUT_SECS],
+                |r| Ok((NodeId(r.get(0)?), r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// `title` replaces the placeholder (the host) only if the user has not renamed it.
+    pub fn finish_capture(
+        &self,
+        id: &NodeId,
+        result: std::result::Result<PathBuf, String>,
+        title: Option<&str>,
+    ) -> Result<()> {
+        let (state, detail) = match result {
+            Ok(p) => ("ready", p.to_string_lossy().into_owned()),
+            Err(e) => ("failed", e),
+        };
+        self.conn.execute(
+            "UPDATE nodes SET shot_state = ?2, shot_detail = ?3, shot_claimed_at = NULL, \
+             updated_at = ?5, \
+             title = CASE WHEN title_is_placeholder AND ?4 IS NOT NULL THEN ?4 ELSE title END, \
+             title_is_placeholder = title_is_placeholder AND ?4 IS NULL \
+             WHERE id = ?1 AND shot_state = 'capturing'",
+            params![id.0, state, detail, title, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Below the lowest node, aligned with the leftmost one: new nodes never cover old ones.
+    fn free_spot(&self) -> Result<(f32, f32)> {
+        let (min_x, max_y): (Option<f64>, Option<f64>) =
+            self.conn.query_row("SELECT MIN(x), MAX(y + h) FROM nodes", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        Ok(match (min_x, max_y) {
+            (Some(x), Some(y)) => (x as f32, y as f32 + 40.0),
+            _ => (0.0, 0.0),
+        })
+    }
+}
+
+const SELECT_NODE: &str = "SELECT id, kind, title, body, url, x, y, w, h, shot_state, shot_detail, \
+                           created_at, updated_at FROM nodes";
+
+fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
+    let kind: String = r.get(1)?;
+    let kind = match kind.as_str() {
+        "link" => {
+            let state: Option<String> = r.get(9)?;
+            let detail: Option<String> = r.get(10)?;
+            let shot = match (state.as_deref(), detail) {
+                (Some("ready"), Some(p)) => Shot::Ready { path: PathBuf::from(p) },
+                (Some("failed"), d) => Shot::Failed { error: d.unwrap_or_default() },
+                (Some("capturing"), _) => Shot::Capturing,
+                _ => Shot::Pending,
+            };
+            NodeKind::Link { url: r.get(4)?, shot }
+        }
+        _ => NodeKind::Note,
+    };
+    Ok(Node {
+        id: NodeId(r.get(0)?),
+        kind,
+        title: r.get(2)?,
+        body: r.get(3)?,
+        rect: Rect { x: r.get(5)?, y: r.get(6)?, w: r.get(7)?, h: r.get(8)? },
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+    })
+}
+
+fn ensure_found(rows: usize, id: &NodeId) -> Result<()> {
+    if rows == 0 {
+        bail!("node {id} not found");
+    }
+    Ok(())
+}
+
+fn normalize_url(url: &str) -> Result<String> {
+    let url = url.trim();
+    if url.is_empty() || url.contains(char::is_whitespace) {
+        bail!("not a url: {url:?}");
+    }
+    Ok(if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_owned()
+    } else {
+        format!("https://{url}")
+    })
+}
+
+fn host_of(url: &str) -> String {
+    url.trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or(url)
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        (dir, s)
+    }
+
+    #[test]
+    fn notes_edges_and_cascade() {
+        let (_d, s) = store();
+        let a = s.create_note("Rust", "ownership", None).unwrap();
+        let b = s.create_note("GPUI", "", None).unwrap();
+        assert_eq!(b.rect.y, a.rect.y + a.rect.h + 40.0);
+        s.connect(&a.id, &b.id, Some("uses")).unwrap();
+        s.connect(&a.id, &b.id, Some("built with")).unwrap();
+        let g = s.graph().unwrap();
+        assert_eq!(g.edges, vec![Edge { from: a.id.clone(), to: b.id.clone(), label: Some("built with".into()) }]);
+        s.delete_node(&b.id).unwrap();
+        assert!(s.graph().unwrap().edges.is_empty());
+        assert_eq!(s.search("owner", 10).unwrap()[0].title, "Rust");
+    }
+
+    #[test]
+    fn capture_claim_is_exclusive_and_renames_placeholder_title() {
+        let (d, s) = store();
+        let other = Store::open(d.path()).unwrap();
+        let link = s.create_link("example.com/page", None, "", None).unwrap();
+        assert_eq!(link.title, "example.com");
+        assert_eq!(s.claim_capture().unwrap(), Some((link.id.clone(), "https://example.com/page".into())));
+        assert_eq!(other.claim_capture().unwrap(), None);
+        s.finish_capture(&link.id, Ok("/tmp/x.png".into()), Some("Example Domain")).unwrap();
+        let n = other.node(&link.id).unwrap().unwrap();
+        assert_eq!(n.title, "Example Domain");
+        assert_eq!(n.kind, NodeKind::Link { url: "https://example.com/page".into(), shot: Shot::Ready { path: "/tmp/x.png".into() } });
+    }
+
+    #[test]
+    fn data_version_sees_foreign_commits() {
+        let (d, s) = store();
+        let other = Store::open(d.path()).unwrap();
+        let v = s.data_version().unwrap();
+        other.create_note("from mcp", "", None).unwrap();
+        assert_ne!(s.data_version().unwrap(), v);
+    }
+}
