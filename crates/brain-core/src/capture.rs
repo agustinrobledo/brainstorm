@@ -31,8 +31,10 @@ fn which(bin: &Path) -> bool {
 /// Renders `url` with headless Chrome into a 1280x800 PNG at `out`.
 pub fn capture_page(url: &str, out: &Path) -> Result<()> {
     let tmp = out.with_extension("tmp.png");
-    let profile = std::env::temp_dir().join(format!("brain-chrome-{}", std::process::id()));
-    let status = Command::new(chrome()?)
+    // One profile per capture: concurrent Chromes on one profile exit with code 21.
+    let stem = out.file_stem().unwrap_or_default().to_string_lossy();
+    let profile = std::env::temp_dir().join(format!("brain-chrome-{stem}"));
+    let output = Command::new(chrome()?)
         .args([
             "--headless=new",
             "--disable-gpu",
@@ -46,11 +48,15 @@ pub fn capture_page(url: &str, out: &Path) -> Result<()> {
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg(format!("--screenshot={}", tmp.display()))
         .arg(url)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-    if !status.success() || !tmp.exists() {
-        bail!("chrome exited with {status}");
+        .output();
+    let _ = std::fs::remove_dir_all(&profile);
+    let output = output?;
+    if !tmp.exists() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        match stderr.lines().find_map(|l| l.split("Page load failed: ").nth(1)) {
+            Some(reason) => bail!("page load failed: {reason}"),
+            None => bail!("chrome produced no screenshot ({})", output.status),
+        }
     }
     std::fs::rename(&tmp, out)?;
     Ok(())
