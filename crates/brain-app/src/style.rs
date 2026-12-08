@@ -34,6 +34,39 @@ pub mod radius {
     pub const M: f32 = 11.0;
 }
 
+/// The theme's motion: `animation` in GUI.md.
+pub mod motion {
+    use std::time::Duration;
+
+    /// Controls, menus and small popovers.
+    pub const SMALL: Duration = Duration::from_millis(200);
+    /// Dialog-sized surfaces.
+    pub const LARGE: Duration = Duration::from_millis(360);
+    const LARGE_EASING: [f32; 4] = [0.22, 1.0, 0.36, 1.0];
+
+    /// The Large curve: how far along a move is when `t` of its time has passed.
+    pub fn large(t: f32) -> f32 {
+        let [x1, y1, x2, y2] = LARGE_EASING;
+        let bezier = |a: f32, b: f32, s: f32| {
+            let r = 1.0 - s;
+            3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
+        };
+        // The curve's x only grows with its parameter: bisect for the one at `t`.
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..20 {
+            let mid = (low + high) / 2.0;
+            if bezier(x1, x2, mid) < t { low = mid } else { high = mid }
+        }
+        // Bisection stops just short of a parameter of 0 or 1.
+        if t <= 0.0 || t >= 1.0 { t.clamp(0.0, 1.0) } else { bezier(y1, y2, (low + high) / 2.0) }
+    }
+}
+
+/// Thickness of the line that marks where a dragged block lands.
+pub const DROP_LINE: f32 = 2.0;
+/// How solid a block's preview is while it is dragged.
+pub const DRAG_OPACITY: f32 = 0.8;
+
 /// A body text style: size and its paired line height. Letter spacing is
 /// part of the theme but GPUI has no tracking control.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -359,6 +392,7 @@ pub const ICON_MOON: &str = "icons/moon.svg";
 pub const ICON_CIRCLE_HALF: &str = "icons/circle-half.svg";
 pub const ICON_CHECK: &str = "icons/check.svg";
 pub const ICON_FILE: &str = "icons/file.svg";
+pub const ICON_DOTS_SIX_VERTICAL: &str = "icons/dots-six-vertical.svg";
 
 const ICONS: &[(&str, &[u8])] = &[
     (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
@@ -372,6 +406,7 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_CIRCLE_HALF, include_bytes!("../assets/icons/circle-half.svg")),
     (ICON_CHECK, include_bytes!("../assets/icons/check.svg")),
     (ICON_FILE, include_bytes!("../assets/icons/file.svg")),
+    (ICON_DOTS_SIX_VERTICAL, include_bytes!("../assets/icons/dots-six-vertical.svg")),
 ];
 
 impl AssetSource for Assets {
