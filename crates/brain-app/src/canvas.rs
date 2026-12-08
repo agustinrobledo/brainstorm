@@ -14,17 +14,18 @@ use crate::style::{self, Typography as _, len, radius, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
-    Edge, Graph, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Store,
+    Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Store,
     run_capture_worker,
 };
 use gpui::{
-    App, Bounds, Context, CursorStyle, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    App, Bounds, ClipboardEntry, Context, CursorStyle, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, Styled as _,
     Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::input::{Escape, MoveDown, MoveUp};
 use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +41,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 const DRAG_THRESHOLD: f32 = 3.0;
 const GRID_STEP: f32 = 24.0;
+/// Clear space between nodes created side by side from one drop.
+const FILE_ROW_GAP: f32 = 40.0;
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -458,30 +461,75 @@ impl Canvas {
         });
     }
 
+    /// Clipboard image bytes become an image, copied files become what a drop
+    /// of them would, an image's url downloads it, any other url is a link,
+    /// and other text is a note.
     fn paste(&mut self, _: &PasteClipboard, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
-        let text = text.trim();
-        if text.is_empty() {
-            return;
-        }
+        let Some(item) = cx.read_from_clipboard() else { return };
         let viewport = Bounds::new(Point::default(), window.viewport_size());
         let mouse = window.mouse_position();
         let anchor = if viewport.contains(&mouse) { mouse } else { viewport.center() };
         let center = self.camera.to_world(anchor);
         let top_left = |(w, h): (f32, f32)| Some((center.x - w / 2.0, center.y - h / 2.0));
-        let created = if is_url(text) {
-            self.store.create_link(text, None, "", top_left(LINK_SIZE))
+
+        let image = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(image),
+            _ => None,
+        });
+        let files = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::ExternalPaths(paths) => Some(paths),
+            _ => None,
+        });
+        let text = item.text().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        let created = if let Some(image) = image {
+            self.store.create_image(&image.bytes, image.format.extension(), top_left(IMAGE_SIZE))
+        } else if let Some(files) = files {
+            return self.add_files(files.paths(), center, window, cx);
+        } else if let Some(text) = text {
+            if is_url(&text) && image_extension(&text).is_some() {
+                self.store.create_image_url(&text, top_left(IMAGE_SIZE))
+            } else if is_url(&text) {
+                self.store.create_link(&text, None, "", top_left(LINK_SIZE))
+            } else {
+                self.store.create_note("", &text, top_left(NOTE_SIZE))
+            }
         } else {
-            self.store.create_note("", text, top_left(NOTE_SIZE))
+            return;
         };
         match created {
-            Ok(node) => self.selection = BTreeSet::from([node.id]),
+            Ok(node) => self.adopt(vec![node.id], window, cx),
             Err(e) => eprintln!("brain: paste: {e:#}"),
         }
-        self.reload(window, cx);
-        if let Some(id) = self.selection.first().cloned() {
-            self.raise(&[id]);
+    }
+
+    /// Adds files from disk in a row whose top-left is `at`: pictures as
+    /// images, copied in, everything else as a reference to the file.
+    fn add_files(
+        &mut self,
+        paths: &[PathBuf],
+        at: World,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut x = at.x;
+        let mut created = Vec::new();
+        for path in paths {
+            match create_from_file(&self.store, path, (x, at.y)) {
+                Ok(node) => {
+                    x += node.rect.w + FILE_ROW_GAP;
+                    created.push(node.id);
+                }
+                Err(e) => eprintln!("brain: adding {}: {e:#}", path.display()),
+            }
         }
+        self.adopt(created, window, cx);
+    }
+
+    /// Shows nodes this view just created: loaded, selected and on top.
+    fn adopt(&mut self, created: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload(window, cx);
+        self.raise(&created);
+        self.selection = created.into_iter().collect();
     }
 
     fn fit_all(&mut self, _: &FitAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -798,6 +846,27 @@ impl Canvas {
     }
 }
 
+/// Extensions of the pictures an image node can draw. HEIC is left out: GPUI
+/// cannot decode it, so it lands as a file with a Quick Look thumbnail.
+const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "tif"];
+
+/// The picture extension a path or url ends with, lowercased.
+fn image_extension(name: &str) -> Option<String> {
+    let name = name.split(['?', '#']).next()?;
+    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    IMAGE_EXTENSIONS.contains(&extension.as_str()).then_some(extension)
+}
+
+fn create_from_file(store: &Store, path: &Path, at: (f32, f32)) -> Result<Node> {
+    let image = image_extension(&path.to_string_lossy())
+        .and_then(|ext| store.create_image(&std::fs::read(path).ok()?, &ext, Some(at)).ok());
+    match image {
+        Some(node) => Ok(node),
+        // Not a picture, or one that cannot be read as its name claims.
+        None => store.create_file(path, Some(at)),
+    }
+}
+
 fn is_url(text: &str) -> bool {
     (text.starts_with("http://") || text.starts_with("https://"))
         && !text.contains(char::is_whitespace)
@@ -933,7 +1002,12 @@ impl Render for Canvas {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
-            .on_scroll(cx.listener(Self::scroll));
+            .on_scroll(cx.listener(Self::scroll))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(c.neutral_3))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                let at = this.camera.to_world(window.mouse_position());
+                this.add_files(files.paths(), at, window, cx);
+            }));
         root.interactivity().on_pinch(cx.listener(Self::pinch));
 
         root.child(backdrop)
