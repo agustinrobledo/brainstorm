@@ -14,6 +14,7 @@ use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
 use crate::bottom_bar;
+use crate::think::{self, Ask, Lens, Source, Thinker, Thought};
 use crate::top_bar;
 use crate::zen::{self, Exit, Zen};
 use crate::style::{self, Typography as _, len, radius, space, text};
@@ -21,11 +22,11 @@ use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
     Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect,
-    Store, group_rect_around, run_capture_worker,
+    Store, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, PinchEvent, Pixels, PlatformInput, Point, Render, ScrollEvent, Styled as _,
     Task, Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
@@ -45,6 +46,7 @@ actions!(
         EditSelected,
         ConnectSelected,
         GroupSelected,
+        ThinkAboutSelection,
         PasteClipboard,
         FitAll,
         TogglePalette,
@@ -61,6 +63,18 @@ const DRAG_THRESHOLD: f32 = 3.0;
 const GRID_STEP: f32 = 24.0;
 /// Clear space between nodes created side by side from one drop.
 const FILE_ROW_GAP: f32 = 40.0;
+/// Past this many sources the new notes sit by the selection without edges.
+const MAX_EDGE_SOURCES: usize = 4;
+const FAILURE_SHOWN: Duration = Duration::from_secs(6);
+
+/// Where a request to Claude is. Only one runs at a time.
+pub enum Thinking {
+    Idle,
+    /// The lens menu is open.
+    Choosing,
+    Running { lens: Lens, board: BoardId, anchor: Rect, sources: Vec<NodeId> },
+    Failed(String),
+}
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -70,6 +84,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
         KeyBinding::new("cmd-l", ConnectSelected, Some(CONTEXT)),
         KeyBinding::new("cmd-g", GroupSelected, Some(CONTEXT)),
+        KeyBinding::new("cmd-j", ThinkAboutSelection, Some(CONTEXT)),
         KeyBinding::new("cmd-v", PasteClipboard, Some(CONTEXT)),
         KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
@@ -109,6 +124,10 @@ pub struct Canvas {
     zen: Zen,
     palette: Option<Palette>,
     shortcuts_open: bool,
+    thinking: Thinking,
+    thinker: Thinker,
+    /// Clears `Thinking::Failed`; replaced with each failure so an old one cannot cut a new one short.
+    failure_timer: Option<Task<()>>,
     capture_running: Arc<AtomicBool>,
     focus: FocusHandle,
 }
@@ -181,6 +200,9 @@ impl Canvas {
             zen: Zen::Closed,
             palette: None,
             shortcuts_open: false,
+            thinking: Thinking::Idle,
+            thinker: Arc::new(think::claude),
+            failure_timer: None,
             capture_running: Arc::new(AtomicBool::new(false)),
             focus,
         };
@@ -928,6 +950,8 @@ impl Canvas {
             cx.notify();
         } else if !matches!(self.board_menu, Menu::Closed) {
             self.set_board_menu(Menu::Closed, window, cx);
+        } else if matches!(self.thinking, Thinking::Choosing) {
+            self.close_lens_menu(cx);
         } else if self.palette.is_some() {
             self.close_palette(window, cx);
         } else if self.shortcuts_open {
@@ -1001,6 +1025,127 @@ impl Canvas {
         if let Some(group) = created.first().cloned() {
             self.adopt(created, window, cx);
             self.start_editing(&group, window, cx);
+        }
+    }
+
+    /// Opens the lens menu over a non-empty selection. Does nothing while a
+    /// request is running or a field has the keyboard; a second press closes the menu.
+    fn think_about_selection(&mut self, _: &ThinkAboutSelection, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() || self.typing_in_field() || self.selection.is_empty() {
+            return;
+        }
+        self.thinking = match self.thinking {
+            Thinking::Running { .. } => return,
+            Thinking::Choosing => Thinking::Idle,
+            Thinking::Idle | Thinking::Failed(_) => Thinking::Choosing,
+        };
+        self.failure_timer = None;
+        cx.notify();
+    }
+
+    pub fn close_lens_menu(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.thinking, Thinking::Choosing) {
+            self.thinking = Thinking::Idle;
+            cx.notify();
+        }
+    }
+
+    /// Runs `lens` over the selection in the background; the answer lands in `thought`.
+    pub fn think(&mut self, lens: Lens, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.thinking, Thinking::Choosing) {
+            return;
+        }
+        self.thinking = Thinking::Idle;
+        let ids = drag_set(&self.graph.nodes, &self.selection);
+        let sources: Vec<&Node> =
+            self.graph.nodes.iter().filter(|n| ids.contains(&n.id) && n.kind != NodeKind::Group).collect();
+        let selected: Vec<Rect> =
+            self.graph.nodes.iter().filter(|n| self.selection.contains(&n.id)).map(|n| n.rect).collect();
+        let Some(anchor) = group_rect_around(&selected).filter(|_| !sources.is_empty()) else {
+            return cx.notify();
+        };
+        let ask = Ask {
+            lens,
+            sources: sources
+                .iter()
+                .map(|n| Source {
+                    title: n.title.clone(),
+                    body: n.body.clone(),
+                    link: match &n.kind {
+                        NodeKind::Link { url, .. } => Some(url.clone()),
+                        NodeKind::Image { url, .. } => url.clone(),
+                        NodeKind::File { path, .. } => Some(path.display().to_string()),
+                        NodeKind::Note | NodeKind::Group => None,
+                    },
+                })
+                .collect(),
+        };
+        self.thinking = Thinking::Running {
+            lens,
+            board: self.store.board().clone(),
+            anchor,
+            sources: sources.iter().map(|n| n.id.clone()).collect(),
+        };
+        let thinker = self.thinker.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = cx.background_executor().spawn(async move { thinker(&ask) }).await;
+            this.update_in(cx, |this, window, cx| this.thought(answer, window, cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// What Claude said: new notes beside the selection as one undo step, or a
+    /// message in the bottom bar.
+    fn thought(&mut self, answer: Result<Vec<Thought>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Thinking::Running { board, anchor, sources, .. } =
+            std::mem::replace(&mut self.thinking, Thinking::Idle)
+        else {
+            return;
+        };
+        let placed = answer.and_then(|thoughts| {
+            if &board == self.store.board() {
+                let mut error = None;
+                let created = self.record(&sources, window, cx, |store| {
+                    place(store, anchor, &thoughts, &sources).inspect_err(|e| error = Some(format!("{e:#}")))
+                        .or(Ok(Vec::new()))
+                });
+                return match error {
+                    Some(e) => Err(anyhow::anyhow!(e)),
+                    None => Ok(created),
+                };
+            }
+            // The user left the board meanwhile: write there so nothing is lost.
+            let mut store = Store::open(self.store.dir())?;
+            store.use_board(&board)?;
+            place(&store, anchor, &thoughts, &sources)?;
+            Ok(Vec::new())
+        });
+        match placed {
+            Ok(created) if created.is_empty() => {}
+            Ok(created) => self.adopt(created, window, cx),
+            Err(e) => {
+                let message = format!("{e:#}").lines().next().unwrap_or_default().to_owned();
+                self.thinking = Thinking::Failed(message);
+                self.failure_timer = Some(self.after(FAILURE_SHOWN, window, cx, |this, _, cx| {
+                    if matches!(this.thinking, Thinking::Failed(_)) {
+                        this.thinking = Thinking::Idle;
+                        cx.notify();
+                    }
+                }));
+            }
+        }
+        cx.notify();
+    }
+
+    /// What the bottom bar says about the request, if anything.
+    fn think_status(&self) -> Option<bottom_bar::Status> {
+        match &self.thinking {
+            Thinking::Running { lens, .. } => {
+                Some(bottom_bar::Status { text: format!("Claude piensa: {}…", lens.label()), failed: false })
+            }
+            Thinking::Failed(message) => Some(bottom_bar::Status { text: message.clone(), failed: true }),
+            Thinking::Idle | Thinking::Choosing => None,
         }
     }
 
@@ -1357,6 +1502,13 @@ impl Canvas {
             self.switch_board(&board, window, cx);
             return;
         }
+        if matches!(self.thinking, Thinking::Choosing)
+            && !typing
+            && keys.modifiers == Modifiers::default()
+            && let Some(lens) = Lens::for_digit(&keys.key)
+        {
+            return self.think(lens, window, cx);
+        }
         if event.keystroke.key == "space" && !typing && !self.space_held {
             self.space_held = true;
             cx.notify();
@@ -1510,6 +1662,29 @@ pub(crate) fn image_extension(name: &str) -> Option<String> {
     let name = name.split(['?', '#']).next()?;
     let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
     IMAGE_EXTENSIONS.contains(&extension.as_str()).then_some(extension)
+}
+
+/// Writes `thoughts` as notes in free spots beside `anchor`, linked from each
+/// of `sources` that still exists when there are few enough to make sense of.
+fn place(store: &Store, anchor: Rect, thoughts: &[Thought], sources: &[NodeId]) -> Result<Vec<NodeId>> {
+    let mut occupied: Vec<Rect> = store.graph()?.nodes.iter().map(|n| n.rect).collect();
+    let sources: Vec<&NodeId> =
+        sources.iter().filter(|id| store.node(id).ok().flatten().is_some()).collect();
+    let mut created = Vec::new();
+    for thought in thoughts {
+        let at = free_spot_near(&occupied, anchor, NOTE_SIZE);
+        let note = store.create_note(&thought.title, &thought.body, Some(at))?;
+        occupied.push(note.rect);
+        if sources.len() <= MAX_EDGE_SOURCES {
+            for source in &sources {
+                if let Err(e) = store.connect(source, &note.id, None) {
+                    eprintln!("brain: linking a thought: {e:#}");
+                }
+            }
+        }
+        created.push(note.id);
+    }
+    Ok(created)
 }
 
 fn create_from_file(store: &Store, path: &Path, at: (f32, f32)) -> Result<Node> {
@@ -1711,6 +1886,7 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::edit_selected))
             .on_action(cx.listener(Self::connect_selected))
             .on_action(cx.listener(Self::group_selected))
+            .on_action(cx.listener(Self::think_about_selection))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::fit_all))
             .on_action(cx.listener(Self::select_all))
@@ -1780,6 +1956,7 @@ impl Render for Canvas {
                             self.shortcuts_open,
                             camera.zoom,
                             viewport.size.height,
+                            self.think_status(),
                             cx,
                         ))
                         .child(top_bar::fade(cx))
@@ -1808,6 +1985,7 @@ impl Render for Canvas {
             .children(label_field)
             .children(self.palette.as_ref().map(|p| palette::render(p, cx)))
             .children(crate::boards::overlay(self, cx))
+            .children(matches!(self.thinking, Thinking::Choosing).then(|| crate::lens_menu::render(cx)))
     }
 }
 
