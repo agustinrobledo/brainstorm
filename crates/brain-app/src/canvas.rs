@@ -1,9 +1,11 @@
 use crate::camera::{Camera, World};
+use crate::card_text::{self, CardKind, CardLayout, LayoutKey, Prominence};
 use crate::edges::{self, Curve};
 use crate::editor::{Editor, Field};
 use crate::interaction::{
-    Hit, Interaction, MIN_NODE_SIZE, hit_test, intersects, rect_between,
+    Hit, Interaction, drag_set, hit_test, marquee_hits, rect_between, resized,
 };
+use crate::kind;
 use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::bottom_bar;
@@ -12,23 +14,36 @@ use crate::style::{self, Typography as _, len, radius, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
-    Graph, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Shot, Store, run_capture_worker,
+    Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Store,
+    group_rect_around, run_capture_worker,
 };
 use gpui::{
-    App, Bounds, Context, CursorStyle, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    App, Bounds, ClipboardEntry, Context, CursorStyle, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, Styled as _,
     Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::input::{Escape, MoveDown, MoveUp};
 use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cmp::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 
 actions!(
     canvas,
-    [DeleteSelected, EditSelected, ConnectSelected, PasteClipboard, FitAll, TogglePalette, SelectAll]
+    [
+        DeleteSelected,
+        EditSelected,
+        ConnectSelected,
+        GroupSelected,
+        PasteClipboard,
+        FitAll,
+        TogglePalette,
+        SelectAll
+    ]
 );
 
 const CONTEXT: &str = "Canvas";
@@ -36,6 +51,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 const DRAG_THRESHOLD: f32 = 3.0;
 const GRID_STEP: f32 = 24.0;
+/// Clear space between nodes created side by side from one drop.
+const FILE_ROW_GAP: f32 = 40.0;
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -44,6 +61,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", EditSelected, Some(CONTEXT)),
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
         KeyBinding::new("cmd-l", ConnectSelected, Some(CONTEXT)),
+        KeyBinding::new("cmd-g", GroupSelected, Some(CONTEXT)),
         KeyBinding::new("cmd-v", PasteClipboard, Some(CONTEXT)),
         KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
@@ -57,6 +75,11 @@ pub struct Canvas {
     /// process committed.
     seen_version: i64,
     graph: Graph,
+    /// Nodes the user has clicked, oldest raise first. `restack` puts them above
+    /// the rest of `graph.nodes`, so the order survives every reload.
+    raised: Vec<NodeId>,
+    /// Laid-out card text per node; recomputed only when its key changes.
+    layouts: HashMap<NodeId, (LayoutKey, Rc<CardLayout>)>,
     camera: Camera,
     selection: BTreeSet<NodeId>,
     interaction: Interaction,
@@ -87,10 +110,12 @@ impl Canvas {
         })
         .detach();
 
-        let this = Self {
+        let mut this = Self {
             seen_version: store.data_version()?,
             store,
             graph,
+            raised: Vec::new(),
+            layouts: HashMap::new(),
             camera,
             selection: BTreeSet::new(),
             interaction: Interaction::Idle,
@@ -102,12 +127,99 @@ impl Canvas {
             capture_running: Arc::new(AtomicBool::new(false)),
             focus,
         };
+        this.restack();
         this.ensure_capture();
         Ok(this)
     }
 
     fn node(&self, id: &NodeId) -> Option<&Node> {
         self.graph.nodes.iter().find(|n| &n.id == id)
+    }
+
+    /// Lays out every card and sets each node's height to what its text needs.
+    /// Heights live in memory only, so hit testing, edge routing and fit-all
+    /// agree with what is drawn.
+    fn fit_cards(&mut self, window: &Window, cx: &App) {
+        let mut degree: HashMap<NodeId, usize> = HashMap::new();
+        for e in &self.graph.edges {
+            *degree.entry(e.from.clone()).or_default() += 1;
+            *degree.entry(e.to.clone()).or_default() += 1;
+        }
+        let editing = self.editing.as_ref().map(|e| e.id.clone());
+        let held: Vec<NodeId> = self.interaction.held_nodes().into_iter().cloned().collect();
+        let mut refitted = Vec::new();
+        for node in &mut self.graph.nodes {
+            let editing_this = editing.as_ref() == Some(&node.id);
+            let key = LayoutKey {
+                title: node.title.clone(),
+                body: node.body.clone(),
+                width: node.rect.w,
+                kind: CardKind::of(&node.kind),
+                prominence: Prominence::from_edge_count(
+                    degree.get(&node.id).copied().unwrap_or(0),
+                ),
+                editing: editing_this,
+            };
+            let fresh = self.layouts.get(&node.id).is_some_and(|(k, _)| *k == key);
+            if !fresh {
+                let layout = Rc::new(card_text::layout(&key, window, cx));
+                self.layouts.insert(node.id.clone(), (key, layout));
+            }
+            let Some(height) = self.layouts[&node.id].1.height else { continue };
+            let previous = node.rect.h;
+            node.rect.h = height;
+            if height > previous + 0.5 {
+                refitted.push((node.id.clone(), Rect { h: previous, ..node.rect }));
+            }
+            // The store keeps the fitted height so other processes (the MCP
+            // placing nodes) see the card as drawn. `previous` is the stored
+            // height right after a reload, so unchanged nodes never write.
+            if !editing_this
+                && !held.contains(&node.id)
+                && (node.rect.h - previous).abs() > 0.5
+                && let Err(e) = self.store.set_height(&node.id, node.rect.h)
+            {
+                eprintln!("brain: saving card height: {e:#}");
+            }
+        }
+        for (id, old) in refitted {
+            for group in brain_core::grow_frames(&mut self.graph.nodes, &id, old) {
+                let Some(h) = self.node(&group).map(|g| g.rect.h) else { continue };
+                if let Err(e) = self.store.set_height(&group, h) {
+                    eprintln!("brain: saving group height: {e:#}");
+                }
+            }
+        }
+        let alive: BTreeSet<&NodeId> = self.graph.nodes.iter().map(|n| &n.id).collect();
+        self.layouts.retain(|id, _| alive.contains(id));
+    }
+
+    /// Puts `ids` on top, the last one topmost. Paint order and hit testing both
+    /// follow `graph.nodes`, so this is all a raise needs to change.
+    fn raise(&mut self, ids: &[NodeId]) {
+        self.raised.retain(|id| !ids.contains(id));
+        self.raised.extend_from_slice(ids);
+        self.restack();
+    }
+
+    /// Groups go under everything, the larger first so a nested group sits
+    /// above the one around it. Then never-raised nodes in created order, then
+    /// raised ones in raise order. The store always returns created order, so
+    /// this runs after every load.
+    fn restack(&mut self) {
+        let alive: BTreeSet<&NodeId> = self.graph.nodes.iter().map(|n| &n.id).collect();
+        self.raised.retain(|id| alive.contains(id));
+        let raised = &self.raised;
+        let lift = |n: &Node| raised.iter().position(|id| *id == n.id).map_or(0, |i| i + 1);
+        let area = |n: &Node| n.rect.w * n.rect.h;
+        self.graph.nodes.sort_by(|a, b| {
+            match (a.kind == NodeKind::Group, b.kind == NodeKind::Group) {
+                (true, true) => area(b).total_cmp(&area(a)),
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                (false, false) => lift(a).cmp(&lift(b)),
+            }
+        });
     }
 
     fn set_rect(&mut self, id: &NodeId, rect: Rect) {
@@ -150,6 +262,7 @@ impl Canvas {
         for (id, rect) in held {
             self.set_rect(&id, rect);
         }
+        self.restack();
 
         let alive: BTreeSet<&NodeId> = self.graph.nodes.iter().map(|n| &n.id).collect();
         self.selection.retain(|id| alive.contains(id));
@@ -181,15 +294,15 @@ impl Canvas {
         self.reload(window, cx);
     }
 
-    /// Starts the capture worker if a link is waiting and none is running here.
+    /// Starts the capture worker if a picture is waiting and none is running here.
     /// Its results arrive through `poll`, like any other process's writes.
     fn ensure_capture(&self) {
-        let waiting = self
-            .graph
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, NodeKind::Link { shot: Shot::Pending, .. }));
-        if !waiting || self.capture_running.swap(true, Ordering::SeqCst) {
+        // Tests finish captures by hand through the store; a real worker would
+        // launch Chrome and Quick Look.
+        if cfg!(test)
+            || !kind::awaits_capture(&self.graph.nodes)
+            || self.capture_running.swap(true, SeqCst)
+        {
             return;
         }
         let running = self.capture_running.clone();
@@ -198,7 +311,7 @@ impl Canvas {
             if let Err(e) = run_capture_worker(&dir) {
                 eprintln!("brain: capture worker: {e:#}");
             }
-            running.store(false, Ordering::SeqCst);
+            running.store(false, SeqCst);
         });
     }
 
@@ -210,9 +323,14 @@ impl Canvas {
     fn start_editing(&mut self, id: &NodeId, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_editing(window, cx);
         let Some(node) = self.node(id) else { return };
-        let field = if node.title.is_empty() { Field::Title } else { Field::Body };
+        let has_body = CardKind::of(&node.kind).has_body();
+        let field = if node.title.is_empty() || !has_body { Field::Title } else { Field::Body };
         let editor = Editor::new(node, window, cx);
         editor.focus(field, window, cx);
+        // A title with no body under it is a name: typing renames it.
+        if !has_body {
+            editor.select_title(cx);
+        }
         self.selection = BTreeSet::from([id.clone()]);
         self.editing = Some(editor);
         cx.notify();
@@ -250,9 +368,29 @@ impl Canvas {
         self.commit(window, cx, |store| store.update_text(&id, title.as_deref(), body.as_deref()));
     }
 
-    pub fn focus_editor(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &self.editing {
-            editor.focus(field, window, cx);
+    /// Flips one task item of a note's body, from a click on its checkbox.
+    pub fn toggle_task(
+        &mut self,
+        id: &NodeId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(body) = self.node(id).and_then(|n| card_text::toggle_task(&n.body, index)) else {
+            return;
+        };
+        self.commit(window, cx, |store| store.update_text(id, None, Some(&body)));
+    }
+
+    /// Enter in the title moves on to the body, or ends the edit when the
+    /// node has no body.
+    pub fn title_entered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editing else { return };
+        let has_body = self.node(&editor.id).is_some_and(|n| CardKind::of(&n.kind).has_body());
+        if has_body {
+            editor.focus(Field::Body, window, cx);
+        } else {
+            self.stop_editing(window, cx);
         }
     }
 
@@ -310,6 +448,7 @@ impl Canvas {
         if let Some(node) = self.node(id) {
             self.camera.center_on(node.rect, window.viewport_size());
             self.selection = BTreeSet::from([id.clone()]);
+            self.raise(std::slice::from_ref(id));
         }
         self.close_palette(window, cx);
     }
@@ -335,7 +474,8 @@ impl Canvas {
     }
 
     fn edit_selected(&mut self, _: &EditSelected, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selection.len() == 1 {
+        // Enter typed into the open editor also arrives here; it belongs to the editor.
+        if self.editing.is_none() && self.selection.len() == 1 {
             let id = self.selection.first().expect("len is 1").clone();
             self.start_editing(&id, window, cx);
         }
@@ -356,27 +496,94 @@ impl Canvas {
         });
     }
 
-    fn paste(&mut self, _: &PasteClipboard, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
-        let text = text.trim();
-        if text.is_empty() {
-            return;
+    /// Frames the selection in a new group and puts the cursor in its name.
+    fn group_selected(&mut self, _: &GroupSelected, window: &mut Window, cx: &mut Context<Self>) {
+        let rects: Vec<Rect> = self
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| self.selection.contains(&n.id))
+            .map(|n| n.rect)
+            .collect();
+        let Some(rect) = group_rect_around(&rects) else { return };
+        match self.store.create_group("Group", rect) {
+            Ok(group) => {
+                self.adopt(vec![group.id.clone()], window, cx);
+                self.start_editing(&group.id, window, cx);
+            }
+            Err(e) => eprintln!("brain: grouping: {e:#}"),
         }
+    }
+
+    /// Clipboard image bytes become an image, copied files become what a drop
+    /// of them would, an image's url downloads it, any other url is a link,
+    /// and other text is a note.
+    fn paste(&mut self, _: &PasteClipboard, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else { return };
         let viewport = Bounds::new(Point::default(), window.viewport_size());
         let mouse = window.mouse_position();
         let anchor = if viewport.contains(&mouse) { mouse } else { viewport.center() };
         let center = self.camera.to_world(anchor);
         let top_left = |(w, h): (f32, f32)| Some((center.x - w / 2.0, center.y - h / 2.0));
-        let created = if is_url(text) {
-            self.store.create_link(text, None, "", top_left(LINK_SIZE))
+
+        let image = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(image),
+            _ => None,
+        });
+        let files = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::ExternalPaths(paths) => Some(paths),
+            _ => None,
+        });
+        let text = item.text().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        let created = if let Some(image) = image {
+            self.store.create_image(&image.bytes, image.format.extension(), top_left(IMAGE_SIZE))
+        } else if let Some(files) = files {
+            return self.add_files(files.paths(), center, window, cx);
+        } else if let Some(text) = text {
+            if is_url(&text) && image_extension(&text).is_some() {
+                self.store.create_image_url(&text, top_left(IMAGE_SIZE))
+            } else if is_url(&text) {
+                self.store.create_link(&text, None, "", top_left(LINK_SIZE))
+            } else {
+                self.store.create_note("", &text, top_left(NOTE_SIZE))
+            }
         } else {
-            self.store.create_note("", text, top_left(NOTE_SIZE))
+            return;
         };
         match created {
-            Ok(node) => self.selection = BTreeSet::from([node.id]),
+            Ok(node) => self.adopt(vec![node.id], window, cx),
             Err(e) => eprintln!("brain: paste: {e:#}"),
         }
+    }
+
+    /// Adds files from disk in a row whose top-left is `at`: pictures as
+    /// images, copied in, everything else as a reference to the file.
+    fn add_files(
+        &mut self,
+        paths: &[PathBuf],
+        at: World,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut x = at.x;
+        let mut created = Vec::new();
+        for path in paths {
+            match create_from_file(&self.store, path, (x, at.y)) {
+                Ok(node) => {
+                    x += node.rect.w + FILE_ROW_GAP;
+                    created.push(node.id);
+                }
+                Err(e) => eprintln!("brain: adding {}: {e:#}", path.display()),
+            }
+        }
+        self.adopt(created, window, cx);
+    }
+
+    /// Shows nodes this view just created: loaded, selected and on top.
+    fn adopt(&mut self, created: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
         self.reload(window, cx);
+        self.raise(&created);
+        self.selection = created.into_iter().collect();
     }
 
     fn fit_all(&mut self, _: &FitAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -457,6 +664,7 @@ impl Canvas {
                 match self.store.create_note("", "", Some(at)) {
                     Ok(node) => {
                         self.reload(window, cx);
+                        self.raise(std::slice::from_ref(&node.id));
                         self.start_editing(&node.id, window, cx);
                     }
                     Err(e) => eprintln!("brain: creating note: {e:#}"),
@@ -480,11 +688,12 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         if event.modifiers.platform {
-            if let Some(NodeKind::Link { url, .. }) = self.node(&id).map(|n| &n.kind) {
-                cx.open_url(url);
+            if let Some(target) = self.node(&id).and_then(|n| kind::open_target(&n.kind)) {
+                kind::open(&target, cx);
             }
             return;
         }
+        self.raise(std::slice::from_ref(&id));
         if event.click_count == 2 {
             return self.start_editing(&id, window, cx);
         }
@@ -497,11 +706,19 @@ impl Canvas {
         if !self.selection.contains(&id) {
             self.selection = BTreeSet::from([id.clone()]);
         }
+        // Dragging several nodes lifts all of them, with the pressed one on top.
+        let mut lifted: Vec<NodeId> =
+            self.selection.iter().filter(|n| **n != id).cloned().collect();
+        if !lifted.is_empty() {
+            lifted.push(id.clone());
+            self.raise(&lifted);
+        }
+        let moving = drag_set(&self.graph.nodes, &self.selection);
         let origins = self
             .graph
             .nodes
             .iter()
-            .filter(|n| self.selection.contains(&n.id))
+            .filter(|n| moving.contains(&n.id))
             .map(|n| (n.id.clone(), n.rect))
             .collect();
         self.interaction =
@@ -547,7 +764,7 @@ impl Canvas {
                 let area = rect_between(*start, p);
                 self.selection = base.clone();
                 self.selection.extend(
-                    self.graph.nodes.iter().filter(|n| intersects(n.rect, area)).map(|n| n.id.clone()),
+                    self.graph.nodes.iter().filter(|n| marquee_hits(n, area)).map(|n| n.id.clone()),
                 );
             }
             Interaction::Connecting { from, cursor } => {
@@ -556,13 +773,8 @@ impl Canvas {
                 self.hovered = self.node_at(p).filter(|id| *id != from);
             }
             Interaction::Resizing { id, start, origin } => {
-                let rect = Rect {
-                    w: (origin.w + p.x - start.x).max(MIN_NODE_SIZE.0),
-                    h: (origin.h + p.y - start.y).max(MIN_NODE_SIZE.1),
-                    ..*origin
-                };
                 if let Some(node) = self.graph.nodes.iter_mut().find(|n| &n.id == id) {
-                    node.rect = rect;
+                    node.rect = resized(&node.kind, *origin, p.x - start.x, p.y - start.y);
                 }
             }
         }
@@ -650,7 +862,8 @@ impl Canvas {
             .filter_map(|e| {
                 let curve = edges::route(*rects.get(&e.from)?, *rects.get(&e.to)?);
                 let lit = self.selection.contains(&e.from) || self.selection.contains(&e.to);
-                Some((curve, lit, e.label.clone()))
+                let label = e.label.clone().filter(|_| lit || !self.repeated_label(e));
+                Some((curve, lit, label))
             })
             .collect();
         if let Interaction::Connecting { from, cursor } = &self.interaction
@@ -663,6 +876,16 @@ impl Canvas {
         curves
     }
 
+    /// Whether another edge at either end of `edge` carries the same label.
+    /// Repeated labels are noise: five "feature de" into one hub say nothing.
+    fn repeated_label(&self, edge: &Edge) -> bool {
+        self.graph.edges.iter().any(|o| {
+            !std::ptr::eq(o, edge)
+                && o.label == edge.label
+                && [&o.from, &o.to].iter().any(|end| **end == edge.from || **end == edge.to)
+        })
+    }
+
     fn cursor(&self) -> CursorStyle {
         match self.interaction {
             Interaction::Panning { .. } => CursorStyle::ClosedHand,
@@ -671,6 +894,27 @@ impl Canvas {
             _ if self.space_held => CursorStyle::OpenHand,
             _ => CursorStyle::Arrow,
         }
+    }
+}
+
+/// Extensions of the pictures an image node can draw. HEIC is left out: GPUI
+/// cannot decode it, so it lands as a file with a Quick Look thumbnail.
+const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "tif"];
+
+/// The picture extension a path or url ends with, lowercased.
+fn image_extension(name: &str) -> Option<String> {
+    let name = name.split(['?', '#']).next()?;
+    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    IMAGE_EXTENSIONS.contains(&extension.as_str()).then_some(extension)
+}
+
+fn create_from_file(store: &Store, path: &Path, at: (f32, f32)) -> Result<Node> {
+    let image = image_extension(&path.to_string_lossy())
+        .and_then(|ext| store.create_image(&std::fs::read(path).ok()?, &ext, Some(at)).ok());
+    match image {
+        Some(node) => Ok(node),
+        // Not a picture, or one that cannot be read as its name claims.
+        None => store.create_file(path, Some(at)),
     }
 }
 
@@ -701,6 +945,7 @@ fn paint_grid(camera: &Camera, bounds: Bounds<Pixels>, color: Hsla, window: &mut
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit_cards(window, cx);
         let camera = self.camera;
         let c = style::colors(cx);
         let viewport = Bounds::new(Point::default(), window.viewport_size());
@@ -751,12 +996,13 @@ impl Render for Canvas {
         let mut handles = Vec::new();
         let editing = self.editing.take();
         for (node, bounds) in &visible {
+            let layout = &self.layouts[&node.id].1;
             let chrome = Chrome {
                 selected: self.selection.contains(&node.id),
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
             };
             let editor = editing.as_ref().filter(|e| e.id == node.id);
-            cards.push(node_view::render(node, *bounds, chrome, editor, cx));
+            cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));
             if editor.is_none() && !connecting && self.shows_handles(&node.id) {
                 handles.push(node_view::handles(*bounds, &c));
             }
@@ -794,6 +1040,7 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::delete_selected))
             .on_action(cx.listener(Self::edit_selected))
             .on_action(cx.listener(Self::connect_selected))
+            .on_action(cx.listener(Self::group_selected))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::fit_all))
             .on_action(cx.listener(Self::select_all))
@@ -807,7 +1054,12 @@ impl Render for Canvas {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
-            .on_scroll(cx.listener(Self::scroll));
+            .on_scroll(cx.listener(Self::scroll))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(c.neutral_3))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                let at = this.camera.to_world(window.mouse_position());
+                this.add_files(files.paths(), at, window, cx);
+            }));
         root.interactivity().on_pinch(cx.listener(Self::pinch));
 
         root.child(backdrop)

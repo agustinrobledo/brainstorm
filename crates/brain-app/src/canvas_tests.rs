@@ -3,7 +3,12 @@
 
 use super::*;
 use crate::camera::MAX_ZOOM;
-use gpui::{AppContext as _, ClipboardItem, Entity, Modifiers, TestAppContext, VisualTestContext};
+use crate::interaction::MIN_NODE_SIZE;
+use brain_core::Shot;
+use gpui::{
+    AppContext as _, ClipboardItem, Entity, FileDropEvent, Image, ImageFormat, Modifiers,
+    TestAppContext, VisualTestContext,
+};
 use gpui_component::Root;
 use tempfile::TempDir;
 
@@ -115,6 +120,15 @@ fn only_a_bare_http_url_pastes_as_a_link() {
     assert!(!is_url("example.com"));
 }
 
+#[test]
+fn a_picture_is_known_by_its_extension_whatever_follows_the_path() {
+    assert_eq!(image_extension("https://x.dev/a/cat.PNG?size=2#top").as_deref(), Some("png"));
+    assert_eq!(image_extension("/Users/me/Photo 1.jpeg").as_deref(), Some("jpeg"));
+    assert_eq!(image_extension("https://x.dev/page"), None);
+    assert_eq!(image_extension("/docs/report.pdf"), None);
+    assert_eq!(image_extension("/photos/shot.heic"), None, "GPUI cannot draw HEIC");
+}
+
 #[gpui::test]
 fn double_click_creates_a_note_and_typing_persists_it(cx: &mut TestAppContext) {
     let mut b = open(cx, |_| {});
@@ -179,6 +193,40 @@ fn click_selects_shift_click_toggles_and_delete_removes(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn clicking_a_covered_node_brings_it_to_the_front_and_reloads_keep_it_there(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        let a = s.create_note("A", "", Some((100., 100.))).unwrap();
+        let top = s.create_note("B", "", Some((160., 130.))).unwrap();
+        ids = Some((a.id, top.id));
+    });
+    let (a, top) = ids.unwrap();
+    let order = |b: &mut Bench| -> Vec<NodeId> {
+        b.canvas.read_with(b.cx, |c, _| c.graph.nodes.iter().map(|n| n.id.clone()).collect())
+    };
+    let overlap = at(200., 150.);
+    let only_a = at(110., 110.);
+    let empty = at(900., 600.);
+
+    assert_eq!(order(&mut b), [a.clone(), top.clone()]);
+    b.click(overlap, NONE);
+    b.assert_selected(&[&top]);
+
+    b.click(only_a, NONE);
+    assert_eq!(order(&mut b), [top.clone(), a.clone()]);
+    b.click(empty, NONE);
+    b.click(overlap, NONE);
+    b.assert_selected(&[&a]);
+
+    let newer = b.other.create_note("C", "", Some((700., 400.))).unwrap().id;
+    b.wait(450);
+    assert_eq!(order(&mut b), [newer, top.clone(), a.clone()], "a reload keeps raised nodes above new ones");
+    b.click(empty, NONE);
+    b.click(overlap, NONE);
+    b.assert_selected(&[&a]);
+}
+
+#[gpui::test]
 fn dragging_moves_every_selected_node_and_persists_on_release(cx: &mut TestAppContext) {
     let mut b = open(cx, two_notes_only);
     b.cx.simulate_keystrokes("cmd-a");
@@ -199,15 +247,16 @@ fn two_notes_only(store: &Store) {
 }
 
 #[gpui::test]
-fn the_corner_handle_resizes_with_a_minimum(cx: &mut TestAppContext) {
+fn the_corner_handle_resizes_the_width_with_a_minimum(cx: &mut TestAppContext) {
     let mut b = open(cx, two_notes_only);
     b.click(at(150., 150.), NONE);
-    b.drag(at(375., 275.), at(435., 315.));
+    // A one-line note is 68 tall: its text decides, not the drag.
+    b.drag(at(375., 165.), at(435., 315.));
     let rect = b.other.graph().unwrap().nodes[0].rect;
-    assert_eq!((rect.x, rect.y, rect.w, rect.h), (100., 100., 340., 220.));
-    b.drag(at(435., 315.), at(0., 0.));
+    assert_eq!((rect.x, rect.y, rect.w, rect.h), (100., 100., 340., 68.));
+    b.drag(at(435., 165.), at(0., 0.));
     let rect = b.other.graph().unwrap().nodes[0].rect;
-    assert_eq!((rect.w, rect.h), MIN_NODE_SIZE);
+    assert_eq!((rect.w, rect.h), (MIN_NODE_SIZE.0, 68.));
 }
 
 #[gpui::test]
@@ -220,10 +269,10 @@ fn dragging_from_the_edge_handle_connects_and_cmd_l_toggles(cx: &mut TestAppCont
     };
 
     b.drag(at(150., 150.), at(150., 150.));
-    b.drag(at(380., 190.), at(600., 200.));
+    b.drag(at(380., 138.), at(600., 130.));
     assert_eq!(edges(&b), [(a.clone(), bb.clone())]);
 
-    b.drag(at(380., 190.), at(900., 700.));
+    b.drag(at(380., 138.), at(900., 700.));
     assert_eq!(edges(&b).len(), 1, "releasing over empty space connects nothing");
 
     b.cx.simulate_keystrokes("cmd-a cmd-l");
@@ -289,7 +338,7 @@ fn cmd_v_pastes_text_as_a_note_centered_on_the_pointer(cx: &mut TestAppContext) 
     b.cx.simulate_keystrokes("cmd-v");
     let node = b.other.graph().unwrap().nodes.remove(0);
     assert_eq!((node.title.as_str(), node.body.as_str()), ("", "remember this"));
-    assert_eq!(node.rect.center(), (400., 300.));
+    assert_eq!((node.rect.x, node.rect.y), (400. - NOTE_SIZE.0 / 2.0, 300. - NOTE_SIZE.1 / 2.0));
     b.assert_selected(&[&node.id]);
 }
 
@@ -350,7 +399,7 @@ fn cmd_k_filters_and_enter_centers_and_selects_the_match(cx: &mut TestAppContext
     });
     assert!(!palette_open);
     let center = at(f32::from(viewport.width) / 2., f32::from(viewport.height) / 2.);
-    assert_eq!(camera.to_screen(World { x: 5140., y: 4090. }), center);
+    assert_eq!(camera.to_screen(World { x: 5140., y: 4034. }), center);
     let zebra = b.other.graph().unwrap().nodes.remove(2).id;
     b.assert_selected(&[&zebra]);
 
@@ -398,7 +447,7 @@ fn escape_closes_the_shortcuts_before_clearing_the_selection(cx: &mut TestAppCon
 #[gpui::test]
 fn switching_the_theme_mode_reapplies_the_theme_colors(cx: &mut TestAppContext) {
     use gpui_component::{ActiveTheme as _, ThemeMode};
-    let mut b = open(cx, two_notes_only);
+    let b = open(cx, two_notes_only);
     b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
     for (mode, canvas) in [(ThemeMode::Light, 0xffffff), (ThemeMode::Dark, 0x000000)] {
         b.cx.update(|_, cx| crate::style::set_mode(mode, cx));
@@ -426,4 +475,362 @@ fn system_appearance_follows_the_window_and_an_explicit_choice_overrides_it(
         b.cx.update(|window, cx| apply_appearance(choice, window, cx));
         b.cx.update(|_, cx| assert_eq!(cx.theme().mode, mode, "{choice:?}"));
     }
+}
+
+#[gpui::test]
+fn a_note_with_a_long_body_is_taller_than_one_with_a_short_body(cx: &mut TestAppContext) {
+    let long = "a few words that keep going and going ".repeat(4);
+    let b = open(cx, |s| {
+        s.create_note("Short", "one line", Some((0., 0.))).unwrap();
+        s.create_note("Long", &long, Some((400., 0.))).unwrap();
+        s.create_note("Huge", &long.repeat(40), Some((800., 0.))).unwrap();
+    });
+    let heights: Vec<f32> =
+        b.canvas.read_with(b.cx, |c, _| c.graph.nodes.iter().map(|n| n.rect.h).collect());
+    assert!(heights[0] < heights[1], "{heights:?}");
+    assert!(heights[1] < heights[2], "{heights:?}");
+    assert!(heights[1] < card_text::MAX_NOTE_HEIGHT, "{heights:?}");
+    assert!(heights[2] <= card_text::MAX_NOTE_HEIGHT, "a body past the cap is clipped, not grown");
+}
+
+#[gpui::test]
+fn the_fitted_card_height_is_written_back_to_the_store(cx: &mut TestAppContext) {
+    let b = open(cx, |s| {
+        s.create_note("Short", "one line", Some((0., 0.))).unwrap();
+    });
+    let drawn = b.canvas.read_with(b.cx, |c, _| c.graph.nodes[0].rect.h);
+    assert_ne!(drawn, NOTE_SIZE.1);
+    assert_eq!(b.other.graph().unwrap().nodes[0].rect.h, drawn);
+}
+
+#[gpui::test]
+fn a_label_repeated_around_a_node_is_hidden_unless_selected(cx: &mut TestAppContext) {
+    let mut ids = Vec::new();
+    let mut b = open(cx, |s| {
+        for i in 0..5 {
+            ids.push(s.create_note(&format!("n{i}"), "", Some((i as f32 * 300., 0.))).unwrap().id);
+        }
+        for (leaf, label) in [(1, "feature de"), (2, "feature de"), (3, "feature de"), (4, "resume")] {
+            s.connect(&ids[0], &ids[leaf], Some(label)).unwrap();
+        }
+    });
+    let labels = |b: &mut Bench| -> Vec<Option<String>> {
+        b.canvas.read_with(b.cx, |c, _| c.curves().into_iter().map(|(_, _, l)| l).collect())
+    };
+    assert_eq!(labels(&mut b), [None, None, None, Some("resume".into())]);
+
+    b.canvas.update(b.cx, |c, _| c.selection = BTreeSet::from([ids[1].clone()]));
+    assert_eq!(
+        labels(&mut b),
+        [Some("feature de".into()), None, None, Some("resume".into())]
+    );
+}
+
+#[gpui::test]
+fn clicking_a_checkbox_toggles_its_task_without_selecting_or_editing(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        id = Some(s.create_note("Todo", "- [ ] milk\n- [x] eggs", Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    let body = |b: &Bench| b.other.node(&id).unwrap().unwrap().body;
+    let progress = |b: &mut Bench| {
+        b.canvas.read_with(b.cx, |c, _| c.layouts[&id].1.progress.map(|p| p.label()))
+    };
+    assert_eq!(progress(&mut b).as_deref(), Some("1/2"));
+
+    // The first item's box: card padding in, under the one-line title.
+    b.click(at(129., 168.), NONE);
+    assert_eq!(body(&b), "- [x] milk\n- [x] eggs");
+    assert_eq!(progress(&mut b).as_deref(), Some("2/2"));
+    b.click(at(129., 200.), NONE);
+    assert_eq!(body(&b), "- [x] milk\n- [ ] eggs");
+
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
+    b.assert_selected(&[]);
+
+    // Beside the box is ordinary card: the press selects, the body is untouched.
+    b.click(at(200., 168.), NONE);
+    b.assert_selected(&[&id]);
+    assert_eq!(body(&b), "- [x] milk\n- [ ] eggs");
+}
+
+#[gpui::test]
+fn a_fenced_block_adds_its_padding_and_language_row_to_the_card(cx: &mut TestAppContext) {
+    let b = open(cx, |s| {
+        s.create_note("Plain", "let a = 1;", Some((0., 0.))).unwrap();
+        s.create_note("Bare", "```\nlet a = 1;\n```", Some((400., 0.))).unwrap();
+        s.create_note("Rust", "```rust\nlet a = 1;\n```", Some((800., 0.))).unwrap();
+    });
+    let heights: Vec<f32> =
+        b.canvas.read_with(b.cx, |c, _| c.graph.nodes.iter().map(|n| n.rect.h).collect());
+    // Title 26 and card padding 2 x 21, then a gap of 10 and the body.
+    assert_eq!(heights, [68. + 10. + 22., 68. + 10. + 10. + 17. + 10., 68. + 10. + 10. + 17. + 17. + 10.]);
+}
+
+/// A valid grayscale PNG of `w` x `h` black pixels.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let body: Vec<u8> = kind.iter().chain(data).copied().collect();
+        out.extend(&body);
+        out.extend(crc(&body).to_be_bytes());
+    }
+    let mut header = Vec::new();
+    header.extend(w.to_be_bytes());
+    header.extend(h.to_be_bytes());
+    header.extend([8, 0, 0, 0, 0]);
+    let raw = vec![0u8; (h * (w + 1)) as usize];
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    let mut z = vec![0x78, 0x01, 0x01];
+    z.extend((raw.len() as u16).to_le_bytes());
+    z.extend((!(raw.len() as u16)).to_le_bytes());
+    z.extend(&raw);
+    z.extend(((b << 16) | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+fn drawn_height(b: &mut Bench, id: &NodeId) -> f32 {
+    b.canvas.read_with(b.cx, |c, _| c.node(id).unwrap().rect.h)
+}
+
+#[gpui::test]
+fn an_image_card_is_as_tall_as_its_picture_and_a_caption_adds_to_it(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        id = Some(s.create_image(&png(200, 100), "png", Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    assert_eq!(drawn_height(&mut b, &id), 160., "320 wide at 2:1");
+
+    b.other.update_text(&id, Some("Diagram"), None).unwrap();
+    b.wait(450);
+    assert_eq!(drawn_height(&mut b, &id), 160. + 16. + 22. + 16., "a one-line caption with its padding");
+
+    b.click(at(150., 150.), NONE);
+    b.drag(at(415., 300.), at(255., 300.));
+    let rect = b.other.node(&id).unwrap().unwrap().rect;
+    assert_eq!((rect.w, rect.h), (160., 80. + 54.), "resizing the width keeps the picture's shape");
+}
+
+#[gpui::test]
+fn a_file_card_holds_a_placeholder_then_fits_its_thumbnail_up_to_a_square(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        let path = s.dir().join("notes.txt");
+        std::fs::write(&path, "hello").unwrap();
+        id = Some(s.create_file(&path, Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    // Separator, the one-line title in its padding, the button row and the bottom padding.
+    let footer = 5. + (21. + 26. + 21.) + 54. + 21.;
+    assert_eq!(drawn_height(&mut b, &id), 240. / 1.6 + footer);
+
+    let finish = |b: &mut Bench, w, h| {
+        b.other.recapture(&id).unwrap();
+        assert_eq!(b.other.claim_capture().unwrap().map(|(claimed, _)| claimed), Some(id.clone()));
+        let thumb = b.other.shot_path(&id, "png");
+        std::fs::write(&thumb, png(w, h)).unwrap();
+        b.other.finish_capture(&id, Ok(thumb), None).unwrap();
+        b.wait(450);
+    };
+    finish(&mut b, 100, 50);
+    assert_eq!(drawn_height(&mut b, &id), 120. + footer, "a wide thumbnail keeps its shape");
+    finish(&mut b, 100, 300);
+    assert_eq!(drawn_height(&mut b, &id), 240. + footer, "a tall page is cut to a square");
+}
+
+#[gpui::test]
+fn a_file_s_title_is_all_there_is_to_edit_and_enter_ends_the_edit(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        let path = s.dir().join("notes.txt");
+        std::fs::write(&path, "hello").unwrap();
+        id = Some(s.create_file(&path, Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("Minutes");
+    b.cx.simulate_keystrokes("enter");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
+    let node = b.other.node(&id).unwrap().unwrap();
+    assert_eq!((node.title.as_str(), node.body.as_str()), ("Minutes", ""), "typing replaces the name");
+}
+
+fn kinds(b: &Bench) -> Vec<NodeKind> {
+    b.other.graph().unwrap().nodes.into_iter().map(|n| n.kind).collect()
+}
+
+#[gpui::test]
+fn cmd_v_with_image_bytes_creates_a_ready_image_at_its_own_shape(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    let image = Image { format: ImageFormat::Png, bytes: png(200, 100), id: 1 };
+    b.cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    b.cx.simulate_mouse_move(at(400., 300.), None, NONE);
+    b.cx.simulate_keystrokes("cmd-v");
+
+    let node = b.other.graph().unwrap().nodes.remove(0);
+    let NodeKind::Image { url: None, shot: Shot::Ready { path, aspect } } = &node.kind else {
+        panic!("not a ready pasted image: {:?}", node.kind);
+    };
+    assert_eq!(*aspect, 2.0);
+    assert_eq!(std::fs::read(path).unwrap(), png(200, 100), "the bytes were copied into the data dir");
+    assert_eq!((node.rect.w, node.rect.h), (320., 160.));
+    assert_eq!(drawn_height(&mut b, &node.id), 160.);
+    b.assert_selected(&[&node.id]);
+}
+
+#[gpui::test]
+fn cmd_v_with_an_image_url_queues_a_download_and_any_other_url_is_a_link(cx: &mut TestAppContext) {
+    let b = open(cx, |_| {});
+    for url in ["https://example.com/cat.png?w=200", "https://example.com/cats"] {
+        b.cx.write_to_clipboard(ClipboardItem::new_string(url.into()));
+        b.cx.simulate_keystrokes("cmd-v");
+    }
+    assert_eq!(
+        kinds(&b),
+        [
+            NodeKind::Image { url: Some("https://example.com/cat.png?w=200".into()), shot: Shot::Pending },
+            NodeKind::Link { url: "https://example.com/cats".into(), shot: Shot::Pending },
+        ]
+    );
+}
+
+#[gpui::test]
+fn dropped_files_land_side_by_side_pictures_as_images_and_the_rest_as_files(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    let picture = b._dir.path().join("diagram.png");
+    let text = b._dir.path().join("notes.txt");
+    std::fs::write(&picture, png(200, 100)).unwrap();
+    std::fs::write(&text, "hello").unwrap();
+
+    let position = at(300., 200.);
+    let paths = gpui::ExternalPaths(vec![picture, text.clone()].into());
+    b.cx.simulate_event(FileDropEvent::Entered { position, paths });
+    b.cx.simulate_event(FileDropEvent::Submit { position });
+
+    let nodes = b.other.graph().unwrap().nodes;
+    let [image, file] = &nodes[..] else { panic!("expected two nodes, got {nodes:?}") };
+    assert!(matches!(image.kind, NodeKind::Image { url: None, shot: Shot::Ready { aspect: 2.0, .. } }));
+    assert_eq!(file.kind, NodeKind::File { path: text, shot: Shot::Pending });
+    assert_eq!(file.title, "notes.txt");
+    assert_eq!((image.rect.x, image.rect.y, image.rect.w), (300., 200., 320.));
+    assert_eq!((file.rect.x, file.rect.y), (300. + 320. + 40., 200.));
+    b.assert_selected(&[&image.id, &file.id]);
+}
+
+/// Two one-line notes side by side and a group framing both.
+fn framed_pair(store: &Store) -> (NodeId, NodeId, NodeId) {
+    let a = store.create_note("A", "", Some((100., 300.))).unwrap();
+    let b = store.create_note("B", "", Some((500., 300.))).unwrap();
+    let frame = store.create_group("Pair", Rect { x: 76., y: 244., w: 728., h: 148. }).unwrap();
+    (a.id, b.id, frame.id)
+}
+
+fn stored_rect(b: &Bench, id: &NodeId) -> (f32, f32, f32, f32) {
+    let r = b.other.node(id).unwrap().unwrap().rect;
+    (r.x, r.y, r.w, r.h)
+}
+
+#[gpui::test]
+fn cmd_g_frames_the_selection_and_typing_names_the_group(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, bb) = ids.unwrap();
+    b.cx.simulate_keystrokes("cmd-a cmd-g");
+    b.cx.simulate_input("Plans");
+    b.cx.simulate_keystrokes("enter");
+
+    let nodes = b.other.graph().unwrap().nodes;
+    let group = nodes.iter().find(|n| n.kind == NodeKind::Group).expect("a group was created");
+    assert_eq!(group.title, "Plans");
+    // Around the two 68-tall notes: 24 on the sides and bottom, 56 on top.
+    assert_eq!(stored_rect(&b, &group.id), (76., 44., 728., 148.));
+    b.assert_selected(&[&group.id]);
+
+    let order: Vec<NodeId> =
+        b.canvas.read_with(b.cx, |c, _| c.graph.nodes.iter().map(|n| n.id.clone()).collect());
+    assert_eq!(order, [group.id.clone(), a.clone(), bb], "the frame sits under its notes");
+    b.click(at(150., 130.), NONE);
+    b.assert_selected(&[&a]);
+}
+
+#[gpui::test]
+fn a_group_moves_with_its_children_by_the_header_and_its_body_is_canvas(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(framed_pair(s)));
+    let (a, bb, frame) = ids.unwrap();
+
+    b.drag(at(300., 260.), at(350., 290.));
+    assert_eq!(stored_rect(&b, &frame), (126., 274., 728., 148.));
+    assert_eq!(stored_rect(&b, &a), (150., 330., 280., 68.));
+    assert_eq!(stored_rect(&b, &bb), (550., 330., 280., 68.));
+    b.assert_selected(&[&frame]);
+
+    // Between the notes, inside the frame: a marquee starts, the frame stays put.
+    b.press(at(490., 360.), NONE, 1);
+    b.cx.simulate_mouse_move(at(560., 370.), MouseButton::Left, NONE);
+    b.assert_selected(&[&bb]);
+    b.release(at(560., 370.));
+    assert_eq!(stored_rect(&b, &frame), (126., 274., 728., 148.));
+
+    // A marquee takes the frame only once it encloses all of it.
+    b.press(at(100., 250.), NONE, 1);
+    b.cx.simulate_mouse_move(at(700., 450.), MouseButton::Left, NONE);
+    b.assert_selected(&[&a, &bb]);
+    b.cx.simulate_mouse_move(at(900., 450.), MouseButton::Left, NONE);
+    b.assert_selected(&[&a, &bb, &frame]);
+    b.release(at(900., 450.));
+
+    b.double_click(at(490., 410.));
+    assert_eq!(b.titles(), ["A", "B", "Pair", ""], "a double-click in the frame writes a note there");
+}
+
+#[gpui::test]
+fn a_group_resizes_both_ways_and_deleting_it_keeps_its_children(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(framed_pair(s)));
+    let (a, _, frame) = ids.unwrap();
+
+    b.click(at(300., 260.), NONE);
+    b.assert_selected(&[&frame]);
+    b.drag(at(798., 386.), at(848., 446.));
+    assert_eq!(stored_rect(&b, &frame), (76., 244., 778., 208.));
+    assert_eq!(stored_rect(&b, &a), (100., 300., 280., 68.), "resizing the frame moves nothing");
+
+    b.cx.simulate_keystrokes("backspace");
+    assert_eq!(b.titles(), ["A", "B"]);
+}
+
+#[gpui::test]
+fn a_group_made_before_its_note_was_fitted_still_frames_it(cx: &mut TestAppContext) {
+    let body = "A note long enough to wrap onto many lines. ".repeat(8);
+    let b = open(cx, |s| {
+        let note = s.create_note("Long", &body, Some((0.0, 0.0))).unwrap();
+        s.create_group("Frame", brain_core::group_rect_around(&[note.rect]).unwrap()).unwrap();
+    });
+    let g = b.other.graph().unwrap();
+    let (group, note) = (&g.nodes[1], &g.nodes[0]);
+    assert!(note.rect.h > 180.0, "the note was fitted to its text: {:?}", note.rect);
+    assert!(group.frames(note), "{:?} still frames {:?}", group.rect, note.rect);
+    assert_eq!(group.rect.y + group.rect.h, note.rect.y + note.rect.h + brain_core::GROUP_PAD);
 }

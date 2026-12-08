@@ -63,7 +63,10 @@ fn full_session() {
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        ["search", "get_node", "list_nodes", "create_note", "add_link", "update_node", "connect", "disconnect", "delete_node"]
+        [
+            "search", "get_node", "list_nodes", "create_note", "add_link", "add_image", "add_file", "create_group", "update_node",
+            "connect", "disconnect", "delete_node"
+        ]
     );
 
     let a = s.call("create_note", json!({"title": "Ownership", "body": "Each value has one owner."}));
@@ -92,7 +95,7 @@ fn full_session() {
 
     let link = s.call("add_link", json!({"url": "example.com", "note": "reference", "connect_to": [{"id": a_id}]}));
     assert_eq!(link["kind"], "link");
-    assert_eq!(link["url"], "https://example.com");
+    assert_eq!(link["source"], "https://example.com");
 
     let map = s.call("list_nodes", json!({}));
     assert_eq!(map["nodes"].as_array().unwrap().len(), 3);
@@ -107,4 +110,119 @@ fn full_session() {
 
     let unknown = s.request("nope/method", json!({}));
     assert_eq!(unknown["error"]["code"], -32601);
+}
+
+const HUB_RIGHT: f32 = 320.0;
+
+#[test]
+fn notes_created_near_one_node_get_separate_spots() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+    let hub = s.call("create_note", json!({"title": "Hub", "body": ""}))["id"].as_str().unwrap().to_owned();
+    for i in 0..3 {
+        s.call("create_note", json!({"title": format!("Spoke {i}"), "body": "", "near": hub}));
+    }
+
+    let store = brain_core::Store::open(home.path()).unwrap();
+    let rects: Vec<brain_core::Rect> = store.graph().unwrap().nodes.iter().map(|n| n.rect).collect();
+    assert_eq!(rects.len(), 4);
+    for (i, a) in rects.iter().enumerate() {
+        for b in &rects[i + 1..] {
+            let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+            assert!(apart, "{a:?} overlaps {b:?}");
+        }
+    }
+    let spokes: Vec<(f32, f32)> = rects[1..].iter().map(|r| (r.x, r.y)).collect();
+    assert_eq!(spokes, [(HUB_RIGHT, rects[0].y), (HUB_RIGHT, rects[0].y + 220.0), (HUB_RIGHT, rects[0].y - 220.0)]);
+}
+
+/// A valid grayscale PNG of `w` x `h` black pixels.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let body: Vec<u8> = kind.iter().chain(data).copied().collect();
+        out.extend(&body);
+        out.extend(crc(&body).to_be_bytes());
+    }
+    let mut header = Vec::new();
+    header.extend(w.to_be_bytes());
+    header.extend(h.to_be_bytes());
+    header.extend([8, 0, 0, 0, 0]);
+    let raw: Vec<u8> = (0..h).flat_map(|_| std::iter::once(0).chain((0..w).map(|_| 0))).collect();
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    let mut z = vec![0x78, 0x01, 0x01];
+    z.extend((raw.len() as u16).to_le_bytes());
+    z.extend((!(raw.len() as u16)).to_le_bytes());
+    z.extend(&raw);
+    z.extend(((b << 16) | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+#[test]
+fn images_files_and_groups() {
+    let home = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let png_path = files.path().join("diagram.png");
+    std::fs::write(&png_path, png(40, 20)).unwrap();
+    let doc_path = files.path().join("notes.txt");
+    std::fs::write(&doc_path, "hello").unwrap();
+    let mut s = Session::start(home.path());
+
+    let img = s.call("add_image", json!({"path": png_path, "title": "Diagram"}));
+    assert_eq!(img["kind"], "image");
+    assert_eq!(img["title"], "Diagram");
+    assert_eq!(img["source"], Value::Null);
+    assert_eq!(img["preview"], "ready");
+
+    let remote = s.call("add_image", json!({"url": "http://127.0.0.1:1/pic.png"}));
+    assert_eq!(remote["kind"], "image");
+    assert_eq!(remote["source"], "http://127.0.0.1:1/pic.png");
+    assert_eq!(remote["preview"], "pending");
+
+    for args in [json!({}), json!({"url": "example.com/a.png", "path": png_path})] {
+        let r = s.request("tools/call", json!({"name": "add_image", "arguments": args}));
+        assert_eq!(r["result"]["isError"], true);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("exactly one of url or path"));
+    }
+
+    let file = s.call("add_file", json!({"path": doc_path}));
+    assert_eq!(file["kind"], "file");
+    assert_eq!(file["title"], "notes.txt");
+    assert_eq!(file["source"], doc_path.to_string_lossy().as_ref());
+    assert_eq!(file["preview"], "pending");
+
+    let a = s.call("create_note", json!({"title": "A", "body": ""}))["id"].as_str().unwrap().to_owned();
+    let b = s.call("create_note", json!({"title": "B", "body": "", "near": a}))["id"].as_str().unwrap().to_owned();
+    let group = s.call("create_group", json!({"title": "Pair", "node_ids": [a, b]}));
+    assert_eq!(group["kind"], "group");
+    assert_eq!(group["title"], "Pair");
+    assert_eq!(group["children"], json!([a, b]));
+    let group_id = group["id"].as_str().unwrap();
+
+    let got = s.call("get_node", json!({"id": group_id}));
+    assert_eq!(got["children"], json!([a, b]));
+    assert!(got.get("preview").is_none());
+
+    let empty = s.request("tools/call", json!({"name": "create_group", "arguments": {"title": "x", "node_ids": []}}));
+    assert_eq!(empty["result"]["isError"], true);
+    let unknown = s.request("tools/call", json!({"name": "create_group", "arguments": {"title": "x", "node_ids": ["nope"]}}));
+    assert!(unknown["result"]["content"][0]["text"].as_str().unwrap().contains("not found"));
 }

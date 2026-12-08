@@ -36,7 +36,7 @@ impl Editor {
         let _subscriptions = [
             cx.subscribe_in(&title, window, |canvas, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => canvas.editor_changed(Field::Title, window, cx),
-                InputEvent::PressEnter { .. } => canvas.focus_editor(Field::Body, window, cx),
+                InputEvent::PressEnter { .. } => canvas.title_entered(window, cx),
                 _ => {}
             }),
             cx.subscribe_in(&body, window, |canvas, _, event: &InputEvent, window, cx| {
@@ -84,6 +84,14 @@ impl Editor {
         if !self.dirty_body && self.body.read(cx).value() != node.body {
             self.body.update(cx, |s, cx| s.set_value(node.body.clone(), window, cx));
         }
+    }
+
+    /// Selects the whole title, so typing replaces it.
+    pub fn select_title(&self, cx: &mut Context<Canvas>) {
+        self.title.update(cx, |s, cx| {
+            let all = 0..s.value().len();
+            s.set_selections(vec![(all, false)], cx);
+        });
     }
 
     pub fn focus(&self, field: Field, window: &mut Window, cx: &mut Context<Canvas>) {
