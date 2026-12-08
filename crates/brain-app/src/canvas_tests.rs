@@ -2195,6 +2195,26 @@ fn a_typed_question_is_asked_and_its_answer_is_labelled_with_it(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn ask_claude_notes_are_claudes_and_survive_undo_while_the_users_stay_the_users(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    thinking_with(&mut b, |_| Ok(thoughts(&["Answer"])));
+    ask_about_everything(&mut b, "What is missing?");
+    b.wait(50);
+    let origins = |b: &Bench| -> Vec<(String, brain_core::Origin)> {
+        b.other.graph().unwrap().nodes.iter().map(|n| (n.title.clone(), n.origin)).collect()
+    };
+    use brain_core::Origin::{Claude, User};
+    assert_eq!(origins(&b), [("A".into(), User), ("B".into(), User), ("Answer".into(), Claude)]);
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(b.titles(), ["A", "B"]);
+    b.cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(origins(&b), [("A".into(), User), ("B".into(), User), ("Answer".into(), Claude)]);
+}
+
+#[gpui::test]
 fn a_long_question_labels_every_edge_with_its_shortened_form(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);

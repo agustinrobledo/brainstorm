@@ -21,7 +21,7 @@ use crate::style::{self, Typography as _, len, radius, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
-    Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect,
+    Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
     Store, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
@@ -250,6 +250,7 @@ impl Canvas {
                 ),
                 editing: editing_this,
                 cover: node.cover.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                origin: node.origin,
             };
             let fresh = self.layouts.get(&node.id).is_some_and(|(k, _)| *k == key);
             if !fresh {
@@ -1734,6 +1735,7 @@ fn thought_sizes(thoughts: &[Thought], sources: usize, window: &Window, cx: &App
                 prominence: Prominence::from_edge_count(edges),
                 editing: false,
                 cover: None,
+                origin: Origin::Claude,
             };
             (NOTE_SIZE.0, card_text::layout(&key, window, cx).height.unwrap_or(NOTE_SIZE.1))
         })
@@ -1758,6 +1760,7 @@ fn place(
     for (thought, &(w, h)) in thoughts.iter().zip(sizes) {
         let at = free_spot_near(&occupied, anchor, (w, h));
         let note = store.create_note(&thought.title, &thought.body, Some(at))?;
+        store.set_origin(&note.id, Origin::Claude)?;
         store.set_height(&note.id, h)?;
         occupied.push(Rect { h, ..note.rect });
         if sources.len() <= MAX_EDGE_SOURCES {

@@ -115,6 +115,21 @@ fn full_session() {
 }
 
 #[test]
+fn everything_the_create_tools_make_is_claudes() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+    let note = s.call("create_note", json!({"title": "Ownership", "body": "One owner."}));
+    let link = s.call("add_link", json!({"url": "example.com"}));
+    let group = s.call("create_group", json!({"title": "Rust", "node_ids": [note["id"]]}));
+
+    let store = brain_core::Store::open(home.path()).unwrap();
+    for made in [&note, &link, &group] {
+        let id = brain_core::NodeId(made["id"].as_str().unwrap().to_owned());
+        assert_eq!(store.node(&id).unwrap().unwrap().origin, brain_core::Origin::Claude, "{made}");
+    }
+}
+
+#[test]
 fn boards_scope_new_nodes_and_list_nodes() {
     let home = tempfile::tempdir().unwrap();
     let mut s = Session::start(home.path());

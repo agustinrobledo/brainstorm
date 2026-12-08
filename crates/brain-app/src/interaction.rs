@@ -174,6 +174,7 @@ mod tests {
             rect,
             created_at: 0,
             updated_at: 0,
+            origin: Default::default(),
             cover: None,
         }
     }

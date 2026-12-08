@@ -1,6 +1,6 @@
 use crate::Ctx;
 use anyhow::{Context as _, Result, bail};
-use brain_core::{Board, BoardId, Edge, FILE_SIZE, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Shot, group_rect_around};
+use brain_core::{Board, BoardId, Edge, FILE_SIZE, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Shot, group_rect_around};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -390,9 +390,14 @@ struct CreateNote {
     place: Placement,
 }
 
+/// Everything the tools create is Claude's.
+fn claude(ctx: &Ctx, node: Node) -> Result<Node> {
+    ctx.store.set_origin(&node.id, Origin::Claude)
+}
+
 fn create_note(ctx: &mut Ctx, a: CreateNote) -> Result<Value> {
     let at = place(ctx, &a.place, NOTE_SIZE)?;
-    let node = ctx.store.create_note(&a.title, &a.body, at)?;
+    let node = claude(ctx, ctx.store.create_note(&a.title, &a.body, at)?)?;
     attach(ctx, &node, &a.place.connect_to)?;
     full(ctx, &node)
 }
@@ -408,7 +413,7 @@ struct AddLink {
 
 fn add_link(ctx: &mut Ctx, a: AddLink) -> Result<Value> {
     let at = place(ctx, &a.place, LINK_SIZE)?;
-    let node = ctx.store.create_link(&a.url, a.title.as_deref(), a.note.as_deref().unwrap_or(""), at)?;
+    let node = claude(ctx, ctx.store.create_link(&a.url, a.title.as_deref(), a.note.as_deref().unwrap_or(""), at)?)?;
     attach(ctx, &node, &a.place.connect_to)?;
     spawn_capture(ctx);
     let mut v = full(ctx, &node)?;
@@ -454,7 +459,7 @@ fn add_image(ctx: &mut Ctx, a: AddImage) -> Result<Value> {
         }
         (None, None) => unreachable!("checked above"),
     };
-    let node = retitle(ctx, node, a.title.as_deref())?;
+    let node = retitle(ctx, claude(ctx, node)?, a.title.as_deref())?;
     attach(ctx, &node, &a.place.connect_to)?;
     if downloads {
         spawn_capture(ctx);
@@ -472,7 +477,7 @@ struct AddFile {
 
 fn add_file(ctx: &mut Ctx, a: AddFile) -> Result<Value> {
     let at = place(ctx, &a.place, FILE_SIZE)?;
-    let node = ctx.store.create_file(std::path::Path::new(&a.path), at)?;
+    let node = claude(ctx, ctx.store.create_file(std::path::Path::new(&a.path), at)?)?;
     let node = retitle(ctx, node, a.title.as_deref())?;
     attach(ctx, &node, &a.place.connect_to)?;
     spawn_capture(ctx);
@@ -499,7 +504,7 @@ fn create_group(ctx: &mut Ctx, a: CreateGroup) -> Result<Value> {
     ctx.store.use_board(&board)?;
     let rects: Vec<_> = nodes.iter().map(|n| n.rect).collect();
     let rect = group_rect_around(&rects).context("node_ids is empty")?;
-    let node = ctx.store.create_group(&a.title, rect)?;
+    let node = claude(ctx, ctx.store.create_group(&a.title, rect)?)?;
     full(ctx, &node)
 }
 
