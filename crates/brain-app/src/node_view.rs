@@ -234,6 +234,7 @@ fn body_view(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
                 .right_0()
                 .top(len(l.top))
                 .when(l.code, |el| el.text_style(card_text::CODE).font_family(mono.clone()))
+                .when(l.heading, |el| el.font_weight(card_text::HEADING_WEIGHT).text_color(c.neutral_10))
                 .children(marker)
         })
         .collect();
@@ -285,7 +286,9 @@ fn marker_view(
     c: &Colors,
     cx: &mut Context<Canvas>,
 ) -> AnyElement {
-    let gutter = div().absolute().left(len(indent - card_text::marker_gutter(marker)));
+    // On the item's first line: without a top it would sit where it falls in
+    // flow, under the line's text.
+    let gutter = div().absolute().top_0().left(len(indent - card_text::marker_gutter(marker)));
     match marker {
         Marker::Bullet => gutter.child("•").into_any_element(),
         Marker::Number(n) => gutter.child(format!("{n}.")).into_any_element(),
