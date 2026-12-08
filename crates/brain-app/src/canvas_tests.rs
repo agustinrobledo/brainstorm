@@ -809,7 +809,7 @@ fn a_label_repeated_around_a_node_is_hidden_unless_selected(cx: &mut TestAppCont
         }
     });
     let labels = |b: &mut Bench| -> Vec<Option<String>> {
-        b.canvas.read_with(b.cx, |c, _| c.curves().into_iter().map(|(_, _, l)| l).collect())
+        b.canvas.read_with(b.cx, |c, _| c.curves().into_iter().map(|w| w.label).collect())
     };
     assert_eq!(labels(&mut b), [None, None, None, Some("resume".into())]);
 
@@ -1748,4 +1748,90 @@ fn the_link_s_text_lands_exactly_where_the_page_draws_its_title(cx: &mut TestApp
     let close = |a: f32, b: f32| (a - b).abs() < 0.01;
     assert!(close(spot.size, crate::block_editor::PAGE_TITLE.0.size), "size {}", spot.size);
     assert!(close(spot.line, f32::from(row.size.height)), "line {}", spot.line);
+}
+
+fn spotlit(b: &mut Bench) -> Option<Vec<String>> {
+    b.canvas.read_with(b.cx, |c, _| {
+        let title = |id: &NodeId| c.node(id).unwrap().title.clone();
+        c.spotlight().map(|s| s.iter().map(title).collect())
+    })
+}
+
+fn strengths(b: &mut Bench) -> Vec<Strength> {
+    b.canvas.read_with(b.cx, |c, _| c.curves().into_iter().map(|w| w.strength).collect())
+}
+
+/// A and B connected at the top, C alone below them.
+fn pair_and_stranger(store: &Store) -> NodeId {
+    let (a, b) = two_notes(store);
+    store.connect(&a, &b, None).unwrap();
+    store.create_note("C", "", Some((100., 400.))).unwrap();
+    a
+}
+
+#[gpui::test]
+fn selecting_a_node_dims_everything_not_connected_to_it(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        pair_and_stranger(s);
+    });
+    assert_eq!(spotlit(&mut b), None);
+
+    b.click(at(150., 150.), NONE);
+    let mut lit = spotlit(&mut b).unwrap();
+    lit.sort();
+    assert_eq!(lit, ["A", "B"]);
+
+    b.click(at(900., 700.), NONE);
+    assert_eq!(spotlit(&mut b), None);
+
+    b.click(at(150., 450.), NONE);
+    assert_eq!(spotlit(&mut b), Some(vec!["C".into()]));
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(spotlit(&mut b), None);
+}
+
+#[gpui::test]
+fn selecting_two_nodes_lights_both_neighborhoods(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        let (a, bb) = two_notes(s);
+        let c = s.create_note("C", "", Some((100., 400.))).unwrap().id;
+        let d = s.create_note("D", "", Some((500., 400.))).unwrap().id;
+        s.create_note("E", "", Some((900., 400.))).unwrap();
+        s.connect(&a, &bb, None).unwrap();
+        s.connect(&c, &d, None).unwrap();
+    });
+    b.click(at(150., 150.), NONE);
+    b.click(at(150., 450.), SHIFT);
+    let mut lit = spotlit(&mut b).unwrap();
+    lit.sort();
+    assert_eq!(lit, ["A", "B", "C", "D"]);
+}
+
+#[gpui::test]
+fn selecting_a_group_lights_the_nodes_it_frames(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        let (a, bb, _) = framed_pair(s);
+        let far = s.create_note("Far", "", Some((100., 700.))).unwrap().id;
+        s.connect(&a, &bb, None).unwrap();
+        s.connect(&bb, &far, None).unwrap();
+    });
+    b.click(at(150., 260.), NONE);
+    let mut lit = spotlit(&mut b).unwrap();
+    lit.sort();
+    assert_eq!(lit, ["A", "B", "Far", "Pair"]);
+    assert_eq!(strengths(&mut b), [Strength::Plain, Strength::Plain]);
+}
+
+#[gpui::test]
+fn an_edge_stays_lit_only_when_it_touches_the_selection(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        let (a, bb) = two_notes(s);
+        let d = s.create_note("D", "", Some((900., 100.))).unwrap().id;
+        s.connect(&a, &bb, None).unwrap();
+        s.connect(&bb, &d, None).unwrap();
+    });
+    assert_eq!(strengths(&mut b), [Strength::Plain, Strength::Plain]);
+
+    b.click(at(150., 150.), NONE);
+    assert_eq!(strengths(&mut b), [Strength::Lit, Strength::Dimmed]);
 }
