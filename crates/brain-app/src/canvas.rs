@@ -216,6 +216,7 @@ impl Canvas {
                     degree.get(&node.id).copied().unwrap_or(0),
                 ),
                 editing: editing_this,
+                cover: node.cover.as_ref().map(|p| p.to_string_lossy().into_owned()),
             };
             let fresh = self.layouts.get(&node.id).is_some_and(|(k, _)| *k == key);
             if !fresh {
@@ -701,6 +702,12 @@ impl Canvas {
         self.record_typing(std::slice::from_ref(&id), typing, window, cx, |store| {
             store.update_text(&id, title.as_deref(), body.as_deref()).map(|_| vec![])
         });
+    }
+
+    /// Gives the edited note `picture` as its cover, or takes it away. Undoable.
+    pub fn set_cover(&mut self, picture: Option<&std::path::Path>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.editing.as_ref().map(|e| e.id.clone()) else { return };
+        self.record(std::slice::from_ref(&id), window, cx, |store| store.set_cover(&id, picture).map(|_| vec![]));
     }
 
     /// Copies pictures into the data dir as the edited node's own, then has
@@ -1630,10 +1637,17 @@ impl Render for Canvas {
         // How much of the canvas the page covers: a discarded one lets go as it fades.
         let cover = look.openness * look.presence;
         let page = editing.as_ref().filter(|_| !self.zen.is_closed()).and_then(|editor| {
-            let card = camera.rect_to_screen(self.node(&editor.id)?.rect);
+            let node = self.node(&editor.id)?;
+            let card = camera.rect_to_screen(node.rect);
             let look = zen::Look { ring: self.page_ring(&editor.id, look.ring), ..look };
+            // The card as the canvas draws it, laid on the sheet while it is near the card.
+            let face = zen::shows_face(look.openness).then(|| {
+                let chrome = Chrome { selected: false, connect_target: false, hide_title: false };
+                let at = Bounds::new(point(px(0.), px(0.)), card.size);
+                node_view::render(node, at, chrome, None, &self.layouts[&node.id].1, cx)
+            });
             let body = &editor.body;
-            Some(zen::render(look, card, camera.zoom, body, viewport.size, cx))
+            Some(zen::render(look, card, camera.zoom, face, body, viewport.size, cx))
         });
         if self.zen.is_moving() {
             window.request_animation_frame();

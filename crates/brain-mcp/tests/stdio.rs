@@ -64,7 +64,7 @@ fn full_session() {
     assert_eq!(
         names,
         [
-            "search", "get_node", "list_nodes", "list_boards", "create_board", "create_note", "add_link", "add_image", "add_file", "create_group", "update_node",
+            "search", "get_node", "list_nodes", "list_boards", "create_board", "create_note", "add_link", "add_image", "add_file", "create_group", "update_node", "set_cover",
             "connect", "disconnect", "delete_node"
         ]
     );

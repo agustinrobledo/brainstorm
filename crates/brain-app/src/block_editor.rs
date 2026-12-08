@@ -16,7 +16,7 @@ use crate::zoomed::zoomed;
 use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
-    PathPromptOptions, Pixels, Point, Render, Anchor, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    ObjectFit, PathPromptOptions, Pixels, Point, Render, StyledImage as _, Anchor, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, actions, anchored, deferred, div, img, point, prelude::FluentBuilder as _, px,
     svg,
 };
@@ -25,8 +25,9 @@ use gpui_component::input::{
     MoveDown, MoveLeft, MoveRight, MoveUp, OutdentInline, Paste, Textarea, TextareaState,
 };
 use gpui_component::{ActiveTheme as _, Sizable as _};
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 actions!(blocks, [MoveBlockUp, MoveBlockDown]);
 
@@ -40,6 +41,16 @@ pub const GUTTER: f32 = GRIP_W + space::XXS;
 pub const TITLE_INSET: f32 = 4.0;
 /// A note's title on its page: above every heading in the body.
 pub const PAGE_TITLE: (TextStyle, FontWeight) = (text::L, weight::HEAVY);
+/// The page's padding around its text, on the editor so a cover can reach the
+/// sheet's edges: the scroll clips at its padding box, not inside it. The left
+/// keeps room for the grips, so the text starts PAGE_PAD from the edge.
+const PAGE_PAD: f32 = space::L;
+/// The tallest a cover stands at the top of a page. A taller one is shown
+/// whole, centered on a strip of this height.
+const PAGE_COVER_MAX_HEIGHT: f32 = 320.0;
+/// The tallest a picture stands in a page. A portrait one, like a book cover,
+/// narrows to keep its shape.
+const PAGE_IMAGE_MAX_HEIGHT: f32 = 400.0;
 
 /// A heading's type: each level a step down the scale from the page title.
 /// Level 3 is the size of the body's small print, set apart by its weight.
@@ -89,6 +100,8 @@ pub enum BlockEditorEvent {
     /// A `[[Title]]` link was clicked; `title` is lowercased, and the link
     /// showed `label` at `bounds` in the window.
     OpenLink { title: String, label: SharedString, bounds: Bounds<Pixels> },
+    /// The note's cover was picked (`Some`) or taken away (`None`).
+    SetCover(Option<PathBuf>),
 }
 
 pub enum ImageSource {
@@ -215,6 +228,10 @@ pub struct BlockEditor {
     title: Option<Entity<InputState>>,
     /// Where the block being dragged would land.
     drop: Option<Place>,
+    /// The note's cover and its width over height, shown above the title.
+    cover: Option<(PathBuf, f32)>,
+    /// Pixel sizes of the body's pictures, read once from their files.
+    picture_sizes: RefCell<HashMap<String, Option<(f32, f32)>>>,
 }
 
 impl EventEmitter<BlockEditorEvent> for BlockEditor {}
@@ -237,6 +254,8 @@ impl BlockEditor {
             menu_scroll: ScrollHandle::new(),
             title,
             drop: None,
+            picture_sizes: RefCell::default(),
+            cover: None,
         };
         this.reconcile(None, window, cx);
         this
@@ -258,6 +277,121 @@ impl BlockEditor {
             Caret::at(block.id, block.text.len())
         });
         self.reconcile(caret, window, cx);
+    }
+
+    /// Shows `cover` above the title, or none.
+    pub fn set_cover(&mut self, cover: Option<&Path>, cx: &mut Context<Self>) {
+        if self.cover.as_ref().map(|(path, _)| path.as_path()) == cover {
+            return;
+        }
+        self.cover = cover.map(|path| (path.to_owned(), brain_core::image_aspect(path).unwrap_or(1.0)));
+        cx.notify();
+    }
+
+    /// "Add cover" or "Change": the picked picture becomes the note's cover.
+    fn prompt_for_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as cover".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(ImageSource::File(path)) = pictures(&paths).into_iter().next() else { return };
+            this.update(cx, |_, cx| cx.emit(BlockEditorEvent::SetCover(Some(path)))).ok();
+        })
+        .detach();
+    }
+
+    /// A small button over the page's head: an icon and a word.
+    fn cover_button(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: &'static str,
+        c: &Colors,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<Div> {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(len(space::XXS))
+            .px(len(space::XS))
+            .h(len(text::XS.line + space::XXS))
+            .rounded(len(radius::XS))
+            .text_style(text::XS)
+            .text_color(c.neutral_8)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+            .child(svg().path(icon).size(len(text::XS.size)).text_color(c.neutral_7))
+            .child(label)
+    }
+
+    /// The top of a page: the cover edge to edge, or a way to add one shown
+    /// on hover in the padding above the title, then the title.
+    fn page_head(&self, title: Div, c: &Colors, cx: &mut Context<Self>) -> Div {
+        let head = div().flex_none().relative().flex().flex_col().group("page-head");
+        let Some((path, aspect)) = self.cover.clone() else {
+            let add = self
+                .cover_button("cover-add", style::ICON_IMAGE, "Add cover", c, cx, |this, window, cx| {
+                    this.prompt_for_cover(window, cx)
+                })
+                .hover(|el| el.bg(c.neutral_3));
+            let shelf = div()
+                .absolute()
+                .left(len(GUTTER))
+                .top(len(-PAGE_PAD))
+                .h(len(PAGE_PAD))
+                .flex()
+                .items_center()
+                .opacity(0.)
+                .group_hover("page-head", |el| el.opacity(1.))
+                .child(add);
+            return head.child(shelf).child(title);
+        };
+        // The scroll's bounds are last frame's: its width is the sheet's.
+        let width = f32::from(self.scroll.bounds().size.width);
+        let height = (width / aspect).min(PAGE_COVER_MAX_HEIGHT);
+        if width <= 0.0 {
+            return head.child(title);
+        }
+        let floating = |el: gpui::Stateful<Div>| el.bg(c.popup).shadow(style::shadow_m(c)).hover(|el| el.bg(c.neutral_3));
+        let controls = div()
+            .absolute()
+            .right(len(space::S))
+            .bottom(len(space::S))
+            .flex()
+            .gap(len(space::XXS))
+            .opacity(0.)
+            .group_hover("page-cover", |el| el.opacity(1.))
+            .child(floating(self.cover_button("cover-change", style::ICON_PENCIL_SIMPLE, "Change", c, cx, |this, window, cx| {
+                this.prompt_for_cover(window, cx)
+            })))
+            .child(floating(self.cover_button("cover-remove", style::ICON_TRASH, "Remove", c, cx, |_, _, cx| {
+                cx.emit(BlockEditorEvent::SetCover(None))
+            })));
+        let strip = div()
+            .group("page-cover")
+            .relative()
+            .flex_none()
+            .mt(len(-PAGE_PAD))
+            .ml(len(-(PAGE_PAD - GUTTER)))
+            .mb(len(space::M))
+            .w(px(width))
+            .h(px(height))
+            .bg(c.neutral_3)
+            // Whole, filling the strip when it is the picture's own shape and
+            // centered on it when the picture is taller than the strip allows.
+            .child(img(path).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Contain))
+            .child(controls);
+        head.child(strip).child(title)
     }
 
     pub fn set_link_targets(&mut self, titles: Vec<String>) {
@@ -1016,12 +1150,25 @@ impl BlockEditor {
             })
             .on_click(cx.listener(move |this, _, _, cx| this.remove_image(id, cx)))
             .child(svg().path(ICON_X).size(len(text::XS.line)).text_color(c.neutral_8));
-        let picture = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .child(img(PathBuf::from(&block.text)).max_w_full().rounded(len(radius::S)))
-            .child(remove);
+        let size = *self
+            .picture_sizes
+            .borrow_mut()
+            .entry(block.text.clone())
+            .or_insert_with(|| brain_core::image_size(std::path::Path::new(&block.text)));
+        // The frame holds the picture's shape, as wide as the text allows but
+        // never past the file's own width or PAGE_IMAGE_MAX_HEIGHT. The image
+        // fills it exactly: an img with only a width takes its file's pixel
+        // height and floats inside it.
+        let frame = match size {
+            Some((w, h)) => div()
+                .relative()
+                .w_full()
+                .max_w(len(w.min(PAGE_IMAGE_MAX_HEIGHT * w / h)))
+                .aspect_ratio(w / h)
+                .child(img(PathBuf::from(&block.text)).absolute().top_0().left_0().size_full().rounded(len(radius::S))),
+            None => div().relative().child(img(PathBuf::from(&block.text)).max_w_full().rounded(len(radius::S))),
+        };
+        let picture = div().flex_1().min_w_0().child(frame.child(remove));
         div().group(group).relative().flex_none().flex().pl(len(GUTTER)).child(grip).child(picture)
     }
 
@@ -1142,8 +1289,10 @@ impl Render for BlockEditor {
                 .font_weight(face)
                 .text_color(c.neutral_10)
                 .min_h(len(style.line));
-            div().flex_none().pl(len(GUTTER)).when(self.title_hidden, |el| el.opacity(0.)).child(input)
+            let title = div().flex_none().pl(len(GUTTER)).when(self.title_hidden, |el| el.opacity(0.)).child(input);
+            self.page_head(title, &c, cx)
         });
+        let page = self.title.is_some();
         div()
             .id("blocks")
             .key_context(CONTEXT)
@@ -1154,6 +1303,9 @@ impl Render for BlockEditor {
             .flex_col()
             .gap(len(space::XXS))
             .pr(len(space::XXS))
+            .when(page, |el| {
+                el.pt(len(PAGE_PAD)).pb(len(PAGE_PAD)).pl(len(PAGE_PAD - GUTTER)).pr(len(PAGE_PAD + space::XXS))
+            })
             .text_color(c.neutral_8)
             .capture_action(cx.listener(Self::enter))
             .capture_action(cx.listener(Self::escape))

@@ -134,6 +134,11 @@ impl Registry {
                         "body": {"type": "string"},
                         "append": {"type": "string"}
                     }, "required": ["id"]}), update_node),
+                tool("set_cover", "Give a note a cover: a picture shown edge to edge above its title, on its card and at the top of its page, like a book's cover. `path` is a local image file, copied into the brain. Omit `path` to take the cover away.",
+                    json!({"type": "object", "properties": {
+                        "id": {"type": "string", "description": "The note."},
+                        "path": {"type": "string", "description": "Absolute path of a local image file (png, jpg, gif, webp). Omit to remove the cover."}
+                    }, "required": ["id"]}), set_cover),
                 tool("connect", "Link two existing nodes on the same board with an optional label describing the relation. Connecting an existing pair updates the label (and turns a mention edge into a drawn one).",
                     json!({"type": "object", "properties": {
                         "from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}
@@ -241,7 +246,11 @@ fn full(ctx: &Ctx, n: &Node) -> Result<Value> {
             v["preview"] = json!(preview(shot));
         }
         NodeKind::Group => v["children"] = json!(ctx.store.graph_of(&n.board)?.nodes.iter().filter(|c| n.frames(c)).map(|c| &c.id).collect::<Vec<_>>()),
-        NodeKind::Note => {}
+        NodeKind::Note => {
+            if let Some(cover) = &n.cover {
+                v["cover"] = json!(cover);
+            }
+        }
     }
     Ok(v)
 }
@@ -515,6 +524,18 @@ fn update_node(ctx: &mut Ctx, a: UpdateNode) -> Result<Value> {
     };
     ctx.store.update_text(&node.id, a.title.as_deref(), body.as_deref())?;
     ctx.store.use_board(&node.board)?;
+    full(ctx, &require(ctx, &a.id)?)
+}
+
+#[derive(Deserialize)]
+struct SetCover {
+    id: String,
+    path: Option<String>,
+}
+
+fn set_cover(ctx: &mut Ctx, a: SetCover) -> Result<Value> {
+    let node = require(ctx, &a.id)?;
+    ctx.store.set_cover(&node.id, a.path.as_deref().map(std::path::Path::new))?;
     full(ctx, &require(ctx, &a.id)?)
 }
 
