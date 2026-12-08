@@ -21,7 +21,7 @@ const ZOOM_STEP: f32 = 1.25;
 type Shortcut = (&'static str, &'static [&'static str]);
 
 const GROUPS: &[(&str, &[Shortcut])] = &[
-    ("Create", &[("New note", &["Double-click"]), ("Paste a link", &["⌘", "V"])]),
+    ("Create", &[("New note", &["Double-click"]), ("Paste a link or image", &["⌘", "V"]), ("Add files", &["Drop"])]),
     (
         "Edit",
         &[
@@ -38,6 +38,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             ("Select an area", &["Drag empty space"]),
             ("Select all", &["⌘", "A"]),
             ("Connect two nodes", &["⌘", "L"]),
+            ("Group the selection", &["⌘", "G"]),
         ],
     ),
     (
@@ -111,6 +112,11 @@ pub fn render(
         )
 }
 
+/// How far in from the popover's right edge the scrollbar thumb reaches
+/// (gpui-base: 4px inset plus the 8px active thumb). The content keeps an M
+/// gap from the thumb, the same as its left padding.
+const SCROLLBAR_REACH: f32 = 12.;
+
 /// The theme's Popover: popup surface, radius M, M padding, elevation M,
 /// opening above its trigger with the popover gap.
 /// Scrolls, with a visible scrollbar, when the window is too short for it.
@@ -121,7 +127,7 @@ fn popover(c: &Colors, max_height: Pixels, cx: &mut Context<Canvas>) -> impl Int
         .absolute()
         .left_0()
         .bottom(len(toolbar::GROUP_HEIGHT + space::S))
-        .w(px(320.))
+        .w(px(360.))
         .max_h(max_height)
         .flex()
         .flex_col()
@@ -142,6 +148,7 @@ fn popover(c: &Colors, max_height: Pixels, cx: &mut Context<Canvas>) -> impl Int
                 .flex_col()
                 .gap(len(space::S))
                 .p(len(space::M))
+                .pr(len(space::M + SCROLLBAR_REACH))
                 .child(div().text_style(text::M).font_weight(weight::MEDIUM).child("Shortcuts"))
                 .children(GROUPS.iter().map(|(name, rows)| shortcut_group(name, rows, c)))
                 .child(appearance(c, cx))
@@ -155,6 +162,8 @@ fn appearance(c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let chosen = style::appearance(cx);
     let mut option = |id: &'static str, label: &'static str, path, choice: Appearance| {
         control(id, c, cx, move |_, window, cx| style::choose_appearance(choice, window, cx))
+            .flex_1()
+            .justify_center()
             .when(chosen == choice, |el| el.bg(c.neutral_3))
             .child(icon(path, c.neutral_10))
             .child(label)

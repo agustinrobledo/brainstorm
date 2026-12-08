@@ -1,9 +1,11 @@
 mod bottom_bar;
+mod card_text;
 mod camera;
 mod canvas;
 mod edges;
 mod editor;
 mod interaction;
+mod kind;
 mod node_view;
 mod palette;
 mod style;

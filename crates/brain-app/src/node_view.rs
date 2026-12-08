@@ -1,19 +1,26 @@
 use crate::canvas::Canvas;
+use crate::card_text::{
+    self, CHECKBOX, CODE_PAD, CardKind, CardLayout, HOST_ROW_HEIGHT, Line, Marker, Marks, PROGRESS,
+    Progress, Title,
+};
 use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
-use crate::palette::display_title;
-use crate::style::{self, Colors, ICON_ARROW_UP_RIGHT, Typography as _, len, radius, space, text, weight};
-use brain_core::{Node, NodeKind, Shot};
-use gpui::{
-    AnyElement, Bounds, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    img, prelude::FluentBuilder as _, px, relative, svg,
+use crate::kind::{self, OpenTarget};
+use crate::style::{
+    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, TextStyle, Typography as _, len, radius, space,
+    text, weight,
 };
+use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot};
+use gpui::{
+    AnyElement, Bounds, Context, Div, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, StyledText, Styled as _, div, img, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px, relative, svg,
+};
+use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, Textarea};
-use gpui_component::text::TextView;
-
-/// Width over height of a capture (1280x800).
-const SHOT_ASPECT: f32 = 1.6;
+use std::ops::Range;
+use std::path::Path;
 
 pub struct Chrome {
     pub selected: bool,
@@ -26,164 +33,467 @@ pub struct Chrome {
 /// The card is the theme's Preview card surface: popup fill, radius M,
 /// elevation M, and no visible edge (the theme's border widths are zero).
 /// Selection keeps its own ring in the focus color.
+///
+/// Text and the picture's height come pre-computed from `layout`, so nothing
+/// rewraps or resizes while zooming.
 pub fn render(
     node: &Node,
     bounds: Bounds<Pixels>,
     chrome: Chrome,
     editor: Option<&Editor>,
+    layout: &CardLayout,
     cx: &mut Context<Canvas>,
 ) -> AnyElement {
     let c = style::colors(cx);
-    let mut shadows = style::shadow_m(&c);
-    if chrome.selected || chrome.connect_target {
-        shadows.insert(0, style::ring(c.color_1));
-    }
-    let card = div()
+    let lit = chrome.selected || chrome.connect_target;
+    let placed = div()
         .absolute()
         .left(bounds.origin.x)
         .top(bounds.origin.y)
         .w(bounds.size.width)
         .h(bounds.size.height)
+        .rounded(len(radius::M))
+        .text_style(text::S)
+        .text_color(c.neutral_10);
+    let t = Parts { node, editor, layout };
+    if node.kind == NodeKind::Group {
+        return group_frame(placed, lit, &t, &c).into_any_element();
+    }
+
+    let mut shadows = style::shadow_m(&c);
+    if lit {
+        shadows.insert(0, style::ring(c.color_1));
+    }
+    let card = placed
         .flex()
         .flex_col()
         .overflow_hidden()
-        .rounded(len(radius::M))
         .bg(c.popup)
         .shadow(shadows)
-        .text_style(text::S)
-        .text_color(c.neutral_10)
         // Clicks inside the editor belong to its inputs, not to the canvas gestures.
         .when(editor.is_some(), |el| el.occlude());
-
     let card = match &node.kind {
-        NodeKind::Note => card.child(text_section(node, editor, &c).flex_1()),
-        NodeKind::Link { url, shot } => card
-            .child(shot_view(shot, bounds, &c))
-            .child(link_footer(node, url, matches!(shot, Shot::Failed { .. }), editor, &c, cx)),
+        NodeKind::Group => unreachable!("a group is a frame, drawn above"),
+        NodeKind::Note => card.child(text_section(&t, &c, cx).flex_1()),
+        NodeKind::Link { url, shot } => {
+            let failed = matches!(shot, Shot::Failed { .. });
+            card.child(link_preview(shot, &t, &c)).child(footer(&t, link_row(&t, url, failed, &c, cx), &c, cx))
+        }
+        NodeKind::Image { shot, .. } => {
+            let caption = caption(&t, &c);
+            card.child(image_view(shot, caption.is_some(), &t, &c, cx)).children(caption)
+        }
+        NodeKind::File { path, shot } => {
+            card.child(file_preview(shot, &t, &c)).child(footer(&t, file_row(path, &c, cx), &c, cx))
+        }
     };
     card.into_any_element()
 }
 
-fn text_section(node: &Node, editor: Option<&Editor>, c: &Colors) -> Div {
+/// A group: a see-through frame with its name in a header strip. No fill and
+/// no elevation, so the cards it holds stay the surfaces. The selection ring
+/// is the frame's own edge, because a shadow would fill the frame.
+fn group_frame(placed: Div, lit: bool, t: &Parts, c: &Colors) -> Div {
+    let header = div().h(len(GROUP_HEADER)).flex().items_center();
+    let header = match t.editor {
+        // Only the name takes clicks while it is edited; the frame's body stays canvas.
+        Some(editor) => header.px(len(space::XXS)).occlude().child(title_input(
+            editor,
+            t.layout.title.style,
+            t.layout.title.weight,
+        )),
+        None => header
+            .px(len(space::M))
+            .text_color(c.neutral_8)
+            .child(title_view(&t.layout.title, t.node, c).flex_1().min_w_0()),
+    };
+    let frame = if lit {
+        placed.border_2().border_color(c.color_1)
+    } else {
+        placed.border_1().border_color(c.neutral_4)
+    };
+    frame.child(header)
+}
+
+struct Parts<'a> {
+    node: &'a Node,
+    editor: Option<&'a Editor>,
+    layout: &'a CardLayout,
+}
+
+fn title_input(editor: &Editor, style: TextStyle, face: FontWeight) -> Input {
+    // Text style goes on the input itself: it sets its own size.
+    Input::new(&editor.title).appearance(false).text_style(style).font_weight(face)
+}
+
+fn text_section(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let section = div().min_h_0().flex().flex_col();
-    let Some(editor) = editor else {
+    let Some(editor) = t.editor else {
         return section
             .p(len(space::M))
             .gap(len(space::XS))
-            .child(title_line(node, c))
-            .when(!node.body.is_empty(), |el| {
-                el.child(
-                    div().flex_1().min_h_0().overflow_hidden().text_color(c.neutral_7).child(
-                        // Not selectable: a drag over the text must move the node.
-                        TextView::markdown(SharedString::from(node.id.0.clone()), node.body.clone())
-                            .selectable(false),
-                    ),
-                )
-            });
+            .child(title_row(t, c))
+            .when(t.layout.body.height > 0.0, |el| el.child(body_view(t, c, cx)));
     };
     // The inline editor keeps its inputs chrome-less so the card does not
     // change shape when editing starts; only its typography follows the theme.
     section
         .p(len(space::XXS))
-        // Text style goes on the inputs themselves: they set their own size.
-        .child(
-            Input::new(&editor.title)
-                .appearance(false)
-                .text_style(text::M)
-                .font_weight(weight::MEDIUM),
-        )
-        .child(
-            div().flex_1().min_h(len(64.)).child(
-                Textarea::new(&editor.body)
-                    .appearance(false)
-                    .text_style(text::S)
-                    .h(relative(1.)),
-            ),
-        )
+        .child(title_input(editor, text::M, weight::MEDIUM))
+        .when(CardKind::of(&t.node.kind).has_body(), |el| {
+            el.child(
+                div().flex_1().min_h(len(64.)).child(
+                    Textarea::new(&editor.body)
+                        .appearance(false)
+                        .text_style(text::S)
+                        .h(relative(1.)),
+                ),
+            )
+        })
 }
 
-fn title_line(node: &Node, c: &Colors) -> Div {
+/// The title, with the body's task progress on its first line.
+fn title_row(t: &Parts, c: &Colors) -> Div {
+    let title = title_view(&t.layout.title, t.node, c);
+    let Some(progress) = t.layout.progress else { return title };
     div()
         .flex_none()
-        .truncate()
-        .text_style(text::M)
-        .font_weight(weight::MEDIUM)
-        .when(node.title.trim().is_empty(), |el| el.text_color(c.neutral_7))
-        .child(display_title(node))
+        .flex()
+        .items_start()
+        .gap(len(space::XS))
+        .child(title.flex_1().min_w_0())
+        .child(progress_view(progress, t.layout.title.style, c))
 }
 
-fn shot_view(shot: &Shot, bounds: Bounds<Pixels>, c: &Colors) -> Div {
-    // Rounded like the card: GPUI clips children to the card's rectangle, not its corners.
-    let frame = div()
-        .flex_1()
-        .min_h(len(48.))
-        .w_full()
-        .overflow_hidden()
-        .rounded_t(len(radius::M))
-        .bg(c.neutral_3);
-    let message = |el: Div| {
-        el.flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(len(space::XS))
-            .p(len(space::S))
-            .text_style(text::XS)
-            .text_color(c.neutral_7)
-    };
-    match shot {
-        Shot::Ready { path } => {
-            // Sized to cover the whole card and anchored top-left, so the page's
-            // header stays visible however the node is resized.
-            let width = bounds.size.width.max(bounds.size.height * SHOT_ASPECT);
-            frame.child(img(path.clone()).flex_none().w(width).h(width / SHOT_ASPECT))
+fn progress_view(progress: Progress, beside: TextStyle, c: &Colors) -> Div {
+    div()
+        .flex_none()
+        .h(len(beside.line))
+        .flex()
+        .items_center()
+        .whitespace_nowrap()
+        .text_style(PROGRESS)
+        .font_weight(weight::REGULAR)
+        .text_color(c.neutral_7)
+        .child(progress.label())
+}
+
+fn title_view(title: &Title, node: &Node, c: &Colors) -> Div {
+    let last = title.lines.len().saturating_sub(1);
+    let style = title.style;
+    div()
+        .flex_none()
+        .text_style(style)
+        .font_weight(title.weight)
+        .when(node.title.trim().is_empty(), |el| el.text_color(c.neutral_7))
+        .children(title.lines.iter().enumerate().map(|(i, line)| {
+            visual_line(line, style, c).when(title.clamped && i == last, |el| el.truncate())
+        }))
+}
+
+fn body_view(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+    let body = &t.layout.body;
+    let mono = cx.theme().mono_font_family.clone();
+    let fills = body.code_boxes.iter().map(|code| {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(len(code.top))
+            .h(len(code.height))
+            .rounded(len(radius::S))
+            .bg(c.neutral_3)
+            .when_some(code.lang.clone(), |el, lang| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(len(CODE_PAD))
+                        .right(len(CODE_PAD))
+                        .text_style(card_text::CODE)
+                        .text_color(c.neutral_7)
+                        .child(lang),
+                )
+            })
+    });
+    let lines: Vec<Div> = body
+        .lines
+        .iter()
+        .map(|l| {
+            let marker = l.line.marker.map(|m| marker_view(m, l.line.indent, &t.node.id, c, cx));
+            visual_line(&l.line, l.style(), c)
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(len(l.top))
+                .when(l.code, |el| el.text_style(card_text::CODE).font_family(mono.clone()))
+                .children(marker)
+        })
+        .collect();
+    div()
+        .relative()
+        .flex_none()
+        .h(len(body.height))
+        .text_style(text::S)
+        .text_color(c.neutral_8)
+        .children(fills)
+        .children(lines)
+        .when_some(body.lines.last().filter(|_| body.clipped), |el, last| {
+            el.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(len(last.top))
+                    .h(len(last.style().line))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(c.popup.opacity(0.), 0.),
+                        linear_color_stop(c.popup, 1.),
+                    )),
+            )
+        })
+}
+
+/// One pre-broken line. It never wraps; the size is inherited from the zoomed
+/// parent, so only the glyphs scale.
+fn visual_line(line: &Line, style: TextStyle, c: &Colors) -> Div {
+    div()
+        .relative()
+        .flex_none()
+        .h(len(style.line))
+        .whitespace_nowrap()
+        .pl(len(line.indent))
+        .child(StyledText::new(line.text.clone()).with_highlights(highlights(line, c)))
+}
+
+/// What hangs in the gutter left of a list item's first line.
+fn marker_view(
+    marker: Marker,
+    indent: f32,
+    node: &NodeId,
+    c: &Colors,
+    cx: &mut Context<Canvas>,
+) -> AnyElement {
+    let gutter = div().absolute().left(len(indent - card_text::marker_gutter(marker)));
+    match marker {
+        Marker::Bullet => gutter.child("•").into_any_element(),
+        Marker::Number(n) => gutter.child(format!("{n}.")).into_any_element(),
+        Marker::Task { index, checked } => {
+            let id = node.clone();
+            gutter
+                .top(len((text::S.line - CHECKBOX) / 2.0))
+                .child(checkbox(node, index, checked, c).on_click(cx.listener(
+                    move |canvas, _, window, cx| canvas.toggle_task(&id, index, window, cx),
+                )))
+                .into_any_element()
         }
-        Shot::Pending | Shot::Capturing => message(frame).child("Capturing page…"),
+    }
+}
+
+/// The theme's Checkbox control, sized to a line of body text: neutral-3 box
+/// (neutral-4 on hover), radius XS; checked fills with color-1 and shows the
+/// mark at 70% in neutral-1.
+fn checkbox(node: &NodeId, index: usize, checked: bool, c: &Colors) -> gpui::Stateful<Div> {
+    let hover = c.neutral_4;
+    div()
+        .id((SharedString::from(node.0.clone()), index))
+        .size(len(CHECKBOX))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(len(radius::XS))
+        .cursor_pointer()
+        // A press on the box must not select or drag the card.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .map(|el| {
+            if checked {
+                el.bg(c.color_1).child(
+                    svg().path(ICON_CHECK).size(len(CHECKBOX * 0.7)).text_color(c.neutral_1),
+                )
+            } else {
+                el.bg(c.neutral_3).hover(move |el| el.bg(hover))
+            }
+        })
+}
+
+fn highlights(line: &Line, c: &Colors) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for (len, marks) in &line.runs {
+        let range = at..at + len;
+        at += len;
+        if *marks == Marks::default() {
+            continue;
+        }
+        let mut h = HighlightStyle::default();
+        if marks.strong {
+            h.font_weight = Some(weight::HEAVY);
+        }
+        if marks.emphasis {
+            h.font_style = Some(FontStyle::Italic);
+        }
+        if marks.code {
+            h.background_color = Some(c.neutral_3);
+        }
+        if marks.link {
+            h.color = Some(c.color_1);
+        }
+        out.push((range, h));
+    }
+    out
+}
+
+/// The picture area of a card, before its content. Rounded like the card:
+/// GPUI clips children to the card's rectangle, not its corners.
+fn frame(c: &Colors) -> Div {
+    div().w_full().overflow_hidden().rounded_t(len(radius::M)).bg(c.neutral_3)
+}
+
+/// A frame holding a short status instead of a picture.
+fn message(frame: Div, c: &Colors) -> Div {
+    frame
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(len(space::XS))
+        .p(len(space::S))
+        .text_style(text::XS)
+        .text_color(c.neutral_7)
+}
+
+fn failure(text: String, c: &Colors) -> Div {
+    div().w_full().line_clamp(3).text_center().text_color(c.error).child(text)
+}
+
+fn link_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
+    let frame = frame(c).flex_1().min_h(len(48.));
+    match shot {
+        // Anchored top-left at the capture's own shape, so the page's header
+        // stays visible when the card is taller than the picture.
+        Shot::Ready { path, aspect } => {
+            let height = len(t.node.rect.w / aspect);
+            frame.child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(radius::M)))
+        }
+        Shot::Pending | Shot::Capturing => message(frame, c).child("Capturing page…"),
         // Retry sits in the footer's action row: a themed button does not fit
         // beside the message in a default-sized card.
-        Shot::Failed { error } => message(frame).child(
-            div()
-                .w_full()
-                .line_clamp(3)
-                .text_center()
-                .text_color(c.error)
-                .child(format!("Capture failed: {error}")),
+        Shot::Failed { error } => message(frame, c).child(failure(format!("Capture failed: {error}"), c)),
+    }
+}
+
+fn image_view(shot: &Shot, captioned: bool, t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+    // With no caption under it the picture also takes the card's bottom corners.
+    let bottom = len(if captioned { 0.0 } else { radius::M });
+    let frame = frame(c).flex_none().h(len(t.layout.preview)).rounded_b(bottom);
+    match shot {
+        Shot::Ready { path, .. } => frame.child(
+            img(path.clone()).size_full().rounded_t(len(radius::M)).rounded_b(bottom),
+        ),
+        Shot::Pending | Shot::Capturing => message(frame, c).child("Downloading image…"),
+        Shot::Failed { error } => {
+            let id = t.node.id.clone();
+            message(frame, c).child(failure(format!("Download failed: {error}"), c)).child(
+                button("retry", "Retry", None, c).on_click(cx.listener(
+                    move |canvas, _, window, cx| canvas.retry_capture(&id, window, cx),
+                )),
+            )
+        }
+    }
+}
+
+/// An image's title, under the picture. Absent when there is none.
+fn caption(t: &Parts, c: &Colors) -> Option<Div> {
+    let title = &t.layout.title;
+    if let Some(editor) = t.editor {
+        return Some(div().flex_none().p(len(space::XXS)).child(title_input(editor, title.style, title.weight)));
+    }
+    (!title.lines.is_empty()).then(|| {
+        div()
+            .flex_none()
+            .px(len(space::M))
+            .py(len(space::S))
+            .text_color(c.neutral_8)
+            .child(title_view(title, t.node, c))
+    })
+}
+
+/// A file's Quick Look thumbnail, whole, on the frame. Without one (still
+/// rendering, or a type Quick Look cannot draw) a file icon stands in.
+fn file_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
+    let frame = frame(c).flex_none().h(len(t.layout.preview)).flex().items_center().justify_center();
+    match shot {
+        Shot::Ready { path, .. } => frame.p(len(space::S)).child(img(path.clone()).size_full()),
+        Shot::Pending | Shot::Capturing | Shot::Failed { .. } => frame.child(
+            svg().path(ICON_FILE).flex_none().size(len(2.0 * space::L)).text_color(c.neutral_6),
         ),
     }
 }
 
-fn link_footer(
-    node: &Node,
-    url: &str,
-    failed: bool,
-    editor: Option<&Editor>,
-    c: &Colors,
-    cx: &mut Context<Canvas>,
-) -> Div {
-    let open_url = url.to_owned();
-    let id = node.id.clone();
-    let host_row = div()
+/// Under a link's or file's picture: a separator, the text, and `row`.
+fn footer(t: &Parts, row: Div, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+    let editing_body = t.editor.is_some() && CardKind::of(&t.node.kind).has_body();
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .child(separator(c))
+        .child(text_section(t, c, cx).when(editing_body, |el| el.h(len(128.))))
+        .child(row.px(len(space::M)).pb(len(space::M)))
+}
+
+fn footer_row(c: &Colors) -> Div {
+    div()
+        .min_h(len(HOST_ROW_HEIGHT))
         .flex()
         .items_center()
         .gap(len(space::XS))
         .text_style(text::XS)
         .text_color(c.neutral_7)
+}
+
+fn link_row(t: &Parts, url: &str, failed: bool, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+    let target = OpenTarget::Url(url.to_owned());
+    let id = t.node.id.clone();
+    footer_row(c)
         .child(div().flex_1().truncate().child(host_of(url).to_owned()))
         .when(failed, |el| {
             el.child(button("retry", "Retry", None, c).on_click(cx.listener(
                 move |canvas, _, window, cx| canvas.retry_capture(&id, window, cx),
             )))
         })
-        .child(button("open", "Open", Some(ICON_ARROW_UP_RIGHT), c).on_click(cx.listener(
-            move |_, _, _, cx| cx.open_url(&open_url),
-        )));
-    div()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .child(separator(c))
-        .child(text_section(node, editor, c).when(editor.is_some(), |el| el.h(len(128.))))
-        .child(host_row.px(len(space::M)).pb(len(space::M)))
+        .child(open_button(target, c, cx))
+}
+
+/// The file's extension as a chip, then Open. A file that is gone from disk
+/// says so instead of offering to open it.
+fn file_row(path: &Path, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+    let extension = path.extension().map(|e| e.to_string_lossy().to_uppercase());
+    let row = footer_row(c)
+        .children(extension.map(|ext| {
+            // A long extension gives way to the button beside it.
+            div()
+                .min_w_0()
+                .truncate()
+                .px(len(space::XS))
+                .py(len(space::XXS))
+                .rounded(len(radius::XS))
+                .bg(c.neutral_3)
+                .font_weight(weight::MEDIUM)
+                .text_color(c.neutral_8)
+                .child(ext)
+        }))
+        .child(div().flex_1());
+    if path.exists() {
+        row.child(open_button(OpenTarget::Path(path.to_owned()), c, cx))
+    } else {
+        row.child(div().flex_none().text_color(c.error).child("Missing"))
+    }
+}
+
+fn open_button(target: OpenTarget, c: &Colors, cx: &mut Context<Canvas>) -> gpui::Stateful<Div> {
+    button("open", "Open", Some(ICON_ARROW_UP_RIGHT), c)
+        .on_click(cx.listener(move |_, _, _, cx| kind::open(&target, cx)))
 }
 
 /// The theme's horizontal Separator: an XXS-tall strip painting a 1px top edge.
