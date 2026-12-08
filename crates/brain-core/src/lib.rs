@@ -45,7 +45,7 @@ impl Rect {
     }
 }
 
-/// Lifecycle of a link's page capture. Transitions:
+/// Lifecycle of the picture a link, image or file node shows. Transitions:
 /// Pending -> Capturing (a worker claims it) -> Ready | Failed.
 /// A Capturing claim older than `CLAIM_TIMEOUT_SECS` is treated as Pending again,
 /// so a crashed worker never strands a node.
@@ -64,6 +64,22 @@ pub enum Shot {
 pub enum NodeKind {
     Note,
     Link { url: String, shot: Shot },
+    /// `url` is set when the image came from the web and the worker downloads it.
+    /// Pasted or dropped images are copied into the data dir and start `Ready`.
+    Image { url: Option<String>, shot: Shot },
+    /// A reference to a file on disk, never copied. `shot` is its Quick Look thumbnail.
+    File { path: PathBuf, shot: Shot },
+    /// A frame. It owns every node whose rect lies fully inside its rect,
+    /// computed when needed rather than stored.
+    Group,
+}
+
+/// What a capture worker does for a claimed node, picked by the node's kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Job {
+    Screenshot(String),
+    Download(String),
+    Thumbnail(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -133,8 +149,30 @@ pub fn free_spot_near(occupied: &[Rect], anchor: Rect, size: (f32, f32)) -> (f32
         })
 }
 
+/// The frame that encloses `rects` with `GROUP_PAD` on the sides and bottom and
+/// `GROUP_HEADER` on top. `None` when there is nothing to enclose.
+pub fn group_rect_around(rects: &[Rect]) -> Option<Rect> {
+    let min = |f: fn(&Rect) -> f32| rects.iter().map(f).reduce(f32::min);
+    let max = |f: fn(&Rect) -> f32| rects.iter().map(f).reduce(f32::max);
+    let (left, top) = (min(|r| r.x)?, min(|r| r.y)?);
+    let (right, bottom) = (max(|r| r.x + r.w)?, max(|r| r.y + r.h)?);
+    Some(Rect {
+        x: left - GROUP_PAD,
+        y: top - GROUP_HEADER,
+        w: right - left + 2.0 * GROUP_PAD,
+        h: bottom - top + GROUP_HEADER + GROUP_PAD,
+    })
+}
+
 pub const NOTE_SIZE: (f32, f32) = (280.0, 180.0);
 pub const LINK_SIZE: (f32, f32) = (320.0, 260.0);
+/// A pending image has no aspect yet; a ready one is this wide and as tall as its aspect needs.
+pub const IMAGE_SIZE: (f32, f32) = (320.0, 200.0);
+pub const FILE_SIZE: (f32, f32) = (240.0, 300.0);
+/// Space a group keeps around its children on the sides and bottom.
+pub const GROUP_PAD: f32 = 24.0;
+/// Space above the children, where the group's title row sits.
+pub const GROUP_HEADER: f32 = 56.0;
 pub const CLAIM_TIMEOUT_SECS: i64 = 120;
 
 /// `$BRAIN_HOME`, else `~/Library/Application Support/brainstorm` (platform data dir).
@@ -164,7 +202,7 @@ fn adopt_old_dir(old: &Path, new: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{NOTE_SIZE, Rect, adopt_old_dir, free_spot_near, overlaps};
+    use super::{NOTE_SIZE, Rect, adopt_old_dir, free_spot_near, group_rect_around, overlaps};
 
     #[test]
     fn the_old_data_folder_moves_once_and_a_newer_one_wins() {
@@ -217,5 +255,18 @@ mod tests {
             assert!(occupied.iter().all(|o| !overlaps(placed, *o)), "{placed:?} overlaps {occupied:?}");
             occupied.push(placed);
         }
+    }
+
+    #[test]
+    fn a_group_frames_its_children_with_padding_and_a_header() {
+        let rects = [
+            Rect { x: 100.0, y: 100.0, w: 280.0, h: 180.0 },
+            Rect { x: 420.0, y: 150.0, w: 200.0, h: 300.0 },
+        ];
+        assert_eq!(
+            group_rect_around(&rects),
+            Some(Rect { x: 76.0, y: 44.0, w: 568.0, h: 430.0 })
+        );
+        assert_eq!(group_rect_around(&[]), None);
     }
 }

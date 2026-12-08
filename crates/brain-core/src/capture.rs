@@ -1,4 +1,4 @@
-use crate::Store;
+use crate::{Job, Store};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -99,10 +99,15 @@ pub fn fetch_title(url: &str) -> Option<String> {
 pub fn run_capture_worker(dir: &Path) -> Result<usize> {
     let store = Store::open(dir)?;
     let mut done = 0;
-    while let Some((id, url)) = store.claim_capture()? {
-        let out = store.shot_path(&id);
-        let shot = capture_page(&url, &out).map(|()| out).map_err(|e| e.to_string());
-        let title = fetch_title(&url);
+    while let Some((id, job)) = store.claim_capture()? {
+        let (shot, title) = match job {
+            Job::Screenshot(url) => {
+                let out = store.shot_path(&id, "png");
+                let shot = capture_page(&url, &out).map(|()| out).map_err(|e| e.to_string());
+                (shot, fetch_title(&url))
+            }
+            Job::Download(_) | Job::Thumbnail(_) => (Err("unsupported".to_owned()), None),
+        };
         store.finish_capture(&id, shot, title.as_deref())?;
         done += 1;
     }

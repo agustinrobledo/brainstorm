@@ -133,7 +133,9 @@ impl Canvas {
         let held: Vec<NodeId> = self.interaction.held_nodes().into_iter().cloned().collect();
         for node in &mut self.graph.nodes {
             let (kind, min_edit) = match node.kind {
-                NodeKind::Note => (CardKind::Note, NOTE_SIZE.1),
+                NodeKind::Note | NodeKind::Image { .. } | NodeKind::File { .. } | NodeKind::Group => {
+                    (CardKind::Note, NOTE_SIZE.1)
+                }
                 NodeKind::Link { .. } => (CardKind::Link, LINK_SIZE.1),
             };
             let key = LayoutKey {

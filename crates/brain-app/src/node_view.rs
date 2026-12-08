@@ -64,7 +64,7 @@ pub fn render(
 
     let text = TextParts { node, editor, layout, prominence: chrome.prominence };
     let card = match &node.kind {
-        NodeKind::Note => card.child(text_section(&text, &c).flex_1()),
+        NodeKind::Note | NodeKind::Image { .. } | NodeKind::File { .. } | NodeKind::Group => card.child(text_section(&text, &c).flex_1()),
         NodeKind::Link { url, shot } => card.child(shot_view(shot, bounds, &c)).child(link_footer(
             &text,
             url,
