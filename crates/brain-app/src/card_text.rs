@@ -50,10 +50,10 @@ impl Prominence {
         if edges >= HUB_EDGES { Self::Hub } else { Self::Leaf }
     }
 
-    /// Hubs read heavier and larger.
+    /// Hubs read larger.
     pub fn title(self) -> (TextStyle, FontWeight) {
         match self {
-            Self::Leaf => (text::M, weight::MEDIUM),
+            Self::Leaf => (text::M, weight::HEAVY),
             Self::Hub => (text::L, weight::HEAVY),
         }
     }
@@ -514,7 +514,11 @@ impl Measure<'_> {
         let mut body = Body::default();
         let mut top = 0.0;
         for (i, block) in blocks.iter().enumerate() {
-            if i > 0 {
+            // Consecutive list items sit flush, line after line.
+            let flush = i > 0
+                && matches!(blocks[i - 1].kind, BlockKind::Item { .. })
+                && matches!(block.kind, BlockKind::Item { .. });
+            if i > 0 && !flush {
                 top += space::XS;
             }
             let fits = match &block.kind {

@@ -7,6 +7,7 @@
 use crate::blocks::{Block, BlockId, Caret, Command, Doc, Kind, Place, Row, SlashItem, Turn, link_matches, link_start, slash_matches};
 use crate::card_text::{self, CHECKBOX, CODE_PAD, Marker};
 use crate::node_view;
+use crate::toolbar::{MENU_WIDTH, menu_heading};
 use crate::style::{
     self, Colors, DRAG_OPACITY, DROP_LINE, ICON_DOTS_SIX_VERTICAL, ICON_X, TextStyle, Typography as _, len, radius,
     space, text, weight,
@@ -37,11 +38,33 @@ const GRIP_W: f32 = space::S;
 pub const GUTTER: f32 = GRIP_W + space::XXS;
 /// gpui-component pads an xsmall input's text this far from its left edge.
 pub const TITLE_INSET: f32 = 4.0;
-/// Rows the "/" menu shows before it scrolls.
-const MENU_ROWS: f32 = 6.0;
+/// A note's title on its page: above every heading in the body.
+pub const PAGE_TITLE: (TextStyle, FontWeight) = (text::L, weight::HEAVY);
+
+/// A heading's type: each level a step down the scale from the page title.
+/// Level 3 is the size of the body's small print, set apart by its weight.
+fn heading(level: u8) -> (TextStyle, FontWeight) {
+    match level {
+        1 => (text::M, weight::HEAVY),
+        2 => (text::S, weight::HEAVY),
+        _ => (text::XS, weight::HEAVY),
+    }
+}
+
+/// Room above a heading, on top of the gap between any two rows.
+fn heading_space(level: u8) -> f32 {
+    match level {
+        1 => space::M,
+        2 => space::S,
+        _ => space::XS,
+    }
+}
+
+/// Rows the "/" menu shows before it scrolls, headings aside.
+const MENU_ROWS: f32 = 7.0;
 /// One of the menu's rows: its padding around a line of text.
 const MENU_ROW: f32 = 2.0 * space::XS + text::S.line;
-/// Six rows, the gaps between them and the menu's padding.
+/// MENU_ROWS rows, the gaps between them and the menu's padding.
 const MENU_HEIGHT: f32 = MENU_ROWS * MENU_ROW + (MENU_ROWS - 1.0) * space::XXS + 2.0 * space::XXS;
 
 /// Must run after gpui-component binds its inputs' keys: on the same chord
@@ -148,6 +171,21 @@ impl Choice {
         match self {
             Self::Slash(item) => item.hint,
             Self::Link(_) => "",
+        }
+    }
+
+    fn icon(&self) -> &'static str {
+        match self {
+            Self::Slash(item) => item.icon,
+            Self::Link(_) => style::ICON_FILE,
+        }
+    }
+
+    /// The heading this row starts, when it is the first of its group.
+    fn group(&self) -> Option<&'static str> {
+        match self {
+            Self::Slash(item) => Some(item.group),
+            Self::Link(_) => None,
         }
     }
 }
@@ -848,9 +886,7 @@ impl BlockEditor {
         });
 
         let (style, face): (TextStyle, FontWeight) = match block.kind {
-            Kind::Heading(1) => (text::L, weight::HEAVY),
-            Kind::Heading(2) => (text::M, weight::HEAVY),
-            Kind::Heading(_) => (text::M, weight::MEDIUM),
+            Kind::Heading(level) => heading(level),
             Kind::Code { .. } | Kind::Raw => (card_text::CODE, weight::REGULAR),
             _ => (text::S, weight::REGULAR),
         };
@@ -892,7 +928,8 @@ impl BlockEditor {
             .text_style(style)
             .font_weight(face)
             .when(source, |el| el.font_family(cx.theme().mono_font_family.clone()))
-            .when(block.kind == Kind::Raw, |el| el.text_color(c.neutral_7));
+            .when(block.kind == Kind::Raw, |el| el.text_color(c.neutral_7))
+            .when(matches!(block.kind, Kind::Heading(1 | 2)), |el| el.text_color(c.neutral_10));
         let field = div().flex_1().min_w_0().child(input).map(|el| match &block.kind {
             Kind::Code { lang } => el
                 .relative()
@@ -914,11 +951,21 @@ impl BlockEditor {
         });
         let indent = space::S * row.depth as f32;
         let group = SharedString::from(format!("block-{id}"));
+        // A heading starts a section: room above it, more for a higher level.
+        // The body's first row has none of that: it keeps M from the title
+        // it follows, which stands apart from the body it names.
+        let first = self.doc.blocks[0].id == id;
+        let above = match (first, &block.kind) {
+            (true, _) if self.title.is_some() => space::M,
+            (true, _) => 0.0,
+            (false, Kind::Heading(level)) => heading_space(*level),
+            (false, _) => 0.0,
+        };
         // Beside the row's first line of text.
         let grip = div()
             .absolute()
             .left(len(indent))
-            .top(len(if matches!(block.kind, Kind::Code { .. }) { CODE_PAD } else { 0.0 }))
+            .top(len(if matches!(block.kind, Kind::Code { .. }) { CODE_PAD } else { 0.0 } + above))
             .w(len(GRIP_W))
             .h(len(style.line))
             .child(self.grip(block, group.clone(), c, window, cx));
@@ -928,6 +975,7 @@ impl BlockEditor {
             .flex_none()
             .flex()
             .items_start()
+            .pt(len(above))
             .pl(len(GUTTER + indent))
             .child(grip)
             .children(gutter)
@@ -1005,26 +1053,42 @@ impl BlockEditor {
     ) -> impl IntoElement + use<> {
         let fill = c.neutral_3;
         let (block, trigger, highlighted) = (menu.block, menu.trigger, menu.highlighted);
+        let groups: Vec<Option<&'static str>> = menu.choices.iter().map(Choice::group).collect();
         let rows = menu.choices.iter().cloned().enumerate().map(|(ix, choice)| {
-            div()
-                .id(("slash-row", ix))
+            // A group's heading rides on its first row, so the scroll
+            // container's children stay one per choice.
+            let heading = groups[ix].filter(|g| ix == 0 || groups[ix - 1] != Some(*g));
+            let tile = div()
                 .flex_none()
+                .size(len(text::S.line))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(len(radius::XS))
+                .border_1()
+                .border_color(c.neutral_4)
+                .bg(c.popup)
+                .child(svg().path(choice.icon()).size(len(text::XS.size)).text_color(c.neutral_8));
+            let row = div()
+                .id(("slash-row", ix))
                 .p(len(space::XS))
                 .rounded(len(radius::S))
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(len(space::L))
+                .gap(len(space::XS))
                 .cursor_pointer()
                 .when(ix == highlighted, |el| el.bg(fill))
                 .hover(move |el| el.bg(fill))
-                .child(div().min_w_0().truncate().child(choice.label()))
-                .child(div().flex_none().text_style(text::XS).text_color(c.neutral_7).child(choice.hint()))
-                .on_click(cx.listener(move |this, _, window, cx| this.pick(block, trigger, choice.clone(), window, cx)))
+                .child(tile)
+                .child(div().flex_1().min_w_0().truncate().child(choice.label()))
+                .child(div().flex_none().ml(len(space::S)).text_style(text::XS).text_color(c.neutral_7).child(choice.hint()))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick(block, trigger, choice.clone(), window, cx)));
+            div().flex_none().flex().flex_col().children(heading.map(|g| menu_heading(g, ix == 0, c))).child(row)
         });
         let menu = div()
             .id("slash-menu")
             .occlude()
+            .min_w(len(MENU_WIDTH))
             .max_h(len(MENU_HEIGHT))
             .overflow_y_scroll()
             .track_scroll(&self.menu_scroll)
@@ -1070,12 +1134,14 @@ impl Render for BlockEditor {
         let title = self.title.as_ref().map(|title| {
             // Sized like a block's input, so the title lines up with the text
             // under it. That size is shorter than a line of the title's type.
+            let (style, face) = PAGE_TITLE;
             let input = Input::new(title)
                 .appearance(false)
                 .xsmall()
-                .text_style(text::M)
-                .font_weight(weight::MEDIUM)
-                .min_h(len(text::M.line));
+                .text_style(style)
+                .font_weight(face)
+                .text_color(c.neutral_10)
+                .min_h(len(style.line));
             div().flex_none().pl(len(GUTTER)).when(self.title_hidden, |el| el.opacity(0.)).child(input)
         });
         div()
