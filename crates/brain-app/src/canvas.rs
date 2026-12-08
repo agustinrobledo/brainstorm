@@ -21,9 +21,9 @@ use brain_core::{
     group_rect_around, run_capture_worker,
 };
 use gpui::{
-    App, Bounds, ClipboardEntry, Context, CursorStyle, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    App, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, Styled as _,
+    MouseUpEvent, ParentElement as _, PinchEvent, Pixels, PlatformInput, Point, Render, ScrollEvent, Styled as _,
     Task, Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::input::{Escape, MoveDown, MoveUp};
@@ -1185,6 +1185,17 @@ impl Render for Canvas {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(c.neutral_3))
+            // A drag from Finder sends no plain mouse moves, so GPUI keeps the
+            // keyboard modality of the last key press, under which nothing is
+            // hovered and no drop target fires. Replaying the move as one fixes it.
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                if window.last_input_was_keyboard() {
+                    let mouse_move = PlatformInput::MouseMove(event.event.clone());
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(mouse_move, cx);
+                    });
+                }
+            })
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 let at = this.camera.to_world(window.mouse_position());
                 this.add_files(files.paths(), at, window, cx);
