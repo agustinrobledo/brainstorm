@@ -1,0 +1,378 @@
+//! Drives the real view through GPUI's test window: simulated mouse and key
+//! events in, store contents out.
+
+use super::*;
+use crate::camera::MAX_ZOOM;
+use gpui::{AppContext as _, ClipboardItem, Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui_component::Root;
+use tempfile::TempDir;
+
+struct Bench<'a> {
+    canvas: Entity<Canvas>,
+    /// A second connection, standing in for the MCP server and for assertions.
+    other: Store,
+    cx: &'a mut VisualTestContext,
+    _dir: TempDir,
+}
+
+fn at(x: f32, y: f32) -> Point<Pixels> {
+    point(px(x), px(y))
+}
+
+const NONE: Modifiers = Modifiers { control: false, alt: false, shift: false, platform: false, function: false };
+const SHIFT: Modifiers = Modifiers { shift: true, ..NONE };
+const CMD: Modifiers = Modifiers { platform: true, ..NONE };
+
+/// Opens the app on a fresh store holding whatever `seed` wrote, with the
+/// camera at identity so screen and world coordinates coincide.
+fn open(cx: &mut TestAppContext, seed: impl FnOnce(&Store)) -> Bench<'_> {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        bind_keys(cx);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let other = Store::open(dir.path()).unwrap();
+    seed(&other);
+    let store = Store::open(dir.path()).unwrap();
+    let mut canvas = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Canvas::new(store, window, cx).unwrap());
+        canvas = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let canvas = canvas.unwrap();
+    canvas.update(cx, |c, cx| {
+        c.camera = Camera::default();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    Bench { canvas, other, cx, _dir: dir }
+}
+
+impl Bench<'_> {
+    fn press(&mut self, p: Point<Pixels>, modifiers: Modifiers, click_count: usize) {
+        self.cx.simulate_event(MouseDownEvent {
+            position: p,
+            modifiers,
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+    }
+
+    fn release(&mut self, p: Point<Pixels>) {
+        self.cx.simulate_mouse_up(p, MouseButton::Left, NONE);
+    }
+
+    fn click(&mut self, p: Point<Pixels>, modifiers: Modifiers) {
+        self.press(p, modifiers, 1);
+        self.release(p);
+    }
+
+    fn double_click(&mut self, p: Point<Pixels>) {
+        self.click(p, NONE);
+        self.press(p, NONE, 2);
+        self.release(p);
+    }
+
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.cx.simulate_mouse_move(from, None, NONE);
+        self.press(from, NONE, 1);
+        self.cx.simulate_mouse_move(to, MouseButton::Left, NONE);
+        self.release(to);
+    }
+
+    fn wait(&mut self, millis: u64) {
+        self.cx.executor().advance_clock(Duration::from_millis(millis));
+        self.cx.run_until_parked();
+    }
+
+    fn selected(&mut self) -> Vec<NodeId> {
+        self.canvas.read_with(self.cx, |c, _| c.selection.iter().cloned().collect())
+    }
+
+    fn assert_selected(&mut self, expected: &[&NodeId]) {
+        assert_eq!(self.selected().iter().collect::<Vec<_>>(), expected);
+    }
+
+    fn titles(&self) -> Vec<String> {
+        self.other.graph().unwrap().nodes.into_iter().map(|n| n.title).collect()
+    }
+}
+
+fn two_notes(store: &Store) -> (NodeId, NodeId) {
+    let a = store.create_note("A", "", Some((100., 100.))).unwrap();
+    let b = store.create_note("B", "", Some((500., 100.))).unwrap();
+    (a.id, b.id)
+}
+
+#[test]
+fn only_a_bare_http_url_pastes_as_a_link() {
+    assert!(is_url("https://example.com/a?b=c"));
+    assert!(is_url("http://localhost:3000"));
+    assert!(!is_url("see https://example.com"));
+    assert!(!is_url("https://example.com and more"));
+    assert!(!is_url("example.com"));
+}
+
+#[gpui::test]
+fn double_click_creates_a_note_and_typing_persists_it(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.double_click(at(300., 200.));
+    b.cx.simulate_input("Ownership");
+    b.cx.simulate_keystrokes("tab");
+    b.cx.simulate_input("moves by default");
+
+    assert_eq!(b.titles(), [""], "nothing is written before the debounce elapses");
+    b.wait(350);
+    let node = b.other.graph().unwrap().nodes.remove(0);
+    assert_eq!((node.title.as_str(), node.body.as_str()), ("Ownership", "moves by default"));
+    assert_eq!((node.rect.x, node.rect.y), (280., 180.));
+
+    b.cx.simulate_input("!");
+    b.cx.simulate_keystrokes("escape");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
+    assert_eq!(b.other.graph().unwrap().nodes[0].body, "moves by default!");
+    assert_eq!(b.selected().len(), 1, "the note stays selected after leaving edit mode");
+}
+
+#[gpui::test]
+fn a_note_left_blank_is_discarded(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.double_click(at(300., 200.));
+    assert_eq!(b.titles(), [""]);
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(b.titles(), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn enter_edits_the_selected_node_and_backspace_there_edits_text(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("xy");
+    b.cx.simulate_keystrokes("backspace escape");
+    let nodes = b.other.graph().unwrap().nodes;
+    assert_eq!(nodes.len(), 2, "backspace while editing must not delete the node");
+    assert_eq!(nodes[0].body, "x");
+}
+
+#[gpui::test]
+fn click_selects_shift_click_toggles_and_delete_removes(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, bb) = ids.unwrap();
+
+    b.click(at(150., 150.), NONE);
+    b.assert_selected(&[&a]);
+    b.click(at(550., 150.), SHIFT);
+    b.assert_selected(&[&a, &bb]);
+    b.click(at(150., 150.), SHIFT);
+    b.assert_selected(&[&bb]);
+    b.click(at(900., 600.), NONE);
+    b.assert_selected(&[]);
+
+    b.click(at(550., 150.), NONE);
+    b.cx.simulate_keystrokes("backspace");
+    assert_eq!(b.titles(), ["A"]);
+}
+
+#[gpui::test]
+fn dragging_moves_every_selected_node_and_persists_on_release(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_keystrokes("cmd-a");
+    b.cx.simulate_mouse_move(at(150., 150.), None, NONE);
+    b.press(at(150., 150.), NONE, 1);
+    b.cx.simulate_mouse_move(at(190., 120.), MouseButton::Left, NONE);
+    let stored = |b: &Bench| -> Vec<(f32, f32)> {
+        b.other.graph().unwrap().nodes.iter().map(|n| (n.rect.x, n.rect.y)).collect()
+    };
+    assert_eq!(stored(&b), [(100., 100.), (500., 100.)], "no write until mouse up");
+    b.release(at(190., 120.));
+    assert_eq!(stored(&b), [(140., 70.), (540., 70.)]);
+    assert_eq!(b.selected().len(), 2);
+}
+
+fn two_notes_only(store: &Store) {
+    two_notes(store);
+}
+
+#[gpui::test]
+fn the_corner_handle_resizes_with_a_minimum(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.click(at(150., 150.), NONE);
+    b.drag(at(375., 275.), at(435., 315.));
+    let rect = b.other.graph().unwrap().nodes[0].rect;
+    assert_eq!((rect.x, rect.y, rect.w, rect.h), (100., 100., 340., 220.));
+    b.drag(at(435., 315.), at(0., 0.));
+    let rect = b.other.graph().unwrap().nodes[0].rect;
+    assert_eq!((rect.w, rect.h), MIN_NODE_SIZE);
+}
+
+#[gpui::test]
+fn dragging_from_the_edge_handle_connects_and_cmd_l_toggles(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, bb) = ids.unwrap();
+    let edges = |b: &Bench| -> Vec<(NodeId, NodeId)> {
+        b.other.graph().unwrap().edges.into_iter().map(|e| (e.from, e.to)).collect()
+    };
+
+    b.drag(at(150., 150.), at(150., 150.));
+    b.drag(at(380., 190.), at(600., 200.));
+    assert_eq!(edges(&b), [(a.clone(), bb.clone())]);
+
+    b.drag(at(380., 190.), at(900., 700.));
+    assert_eq!(edges(&b).len(), 1, "releasing over empty space connects nothing");
+
+    b.cx.simulate_keystrokes("cmd-a cmd-l");
+    assert_eq!(edges(&b), []);
+    b.cx.simulate_keystrokes("cmd-l");
+    assert_eq!(edges(&b), [(a, bb)]);
+}
+
+#[gpui::test]
+fn marquee_selects_what_it_touches(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, bb) = ids.unwrap();
+    b.press(at(50., 50.), NONE, 1);
+    b.cx.simulate_mouse_move(at(120., 120.), MouseButton::Left, NONE);
+    b.assert_selected(&[&a]);
+    b.cx.simulate_mouse_move(at(520., 300.), MouseButton::Left, NONE);
+    b.assert_selected(&[&a, &bb]);
+    b.cx.simulate_mouse_move(at(60., 60.), MouseButton::Left, NONE);
+    b.release(at(60., 60.));
+    b.assert_selected(&[]);
+}
+
+#[gpui::test]
+fn scroll_pans_cmd_scroll_zooms_around_the_cursor_and_space_drag_pans(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    let scroll = |b: &mut Bench, dy: f32, modifiers| {
+        b.cx.simulate_event(ScrollEvent {
+            position: at(400., 300.),
+            delta: gpui::ScrollDelta::Pixels(at(10., dy)),
+            modifiers,
+            ..Default::default()
+        })
+    };
+    scroll(&mut b, 25., NONE);
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera { offset: at(10., 25.), zoom: 1.0 });
+
+    let anchor = b.canvas.read_with(b.cx, |c, _| c.camera.to_world(at(400., 300.)));
+    scroll(&mut b, 100_000., CMD);
+    let camera = b.canvas.read_with(b.cx, |c, _| c.camera);
+    assert_eq!(camera.zoom, MAX_ZOOM);
+    assert_eq!(camera.to_screen(anchor), at(400., 300.));
+
+    b.cx.simulate_keystrokes("cmd-0");
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera::default());
+
+    b.cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    b.drag(at(100., 100.), at(130., 90.));
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera.offset), at(30., -10.));
+    b.assert_selected(&[]);
+}
+
+#[gpui::test]
+fn cmd_v_pastes_text_as_a_note_centered_on_the_pointer(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.cx.write_to_clipboard(ClipboardItem::new_string("remember this".into()));
+    b.cx.simulate_mouse_move(at(400., 300.), None, NONE);
+    b.cx.simulate_keystrokes("cmd-v");
+    let node = b.other.graph().unwrap().nodes.remove(0);
+    assert_eq!((node.title.as_str(), node.body.as_str()), ("", "remember this"));
+    assert_eq!(node.rect.center(), (400., 300.));
+    b.assert_selected(&[&node.id]);
+}
+
+#[gpui::test]
+fn another_process_s_writes_appear_without_clobbering_the_open_editor(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    b.double_click(at(150., 150.));
+    b.cx.simulate_input("mine");
+
+    b.other.create_note("From MCP", "", None).unwrap();
+    b.other.update_text(&a, Some("Renamed remotely"), Some("theirs")).unwrap();
+    b.wait(450);
+
+    let (count, title, body) = b.canvas.read_with(b.cx, |c, cx| {
+        let editor = c.editing.as_ref().unwrap();
+        (c.graph.nodes.len(), editor.title.read(cx).value(), editor.body.read(cx).value())
+    });
+    assert_eq!(count, 3, "the foreign note is on the canvas");
+    assert_eq!(title, "Renamed remotely", "the untouched field follows the store");
+    assert_eq!(body, "mine", "the field being typed in is kept");
+
+    b.cx.simulate_keystrokes("escape");
+    let node = b.other.node(&a).unwrap().unwrap();
+    assert_eq!((node.title.as_str(), node.body.as_str()), ("Renamed remotely", "mine"));
+}
+
+#[gpui::test]
+fn a_foreign_move_does_not_yank_a_node_out_of_the_users_hand(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    b.cx.simulate_mouse_move(at(150., 150.), None, NONE);
+    b.press(at(150., 150.), NONE, 1);
+    b.cx.simulate_mouse_move(at(160., 160.), MouseButton::Left, NONE);
+    b.other.set_rect(&a, Rect { x: 900., y: 900., w: 280., h: 180. }).unwrap();
+    b.wait(450);
+    b.cx.simulate_mouse_move(at(170., 170.), MouseButton::Left, NONE);
+    b.release(at(170., 170.));
+    let rect = b.other.node(&a).unwrap().unwrap().rect;
+    assert_eq!((rect.x, rect.y), (120., 120.));
+}
+
+#[gpui::test]
+fn cmd_k_filters_and_enter_centers_and_selects_the_match(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+        s.create_note("Zebra", "", Some((5000., 4000.))).unwrap();
+    });
+    b.cx.simulate_keystrokes("cmd-k");
+    b.cx.simulate_input("zeb");
+    b.cx.simulate_keystrokes("enter");
+
+    let (palette_open, camera, viewport) = b.cx.update(|window, cx| {
+        let c = b.canvas.read(cx);
+        (c.palette.is_some(), c.camera, window.viewport_size())
+    });
+    assert!(!palette_open);
+    let center = at(f32::from(viewport.width) / 2., f32::from(viewport.height) / 2.);
+    assert_eq!(camera.to_screen(World { x: 5140., y: 4090. }), center);
+    let zebra = b.other.graph().unwrap().nodes.remove(2).id;
+    b.assert_selected(&[&zebra]);
+
+    b.cx.simulate_keystrokes("cmd-k down down up enter");
+    let second = b.other.graph().unwrap().nodes.remove(1).id;
+    b.assert_selected(&[&second]);
+
+    b.cx.simulate_keystrokes("cmd-k escape");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.palette.is_none()));
+    b.cx.simulate_keystrokes("backspace");
+    assert_eq!(b.titles(), ["A", "Zebra"], "focus returned to the canvas after the palette");
+}
+
+#[gpui::test]
+fn enter_in_the_title_moves_to_the_body(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.double_click(at(300., 200.));
+    b.cx.simulate_input("T");
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("line one");
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("line two");
+    b.cx.simulate_keystrokes("escape");
+    let node = b.other.graph().unwrap().nodes.remove(0);
+    assert_eq!((node.title.as_str(), node.body.as_str()), ("T", "line one\nline two"));
+}
