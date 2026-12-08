@@ -31,22 +31,22 @@ impl Lens {
     const fn spec(self) -> (&'static str, &'static str) {
         match self {
             Lens::Summary => (
-                "Resumen",
+                "Summary",
                 "Summarize what these notes say together: the core idea and how the pieces connect. \
                  Prefer one note; use more only for clearly distinct themes.",
             ),
             Lens::Counterpoints => (
-                "Contraargumentos",
+                "Counterarguments",
                 "Give the strongest counterarguments, objections and weak points of what these notes claim. \
                  Each note is one distinct objection with the reason behind it.",
             ),
             Lens::Questions => (
-                "Preguntas abiertas",
+                "Open questions",
                 "Raise the open questions these notes leave unanswered, and the gaps worth investigating. \
                  Each note is one question and why it matters.",
             ),
             Lens::NextSteps => (
-                "Próximos pasos",
+                "Next steps",
                 "Propose concrete next steps that follow from these notes. \
                  Each note is one step and the reason for it; a short `- [ ]` checklist is welcome.",
             ),
@@ -129,12 +129,12 @@ struct Note {
 }
 
 pub fn parse(stdout: &str) -> Result<Vec<Thought>> {
-    let reply: Reply = serde_json::from_str(stdout).context("Claude no devolvió JSON")?;
+    let reply: Reply = serde_json::from_str(stdout).context("Claude did not reply with JSON")?;
     if reply.is_error {
-        bail!("{}", reply.result.unwrap_or_else(|| "Claude falló".into()));
+        bail!("{}", reply.result.unwrap_or_else(|| "Claude failed".into()));
     }
-    let output = reply.structured_output.context("Claude no devolvió notas")?;
-    let output: Output = serde_json::from_value(output).context("Claude devolvió notas con otra forma")?;
+    let output = reply.structured_output.context("Claude returned no notes")?;
+    let output: Output = serde_json::from_value(output).context("Claude returned notes in an unexpected shape")?;
     let thoughts: Vec<Thought> = output
         .notes
         .into_iter()
@@ -142,7 +142,7 @@ pub fn parse(stdout: &str) -> Result<Vec<Thought>> {
         .map(|n| Thought { title: n.title, body: n.body })
         .collect();
     if thoughts.is_empty() {
-        bail!("Claude no devolvió notas");
+        bail!("Claude returned no notes");
     }
     Ok(thoughts)
 }
@@ -168,7 +168,7 @@ pub fn claude(ask: &Ask) -> Result<Vec<Thought>> {
     if cfg!(test) {
         bail!("the real claude is never run in tests");
     }
-    let binary = binary().context("Claude no está instalado")?;
+    let binary = binary().context("Claude Code is not installed")?;
     run(&binary, ask)
 }
 
@@ -182,22 +182,22 @@ fn run(binary: &Path, ask: &Ask) -> Result<Vec<Thought>> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => anyhow::anyhow!("Claude no está instalado"),
-            _ => anyhow::Error::new(e).context("no se pudo iniciar Claude"),
+            std::io::ErrorKind::NotFound => anyhow::anyhow!("Claude Code is not installed"),
+            _ => anyhow::Error::new(e).context("could not start Claude"),
         })?;
-    let mut stdin = child.stdin.take().context("Claude no abrió su entrada")?;
+    let mut stdin = child.stdin.take().context("Claude did not open its input")?;
     let prompt = prompt(ask);
     let writer = std::thread::spawn(move || stdin.write_all(prompt.as_bytes()));
-    let output = child.wait_with_output().context("Claude no terminó")?;
+    let output = child.wait_with_output().context("Claude did not finish")?;
     writer.join().ok();
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if let Some(line) = stderr.lines().find(|l| !l.trim().is_empty()) {
-            bail!("Claude falló: {line}");
+            bail!("Claude failed: {line}");
         }
         // A failed run can still say why on stdout.
-        return Err(parse(&stdout).err().unwrap_or_else(|| anyhow::anyhow!("Claude falló")));
+        return Err(parse(&stdout).err().unwrap_or_else(|| anyhow::anyhow!("Claude failed")));
     }
     parse(&stdout)
 }
@@ -239,9 +239,9 @@ mod tests {
 
     #[test]
     fn parse_rejects_garbage_and_replies_without_notes() {
-        assert_eq!(parse("Segmentation fault").unwrap_err().to_string(), "Claude no devolvió JSON");
-        assert_eq!(parse(r#"{"is_error":false,"result":"hi"}"#).unwrap_err().to_string(), "Claude no devolvió notas");
-        assert_eq!(parse(r#"{"structured_output":{"notes":[]}}"#).unwrap_err().to_string(), "Claude no devolvió notas");
+        assert_eq!(parse("Segmentation fault").unwrap_err().to_string(), "Claude did not reply with JSON");
+        assert_eq!(parse(r#"{"is_error":false,"result":"hi"}"#).unwrap_err().to_string(), "Claude returned no notes");
+        assert_eq!(parse(r#"{"structured_output":{"notes":[]}}"#).unwrap_err().to_string(), "Claude returned no notes");
         assert!(parse(r#"{"structured_output":{"notes":[{"title":"x"}]}}"#).is_err());
     }
 
@@ -262,7 +262,7 @@ mod tests {
             picked,
             [None, Some(Lens::Summary), Some(Lens::Counterpoints), Some(Lens::Questions), Some(Lens::NextSteps), None, None]
         );
-        assert_eq!(Lens::NextSteps.label(), "Próximos pasos");
+        assert_eq!(Lens::NextSteps.label(), "Next steps");
     }
 
     fn script(dir: &Path, body: &str) -> PathBuf {
@@ -287,12 +287,12 @@ echo '{"is_error":false,"structured_output":{"notes":[{"title":"T","body":"B"}]}
     fn run_reports_the_first_line_of_stderr_when_claude_exits_badly() {
         let dir = tempfile::tempdir().unwrap();
         let fake = script(dir.path(), "cat >/dev/null; printf '\\nnot logged in\\nmore\\n' >&2; exit 1");
-        assert_eq!(run(&fake, &ask()).unwrap_err().to_string(), "Claude falló: not logged in");
+        assert_eq!(run(&fake, &ask()).unwrap_err().to_string(), "Claude failed: not logged in");
     }
 
     #[test]
     fn run_reports_a_missing_binary_as_not_installed() {
         let missing = Path::new("/nonexistent/claude");
-        assert_eq!(run(missing, &ask()).unwrap_err().to_string(), "Claude no está instalado");
+        assert_eq!(run(missing, &ask()).unwrap_err().to_string(), "Claude Code is not installed");
     }
 }

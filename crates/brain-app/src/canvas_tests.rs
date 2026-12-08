@@ -1916,10 +1916,10 @@ fn a_failed_request_shows_its_error_and_creates_nothing(cx: &mut TestAppContext)
     let mut b = open(cx, |s| {
         two_notes(s);
     });
-    thinking_with(&mut b, |_| Err(anyhow::anyhow!("Claude no está instalado\nsecond line")));
+    thinking_with(&mut b, |_| Err(anyhow::anyhow!("Claude Code is not installed\nsecond line")));
     b.cx.simulate_keystrokes("cmd-a cmd-j 1");
     b.wait(50);
-    assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Failed(m) if m == "Claude no está instalado")));
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Failed(m) if m == "Claude Code is not installed")));
     assert_eq!(b.titles(), ["A", "B"]);
 
     b.wait(6_000);

@@ -1142,7 +1142,7 @@ impl Canvas {
     fn think_status(&self) -> Option<bottom_bar::Status> {
         match &self.thinking {
             Thinking::Running { lens, .. } => {
-                Some(bottom_bar::Status { text: format!("Claude piensa: {}…", lens.label()), failed: false })
+                Some(bottom_bar::Status { text: format!("Claude is thinking: {}…", lens.label()), failed: false })
             }
             Thinking::Failed(message) => Some(bottom_bar::Status { text: message.clone(), failed: true }),
             Thinking::Idle | Thinking::Choosing => None,

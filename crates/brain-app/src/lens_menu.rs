@@ -46,7 +46,7 @@ pub fn render(cx: &mut Context<Canvas>) -> impl IntoElement {
                 .text_style(text::S)
                 .text_color(c.neutral_10)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(menu_heading("Pensar con Claude", true, &c))
+                .child(menu_heading("Think with Claude", true, &c))
                 .children(rows),
         )
 }
