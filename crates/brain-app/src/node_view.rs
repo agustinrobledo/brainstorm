@@ -25,6 +25,8 @@ use std::path::Path;
 pub struct Chrome {
     pub selected: bool,
     pub connect_target: bool,
+    /// The title is being carried in from a link and must not show twice.
+    pub hide_title: bool,
 }
 
 /// Renders a node into `bounds` (screen pixels). Must be placed inside a
@@ -55,7 +57,7 @@ pub fn render(
         .rounded(len(radius::M))
         .text_style(text::S)
         .text_color(c.neutral_10);
-    let t = Parts { node, editor, layout };
+    let t = Parts { node, editor, layout, hide_title: chrome.hide_title };
     if node.kind == NodeKind::Group {
         return group_frame(placed, lit, &t, &c).into_any_element();
     }
@@ -119,6 +121,7 @@ struct Parts<'a> {
     node: &'a Node,
     editor: Option<&'a Editor>,
     layout: &'a CardLayout,
+    hide_title: bool,
 }
 
 fn title_input(editor: &Editor, style: TextStyle, face: FontWeight) -> Input {
@@ -132,7 +135,7 @@ fn text_section(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         return section
             .p(len(space::M))
             .gap(len(space::XS))
-            .child(title_row(t, c))
+            .child(title_row(t, c).when(t.hide_title, |el| el.opacity(0.)))
             .when(t.layout.body.height > 0.0, |el| el.child(body_view(t, c, cx)));
     };
     // The inline editor keeps its inputs chrome-less so the card does not
