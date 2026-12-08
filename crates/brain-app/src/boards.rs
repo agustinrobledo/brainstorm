@@ -49,15 +49,28 @@ pub fn switcher(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
     let at = div().absolute().left(px(LEFT)).top(len(space::XXS)).h(len(CONTROL_HEIGHT)).max_w(px(MAX_WIDTH));
     if let Menu::Renaming { input, .. } = &canvas.board_menu {
+        // Same box as the trigger, so the name stays where it was: the input
+        // drops its own padding and height and takes the trigger's line.
         return at.child(
             div()
                 .w(px(MAX_WIDTH))
+                .h(len(CONTROL_HEIGHT))
+                .flex()
+                .items_center()
                 .px(len(space::XS))
                 .py(len(space::XXS))
                 .rounded(len(radius::S))
                 .bg(c.neutral_3)
+                .text_color(c.neutral_10)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(Input::new(input).appearance(false).text_style(text::S)),
+                .child(
+                    Input::new(input)
+                        .appearance(false)
+                        .text_style(text::S)
+                        .font_weight(weight::MEDIUM)
+                        .p_0()
+                        .h(len(text::S.line)),
+                ),
         );
     }
     let open = matches!(canvas.board_menu, Menu::Open);
