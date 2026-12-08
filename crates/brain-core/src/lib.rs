@@ -1,5 +1,7 @@
 mod capture;
 mod store;
+#[cfg(test)]
+mod test_support;
 
 pub use capture::{capture_page, fetch_title, run_capture_worker};
 pub use store::Store;
@@ -14,6 +16,12 @@ pub struct NodeId(pub String);
 impl NodeId {
     pub fn new() -> Self {
         Self(uuid::Uuid::now_v7().to_string())
+    }
+}
+
+impl Default for NodeId {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -46,7 +54,8 @@ impl Rect {
 pub enum Shot {
     Pending,
     Capturing,
-    Ready { path: PathBuf },
+    /// `aspect` is width / height of the image at `path`.
+    Ready { path: PathBuf, aspect: f32 },
     Failed { error: String },
 }
 
