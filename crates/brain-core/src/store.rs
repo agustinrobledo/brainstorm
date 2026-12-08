@@ -23,7 +23,7 @@ pub struct Store {
 }
 
 /// Bumped with every schema change; `migrate` walks a database up to it.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// The name of the board that takes the nodes of a database from before boards.
 pub const FIRST_BOARD: &str = "Brainstorm";
@@ -69,9 +69,9 @@ fn nodes_ddl(name: &str) -> String {
     )
 }
 
-const NODE_COLUMNS: [&str; 17] = [
+const NODE_COLUMNS: [&str; 18] = [
     "id", "kind", "board", "title", "title_is_placeholder", "body", "source", "x", "y", "w", "h",
-    "shot_state", "shot_detail", "shot_claimed_at", "aspect", "created_at", "updated_at",
+    "shot_state", "shot_detail", "shot_claimed_at", "aspect", "created_at", "updated_at", "cover",
 ];
 
 const EDGES_DDL: &str = "
@@ -126,6 +126,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         if at < 2 {
             migrate_to_v2(&tx)?;
         }
+        if at < 3 {
+            migrate_to_v3(&tx)?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(tx.commit()?)
     })();
@@ -169,7 +172,9 @@ fn migrate_to_v2(tx: &Transaction) -> Result<()> {
     tx.execute("INSERT INTO boards (id, name, created_at) VALUES (?1, ?2, ?3)", params![first.0, FIRST_BOARD, now()])?;
     tx.execute("INSERT INTO meta (key, value) VALUES ('active_board', ?1)", [&first.0])?;
 
-    let columns = NODE_COLUMNS.iter().filter(|c| **c != "board").copied().collect::<Vec<_>>().join(", ");
+    // The columns a v1 table has: every one but those later versions added.
+    let columns =
+        NODE_COLUMNS.iter().filter(|c| !["board", "cover"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
     tx.execute_batch(&nodes_ddl("nodes_new"))?;
     tx.execute(&format!("INSERT INTO nodes_new (board, {columns}) SELECT ?1, {columns} FROM nodes"), [&first.0])?;
     tx.execute_batch(
@@ -179,6 +184,12 @@ fn migrate_to_v2(tx: &Transaction) -> Result<()> {
     )?;
     tx.execute_batch(FTS_DDL)?;
     tx.execute_batch("INSERT INTO nodes_fts (id, title, body, source) SELECT id, title, body, COALESCE(source, '') FROM nodes")?;
+    Ok(())
+}
+
+/// A note's cover: a picture in `shots/` shown above its title.
+fn migrate_to_v3(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE nodes ADD COLUMN cover TEXT;")?;
     Ok(())
 }
 
@@ -661,6 +672,29 @@ impl Store {
         Ok(())
     }
 
+    /// Gives a note `picture` as its cover, copied into `shots/` as the
+    /// note's own, or takes its cover away. The old picture's file stays,
+    /// so an undo finds it.
+    pub fn set_cover(&self, id: &NodeId, picture: Option<&Path>) -> Result<()> {
+        let node = self.node(id)?.with_context(|| format!("node {id} not found"))?;
+        if node.kind != NodeKind::Note {
+            bail!("only a note has a cover");
+        }
+        let cover = match picture {
+            Some(path) => {
+                let ext = path.extension().and_then(|e| e.to_str()).context("the picture has no file extension")?;
+                let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+                Some(self.save_attachment(id, &bytes, ext)?.to_string_lossy().into_owned())
+            }
+            None => None,
+        };
+        let n = self.conn.execute(
+            "UPDATE nodes SET cover = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id.0, cover, now()],
+        )?;
+        ensure_found(n, id)
+    }
+
     fn sync_mentions_on_board(&self, board: &BoardId) -> Result<()> {
         let mut stmt = self.conn.prepare("SELECT id FROM nodes WHERE board = ?1 AND body LIKE '%[[%'")?;
         let linking: Vec<String> = stmt.query_map([&board.0], |r| r.get(0))?.collect::<Result<_, _>>()?;
@@ -841,7 +875,7 @@ impl Store {
 }
 
 const SELECT_NODE: &str = "SELECT id, kind, title, body, source, x, y, w, h, shot_state, shot_detail, \
-                           aspect, created_at, updated_at, board FROM nodes";
+                           aspect, created_at, updated_at, board, cover FROM nodes";
 
 fn row_to_edge(r: &Row) -> rusqlite::Result<Edge> {
     Ok(Edge { from: NodeId(r.get(0)?), to: NodeId(r.get(1)?), label: r.get(2)?, mention: r.get(3)? })
@@ -869,6 +903,7 @@ fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
         rect: Rect { x: r.get(5)?, y: r.get(6)?, w: r.get(7)?, h: r.get(8)? },
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
+        cover: r.get::<_, Option<String>>(15)?.map(PathBuf::from),
     })
 }
 
@@ -936,6 +971,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(dir.path()).unwrap();
         (dir, s)
+    }
+
+    #[test]
+    fn a_cover_is_copied_in_as_the_notes_own_and_undo_brings_back_the_old_one() {
+        let (d, s) = store();
+        let note = s.create_note("Book", "", None).unwrap();
+        assert_eq!(note.cover, None);
+        let picked = d.path().join("cover.png");
+        std::fs::write(&picked, crate::test_support::png(300, 450)).unwrap();
+        let before = s.snapshot(std::slice::from_ref(&note.id)).unwrap();
+
+        s.set_cover(&note.id, Some(&picked)).unwrap();
+        let cover = s.node(&note.id).unwrap().unwrap().cover.expect("a cover");
+        assert!(cover.starts_with(d.path().join("shots")), "copied into shots: {cover:?}");
+        assert!(cover.file_name().unwrap().to_string_lossy().starts_with(&note.id.0), "owned by the note");
+        assert_eq!(std::fs::read(&cover).unwrap(), std::fs::read(&picked).unwrap());
+
+        s.set_cover(&note.id, None).unwrap();
+        assert_eq!(s.node(&note.id).unwrap().unwrap().cover, None);
+        assert!(cover.exists(), "kept for an undo");
+
+        s.set_cover(&note.id, Some(&picked)).unwrap();
+        s.restore(&before).unwrap();
+        assert_eq!(s.node(&note.id).unwrap().unwrap().cover, None);
+    }
+
+    #[test]
+    fn only_a_note_takes_a_cover() {
+        let (d, s) = store();
+        let link = s.create_link("example.com", None, "", None).unwrap();
+        let picked = d.path().join("cover.png");
+        std::fs::write(&picked, crate::test_support::png(10, 10)).unwrap();
+        assert!(s.set_cover(&link.id, Some(&picked)).is_err());
     }
 
     #[test]
@@ -1015,8 +1083,9 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
 
         let version = |s: &Store| s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
         let s = Store::open(dir.path()).unwrap();
-        assert_eq!(version(&s), 2);
+        assert_eq!(version(&s), SCHEMA_VERSION);
         let g = s.graph().unwrap();
+        assert!(g.nodes.iter().all(|n| n.cover.is_none()), "no note had a cover");
         assert_eq!(g.nodes.len(), 2);
         assert_eq!(g.nodes[0].kind, NodeKind::Note);
         assert_eq!(g.nodes[0].body, "ownership");
@@ -1036,14 +1105,14 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         assert!(s.graph().unwrap().edges.is_empty());
 
         let again = Store::open(dir.path()).unwrap();
-        assert_eq!(version(&again), 2);
+        assert_eq!(version(&again), SCHEMA_VERSION);
         assert_eq!(again.graph().unwrap().nodes.len(), 1);
     }
 
     #[test]
-    fn a_fresh_database_starts_at_v2_with_one_board() {
+    fn a_fresh_database_starts_at_the_latest_version_with_one_board() {
         let (_d, s) = store();
-        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
         assert_eq!(s.boards().unwrap().len(), 1);
     }
 

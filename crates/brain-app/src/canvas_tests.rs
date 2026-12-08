@@ -926,6 +926,27 @@ fn an_image_card_is_as_tall_as_its_picture_and_a_caption_adds_to_it(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_cover_adds_its_own_height_above_a_notes_text_and_goes_away_with_it(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        id = Some(s.create_note("Book", "", Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    let bare = drawn_height(&mut b, &id);
+    let width = b.other.node(&id).unwrap().unwrap().rect.w;
+
+    let picked = b.other.dir().join("cover.png");
+    std::fs::write(&picked, png(200, 300)).unwrap();
+    b.other.set_cover(&id, Some(&picked)).unwrap();
+    b.wait(450);
+    assert_eq!(drawn_height(&mut b, &id), bare + width * 1.5, "edge to edge at its own shape");
+
+    b.other.set_cover(&id, None).unwrap();
+    b.wait(450);
+    assert_eq!(drawn_height(&mut b, &id), bare);
+}
+
+#[gpui::test]
 fn a_file_card_holds_a_placeholder_then_fits_its_thumbnail_up_to_a_square(cx: &mut TestAppContext) {
     let mut id = None;
     let mut b = open(cx, |s| {

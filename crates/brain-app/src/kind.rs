@@ -60,6 +60,7 @@ mod tests {
             rect: brain_core::Rect { x: 0., y: 0., w: 1., h: 1. },
             created_at: 0,
             updated_at: 0,
+            cover: None,
         }
     }
 
