@@ -108,3 +108,27 @@ fn full_session() {
     let unknown = s.request("nope/method", json!({}));
     assert_eq!(unknown["error"]["code"], -32601);
 }
+
+const HUB_RIGHT: f32 = 320.0;
+
+#[test]
+fn notes_created_near_one_node_get_separate_spots() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+    let hub = s.call("create_note", json!({"title": "Hub", "body": ""}))["id"].as_str().unwrap().to_owned();
+    for i in 0..3 {
+        s.call("create_note", json!({"title": format!("Spoke {i}"), "body": "", "near": hub}));
+    }
+
+    let store = brain_core::Store::open(home.path()).unwrap();
+    let rects: Vec<brain_core::Rect> = store.graph().unwrap().nodes.iter().map(|n| n.rect).collect();
+    assert_eq!(rects.len(), 4);
+    for (i, a) in rects.iter().enumerate() {
+        for b in &rects[i + 1..] {
+            let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+            assert!(apart, "{a:?} overlaps {b:?}");
+        }
+    }
+    let spokes: Vec<(f32, f32)> = rects[1..].iter().map(|r| (r.x, r.y)).collect();
+    assert_eq!(spokes, [(HUB_RIGHT, rects[0].y), (HUB_RIGHT, rects[0].y + 220.0), (HUB_RIGHT, rects[0].y - 220.0)]);
+}

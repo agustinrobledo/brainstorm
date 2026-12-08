@@ -82,6 +82,48 @@ pub struct Graph {
     pub edges: Vec<Edge>,
 }
 
+/// Clear space kept between a placed node and its neighbors.
+const GAP: f32 = 40.0;
+/// How many slots out from the anchor `free_spot_near` looks, each way.
+const SEARCH_STEPS: i32 = 12;
+
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// Top-left for a node of `size` beside `anchor`, clear of `occupied` by `GAP`.
+/// Slots form a grid whose cells are one node plus `GAP`, with column 0 just
+/// right of the anchor and row 0 level with its top. The slot nearest the
+/// anchor's right-edge midpoint wins; ties prefer below, then the right.
+/// Falls back to the right of the anchor when the whole grid is taken.
+pub fn free_spot_near(occupied: &[Rect], anchor: Rect, size: (f32, f32)) -> (f32, f32) {
+    let (w, h) = size;
+    let origin = (anchor.x + anchor.w + GAP, anchor.y);
+    let from = (anchor.x + anchor.w, anchor.y + anchor.h / 2.0);
+    let slot = |(col, row): (i32, i32)| {
+        let (x, y) = (origin.0 + col as f32 * (w + GAP), origin.1 + row as f32 * (h + GAP));
+        Rect { x, y, w, h }
+    };
+    let clear = |r: Rect| {
+        let padded = |o: &Rect| Rect { x: o.x - GAP, y: o.y - GAP, w: o.w + 2.0 * GAP, h: o.h + 2.0 * GAP };
+        !overlaps(r, anchor) && !occupied.iter().any(|o| overlaps(r, padded(o)))
+    };
+    let distance = |r: Rect| (r.x - from.0).hypot(r.y + h / 2.0 - from.1);
+    let steps = -SEARCH_STEPS..=SEARCH_STEPS;
+    steps
+        .clone()
+        .flat_map(|col| steps.clone().map(move |row| (col, row)))
+        .filter(|&cell| clear(slot(cell)))
+        .min_by(|&a, &b| {
+            let rank = |(col, row): (i32, i32)| (row.abs(), -row, -col);
+            distance(slot(a)).total_cmp(&distance(slot(b))).then(rank(a).cmp(&rank(b)))
+        })
+        .map_or((anchor.x + anchor.w + 60.0, anchor.y), |cell| {
+            let r = slot(cell);
+            (r.x, r.y)
+        })
+}
+
 pub const NOTE_SIZE: (f32, f32) = (280.0, 180.0);
 pub const LINK_SIZE: (f32, f32) = (320.0, 260.0);
 pub const CLAIM_TIMEOUT_SECS: i64 = 120;
@@ -113,7 +155,7 @@ fn adopt_old_dir(old: &Path, new: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::adopt_old_dir;
+    use super::{NOTE_SIZE, Rect, adopt_old_dir, free_spot_near, overlaps};
 
     #[test]
     fn the_old_data_folder_moves_once_and_a_newer_one_wins() {
@@ -133,5 +175,38 @@ mod tests {
         std::fs::create_dir(&old).unwrap();
         assert_eq!(adopt_old_dir(&old, &new), new);
         assert!(old.exists());
+    }
+
+    const ANCHOR: Rect = Rect { x: 100.0, y: 100.0, w: 280.0, h: 180.0 };
+
+    #[test]
+    fn a_node_goes_right_of_its_anchor_then_to_the_next_free_slot() {
+        assert_eq!(free_spot_near(&[], ANCHOR, NOTE_SIZE), (420.0, 100.0));
+
+        let taken = Rect { x: 420.0, y: 100.0, w: 280.0, h: 180.0 };
+        assert_eq!(free_spot_near(&[taken], ANCHOR, NOTE_SIZE), (420.0, 320.0));
+
+        let below = Rect { x: 420.0, y: 320.0, w: 280.0, h: 180.0 };
+        assert_eq!(free_spot_near(&[taken, below], ANCHOR, NOTE_SIZE), (420.0, -120.0));
+    }
+
+    #[test]
+    fn a_neighbor_closer_than_the_gap_blocks_a_slot() {
+        let near_miss = Rect { x: 420.0, y: 300.0, w: 100.0, h: 50.0 };
+        assert_eq!(free_spot_near(&[near_miss], ANCHOR, NOTE_SIZE), (420.0, -120.0));
+        let clear_of_it = Rect { x: 420.0, y: 320.0, w: 100.0, h: 50.0 };
+        assert_eq!(free_spot_near(&[clear_of_it], ANCHOR, NOTE_SIZE), (420.0, 100.0));
+    }
+
+    #[test]
+    fn seven_placements_near_one_anchor_never_overlap() {
+        let mut occupied = vec![];
+        for _ in 0..7 {
+            let (x, y) = free_spot_near(&occupied, ANCHOR, NOTE_SIZE);
+            let placed = Rect { x, y, w: NOTE_SIZE.0, h: NOTE_SIZE.1 };
+            assert!(!overlaps(placed, ANCHOR), "{placed:?} covers the anchor");
+            assert!(occupied.iter().all(|o| !overlaps(placed, *o)), "{placed:?} overlaps {occupied:?}");
+            occupied.push(placed);
+        }
     }
 }
