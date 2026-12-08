@@ -42,7 +42,7 @@ pub fn fade(cx: &gpui::Context<Canvas>) -> impl IntoElement {
         ))
 }
 
-pub fn render(cx: &mut gpui::Context<Canvas>) -> impl IntoElement {
+pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
     // Looks like the Autocomplete input it opens: neutral-3 fill, muted placeholder.
     let trigger = pressable("jump", &c, cx, |canvas, window, cx| canvas.open_palette(window, cx))
@@ -51,7 +51,7 @@ pub fn render(cx: &mut gpui::Context<Canvas>) -> impl IntoElement {
         .font_weight(weight::REGULAR)
         .text_color(c.neutral_7)
         .child(icon(ICON_MAGNIFYING_GLASS, c.neutral_7))
-        .child(div().flex_1().truncate().child("Jump to a note or link…"))
+        .child(div().flex_1().truncate().child("Search every board…"))
         .child(
             div()
                 .flex()
@@ -83,4 +83,5 @@ pub fn render(cx: &mut gpui::Context<Canvas>) -> impl IntoElement {
                     .child(trigger.rounded(len(radius::S))),
             ),
         )
+        .child(crate::boards::switcher(canvas, cx))
 }

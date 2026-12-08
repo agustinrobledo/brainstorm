@@ -167,6 +167,7 @@ mod tests {
     fn sized(id: &str, kind: NodeKind, rect: Rect) -> Node {
         Node {
             id: NodeId(id.into()),
+            board: Default::default(),
             kind,
             title: String::new(),
             body: String::new(),

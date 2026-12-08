@@ -7,7 +7,7 @@ use crate::zen::{CLOSE, OPEN};
 use crate::interaction::MIN_NODE_SIZE;
 use brain_core::Shot;
 use gpui::{
-    AppContext as _, ClipboardItem, Entity, FileDropEvent, Image, ImageFormat, Modifiers,
+    ClipboardItem, Entity, FileDropEvent, Image, ImageFormat, Modifiers,
     TestAppContext, VisualTestContext,
 };
 use gpui_component::Root;
@@ -1055,6 +1055,8 @@ fn cmd_v_with_a_picture_in_a_note_puts_it_in_the_body_not_on_the_canvas(cx: &mut
     assert_eq!(stored_text(&b).1, format!("first\n\n![](<{}>)\n\nafter", path.display()));
     assert_eq!(std::fs::read(&path).unwrap(), png(200, 100));
     b.other.delete_node(&note).unwrap();
+    assert!(path.exists(), "kept for an undo");
+    b.other.purge_orphan_shots().unwrap();
     assert!(!path.exists(), "the picture goes with its note");
 }
 
@@ -1407,4 +1409,165 @@ fn the_page_stands_in_for_its_card_from_the_first_frame_until_it_has_shrunk_back
     b.settle(CLOSE);
     assert_eq!(paged(&mut b), None, "the card is drawn again");
     b.assert_selected(&[&a]);
+}
+
+fn connected_notes(store: &Store) {
+    let (a, b) = two_notes(store);
+    store.connect(&a, &b, None).unwrap();
+}
+
+fn stored_edges(b: &Bench) -> Vec<(String, String, Option<String>)> {
+    let g = b.other.graph().unwrap();
+    let title = |id: &NodeId| g.nodes.iter().find(|n| &n.id == id).unwrap().title.clone();
+    g.edges.iter().map(|e| (title(&e.from), title(&e.to), e.label.clone())).collect()
+}
+
+#[gpui::test]
+fn cmd_z_brings_back_deleted_nodes_with_their_edges_and_cmd_shift_z_deletes_them_again(cx: &mut TestAppContext) {
+    let mut b = open(cx, connected_notes);
+    b.cx.simulate_keystrokes("cmd-a backspace");
+    assert_eq!(b.titles(), Vec::<String>::new());
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(b.titles(), ["A", "B"]);
+    assert_eq!(stored_edges(&b), [("A".into(), "B".into(), None)]);
+    assert_eq!(b.selected().len(), 2, "what came back is selected");
+
+    b.cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(b.titles(), Vec::<String>::new());
+    b.cx.simulate_keystrokes("cmd-z cmd-z");
+    assert_eq!(b.titles(), ["A", "B"], "an undo with nothing left does nothing");
+}
+
+#[gpui::test]
+fn cmd_z_puts_a_dragged_node_back_where_it_was_picked_up(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.drag(at(150., 150.), at(250., 350.));
+    let rect = |b: &Bench| b.other.graph().unwrap().nodes[0].rect;
+    assert_eq!((rect(&b).x, rect(&b).y), (200., 300.));
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!((rect(&b).x, rect(&b).y), (100., 100.));
+}
+
+#[gpui::test]
+fn one_undo_takes_back_a_whole_editing_session_and_a_new_blank_note_leaves_no_step(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "first");
+    b.cx.simulate_input("one ");
+    b.wait(350);
+    b.cx.simulate_input("two ");
+    b.cx.simulate_keystrokes("escape");
+    b.settle(CLOSE);
+    assert_eq!(stored_text(&b).1, "one two first");
+
+    b.double_click(at(600., 500.));
+    b.cx.simulate_keystrokes("escape");
+    b.settle(CLOSE);
+    assert_eq!(b.titles(), ["Hello"]);
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(stored_text(&b).1, "first");
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!((b.titles(), stored_text(&b).1), (vec!["Hello".to_owned()], "first".to_owned()), "nothing older to undo");
+}
+
+#[gpui::test]
+fn a_click_on_a_line_picks_the_connection_and_backspace_removes_it_undoably(cx: &mut TestAppContext) {
+    let mut b = open(cx, connected_notes);
+    b.click(at(440., 134.), NONE);
+    let picked = b.canvas.read_with(b.cx, |c, _| c.selected_edge.is_some());
+    assert!(picked);
+    b.assert_selected(&[]);
+    b.cx.simulate_keystrokes("backspace");
+    assert_eq!(stored_edges(&b), []);
+    assert_eq!(b.titles(), ["A", "B"], "the nodes stay");
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(stored_edges(&b).len(), 1);
+
+    b.click(at(440., 400.), NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.selected_edge.is_none()), "a click away lets go of it");
+}
+
+#[gpui::test]
+fn double_clicking_a_line_labels_it_and_enter_saves_the_label(cx: &mut TestAppContext) {
+    let mut b = open(cx, connected_notes);
+    b.double_click(at(440., 134.));
+    assert_eq!(b.titles(), ["A", "B"], "no note was made on the line");
+    b.cx.simulate_input("depends on");
+    b.cx.simulate_keystrokes("enter");
+    assert_eq!(stored_edges(&b), [("A".into(), "B".into(), Some("depends on".into()))]);
+
+    b.click(at(440., 134.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("nope");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_edges(&b)[0].2.as_deref(), Some("depends on"));
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(stored_edges(&b)[0].2, None);
+}
+
+#[gpui::test]
+fn boards_switch_with_cmd_digits_and_keep_their_own_nodes(cx: &mut TestAppContext) {
+    let mut second = None;
+    let mut b = open(cx, |s| {
+        two_notes(s);
+        second = Some(s.create_board("Trips").unwrap().id);
+    });
+    let second = second.unwrap();
+    b.cx.simulate_keystrokes("cmd-2");
+    let on = |b: &Bench| b.canvas.read_with(b.cx, |c, _| (c.board_id().clone(), c.graph.nodes.len()));
+    assert_eq!(on(&b), (second.clone(), 0));
+
+    b.double_click(at(300., 200.));
+    b.cx.simulate_input("Lisbon");
+    b.cx.simulate_keystrokes("escape");
+    b.settle(CLOSE);
+    b.other.use_board(&second).unwrap();
+    assert_eq!(b.titles(), ["Lisbon"]);
+    assert_eq!(Store::open(b._dir.path()).unwrap().board(), &second, "Claude would write here too");
+
+    b.cx.simulate_keystrokes("cmd-1");
+    assert_eq!(on(&b).1, 2);
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(on(&b), (second.clone(), 1));
+    assert_eq!(b.titles(), [""]);
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(on(&b), (second, 0));
+}
+
+#[gpui::test]
+fn cmd_k_finds_a_node_on_another_board_and_jumps_there(cx: &mut TestAppContext) {
+    let b = open(cx, |s| {
+        two_notes(s);
+        let trips = s.create_board("Trips").unwrap();
+        let mut s2 = Store::open(s.dir()).unwrap();
+        s2.use_board(&trips.id).unwrap();
+        s2.create_note("Café in Lisbon", "", Some((3000., 3000.))).unwrap();
+    });
+    b.cx.simulate_keystrokes("cmd-k");
+    b.cx.simulate_input("cafe");
+    let rows = b.canvas.read_with(b.cx, |c, _| {
+        c.palette.as_ref().unwrap().rows.iter().map(|r| (r.node.title.clone(), r.elsewhere.clone())).collect::<Vec<_>>()
+    });
+    assert_eq!(rows, [("Café in Lisbon".to_owned(), Some("Trips".to_owned()))]);
+    b.cx.simulate_keystrokes("enter");
+    let (nodes, selected) = b.canvas.read_with(b.cx, |c, _| (c.graph.nodes.len(), c.selection.len()));
+    assert_eq!((nodes, selected), (1, 1));
+}
+
+#[gpui::test]
+fn a_new_board_from_the_menu_opens_for_renaming_and_deleting_it_asks_first(cx: &mut TestAppContext) {
+    let b = open(cx, two_notes_only);
+    b.canvas.update_in(b.cx, |c, window, cx| c.new_board(window, cx));
+    b.cx.simulate_input("Ideas");
+    b.cx.simulate_keystrokes("enter");
+    let names = |b: &Bench| b.other.boards().unwrap().into_iter().map(|b| b.name).collect::<Vec<_>>();
+    assert_eq!(names(&b), [brain_core::FIRST_BOARD, "Ideas"]);
+
+    b.canvas.update_in(b.cx, |c, window, cx| c.set_board_menu(crate::boards::Menu::ConfirmDelete, window, cx));
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(names(&b).len(), 2, "escape cancels");
+    b.canvas.update_in(b.cx, |c, window, cx| c.delete_board(window, cx));
+    assert_eq!(names(&b), [brain_core::FIRST_BOARD]);
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.graph.nodes.len()), 2, "back on the board that is left");
 }

@@ -34,14 +34,18 @@ Set `BRAIN_HOME` in the `env` block to use a different data directory. The defau
 
 ## Tools
 
-- `search` finds nodes by title, body, or url.
-- `get_node` reads one node in full with its neighbors.
-- `list_nodes` returns every node and edge. Start here.
-- `create_note` adds an atomic markdown note, optionally linked to existing nodes. Fenced code renders as code and `- [ ]` items as a checklist.
+Nodes live on boards, one canvas each. Before every call the server follows the board the user has open in the app, so new nodes land where they are looking. Tools that create nodes, `list_nodes` and `create_group` take an optional `board` (name, case-insensitive, or id) to use another one. A node created `near` another goes on that node's board. Node output includes the board's name.
+
+- `search` finds nodes on every board by title, body, url, or path. Each word matches the start of a word, accents ignored, titles first. Matches in the snippet are in `**bold**`.
+- `get_node` reads one node in full with its neighbors. Edges made by a `[[Title]]` mention are marked `"via": "mention"`.
+- `list_nodes` returns every node and edge on one board. Start here.
+- `list_boards` lists boards with their node counts and which one is open in the app.
+- `create_board` makes an empty board without switching the one the user has open.
+- `create_note` adds an atomic markdown note, optionally linked to existing nodes. Fenced code renders as code and `- [ ]` items as a checklist. `[[Exact Title]]` in the body links to that node on the same board.
 - `add_link` saves a web page and captures a screenshot in the background. Needs Chrome.
 - `add_image` adds an image from a `url` (downloaded in the background) or a local `path` (copied).
 - `add_file` references a file on disk and fetches a Quick Look thumbnail in the background.
-- `create_group` frames existing nodes in a titled group.
-- `update_node` changes the title, replaces the body, or appends a paragraph.
-- `connect` and `disconnect` manage labelled edges.
+- `create_group` frames existing nodes, all on one board, in a titled group.
+- `update_node` changes the title, replaces the body, or appends a paragraph. `[[Exact Title]]` mentions are kept in sync as edges.
+- `connect` and `disconnect` manage labelled edges between nodes on the same board.
 - `delete_node` removes a node and its edges.

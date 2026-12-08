@@ -9,7 +9,7 @@ An infinite canvas for notes and web pages, built with GPUI. Claude reads and wr
 open target/Brainstorm.app
 ```
 
-Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` and the chosen `appearance`). Data from before the rename (`secondbrain`) moves there on first launch. Set `BRAIN_HOME` to use another folder.
+Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` and the chosen `appearance`). Pictures of deleted nodes stay in `shots/` so an undo can bring them back, and are cleaned up the next time the app starts. Data from before the rename (`secondbrain`) moves there on first launch. Set `BRAIN_HOME` to use another folder.
 
 ## Use
 
@@ -24,8 +24,12 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 - Drop any other file to add a file node. It points at the file and is never copied. A Quick Look thumbnail is the preview. Cmd-click opens a link in the browser and a file or image in its default app.
 - A note body supports checklists and code. `- [ ]` items draw checkboxes you click to toggle, with progress next to the title. Fenced blocks draw as code.
 - Cmd+G groups the selected nodes in a titled frame. Drag the header to move the frame and everything inside it. Deleting a group keeps its contents.
-- Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything. Cmd+K jumps to a node.
-- Backspace deletes the selection.
+- Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything.
+- Cmd+K searches every board: all words must match the start of a word, accents aside, and titles rank first. Enter jumps to the node, opening its board.
+- Backspace deletes the selection. Cmd+Z undoes what you did in this window (moves, edits, deletes, connections, pastes), Cmd+Shift+Z redoes it. Changes Claude makes are not undone.
+- Boards: the menu at the top left switches, creates, renames and deletes boards. Cmd+1 to Cmd+9 open the boards in order. Each node lives on one board, and connections stay inside a board.
+- Click a connection to pick it: Backspace removes it, Enter or a double-click labels it.
+- `[[Title]]` in a note links it to the node with that title on the same board, and `[[Title|text]]` shows `text` instead. The connection appears and goes away with the text. Drawing or labelling the same connection by hand keeps it.
 
 ## Claude
 
@@ -36,7 +40,7 @@ claude mcp add brainstorm -s user -- "$PWD/target/release/brain-mcp"
 
 If you registered it as `secondbrain` before the rename, remove that entry first with `claude mcp remove secondbrain -s user`.
 
-Claude can add notes, links, images (by URL or local path) and files, and can group nodes. Notes written by Claude can hold code blocks and checklists.
+Claude can add notes, links, images (by URL or local path) and files, group nodes, list and create boards, and search every board. It writes to the board you have open unless it names another. Notes written by Claude can hold code blocks and checklists.
 
 See `crates/brain-mcp/README.md` for the tools and the Claude Desktop config. Changes Claude makes appear on the open canvas within half a second.
 

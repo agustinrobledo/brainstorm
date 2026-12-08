@@ -4,7 +4,7 @@ mod store;
 mod test_support;
 
 pub use capture::{capture_page, fetch_title, run_capture_worker};
-pub use store::Store;
+pub use store::{FIRST_BOARD, Hit, MATCH_END, MATCH_START, Snapshot, Store};
 
 /// Width over height of the picture at `path`, read from its header.
 pub fn image_aspect(path: &Path) -> Option<f32> {
@@ -34,6 +34,35 @@ impl std::fmt::Display for NodeId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// A board: one canvas of its own. Every node lives on exactly one board.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct BoardId(pub String);
+
+impl BoardId {
+    pub fn new() -> Self {
+        Self(uuid::Uuid::now_v7().to_string())
+    }
+}
+
+impl Default for BoardId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Display for BoardId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Board {
+    pub id: BoardId,
+    pub name: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -98,6 +127,7 @@ pub enum Job {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Node {
     pub id: NodeId,
+    pub board: BoardId,
     pub kind: NodeKind,
     pub title: String,
     /// Markdown. For links it is the user's annotation about the page.
@@ -120,6 +150,32 @@ pub struct Edge {
     pub from: NodeId,
     pub to: NodeId,
     pub label: Option<String>,
+    /// Made by a `[[Title]]` in `from`'s body, and removed with it. An edge the
+    /// user or Claude draws between the same pair takes it over.
+    pub mention: bool,
+}
+
+/// The titles a body links to with `[[Title]]` or `[[Title|shown text]]`, in
+/// order, each once (case-insensitive). Empty and multi-line brackets are text.
+pub fn mentions(body: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut rest = body;
+    while let Some(start) = rest.find("[[") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("]]") else { break };
+        let inner = &after[..end];
+        let title = inner.split('|').next().unwrap_or("").trim();
+        if !title.is_empty() && !inner.contains('\n') && !inner.contains("[[") {
+            let key = title.to_lowercase();
+            if !found.iter().any(|f| f.to_lowercase() == key) {
+                found.push(title.to_owned());
+            }
+            rest = &after[end + 2..];
+        } else {
+            rest = after;
+        }
+    }
+    found
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -254,7 +310,7 @@ mod tests {
 
     fn node(id: &str, kind: NodeKind, rect: Rect) -> Node {
         let id = NodeId(id.into());
-        Node { id, kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0 }
+        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0 }
     }
 
     #[test]
@@ -307,6 +363,13 @@ mod tests {
         std::fs::create_dir(&old).unwrap();
         assert_eq!(adopt_old_dir(&old, &new), new);
         assert!(old.exists());
+    }
+
+    #[test]
+    fn mentions_are_bracketed_titles_once_each_with_aliases_dropped() {
+        let body = "See [[Rust]] and [[rust]], [[GPUI|the ui crate]], [[ ]] and [[broken\nlink]] [[Last]]";
+        assert_eq!(super::mentions(body), ["Rust", "GPUI", "Last"]);
+        assert!(super::mentions("no links [[ here").is_empty());
     }
 
     const ANCHOR: Rect = Rect { x: 100.0, y: 100.0, w: 280.0, h: 180.0 };
