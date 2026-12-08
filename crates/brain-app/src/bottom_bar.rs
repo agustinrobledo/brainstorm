@@ -48,6 +48,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             ("Link from a note", &["[[Title]]"]),
             ("Label a connection", &["Double-click line"]),
             ("Group the selection", &["⌘", "G"]),
+            ("Think about the selection", &["⌘", "J"]),
         ],
     ),
     (
@@ -62,11 +63,18 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
     ),
 ];
 
+/// A line about the request to Claude, shown beside the Shortcuts button.
+pub struct Status {
+    pub text: String,
+    pub failed: bool,
+}
+
 /// `viewport_height` bounds the shortcuts popover to the room between the bars.
 pub fn render(
     open: bool,
     zoom: f32,
     viewport_height: Pixels,
+    status: Option<Status>,
     cx: &mut Context<Canvas>,
 ) -> impl IntoElement {
     let c = style::colors(cx);
@@ -107,7 +115,17 @@ pub fn render(
         .flex()
         .items_end()
         .justify_between()
-        .child(group(&c).relative().child(shortcuts).when(open, |el| {
+        .child(group(&c).relative().child(shortcuts).children(status.map(|s| {
+            div()
+                .flex()
+                .items_center()
+                .max_w(px(360.))
+                .px(len(space::XS))
+                .truncate()
+                .text_style(text::S)
+                .text_color(if s.failed { c.error } else { c.neutral_7 })
+                .child(s.text)
+        })).when(open, |el| {
             // Room between the top bar and the popover's anchor, less an S margin.
             let reserved = top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.;
             el.child(popover(&c, viewport_height - px(reserved), cx))

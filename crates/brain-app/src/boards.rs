@@ -80,7 +80,7 @@ pub fn overlay(canvas: &Canvas, cx: &mut Context<Canvas>) -> Option<AnyElement> 
     }
 }
 
-fn item(id: impl Into<gpui::ElementId>, c: &Colors, cx: &mut Context<Canvas>, on_click: impl Fn(&mut Canvas, &mut Window, &mut Context<Canvas>) + 'static) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn item(id: impl Into<gpui::ElementId>, c: &Colors, cx: &mut Context<Canvas>, on_click: impl Fn(&mut Canvas, &mut Window, &mut Context<Canvas>) + 'static) -> gpui::Stateful<gpui::Div> {
     let fill = c.neutral_3;
     div()
         .id(id)
