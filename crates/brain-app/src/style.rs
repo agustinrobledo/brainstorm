@@ -44,6 +44,14 @@ pub mod motion {
     pub const LARGE: Duration = Duration::from_millis(360);
     const LARGE_EASING: [f32; 4] = [0.22, 1.0, 0.36, 1.0];
 
+    /// One breath of a pulse: up and back down.
+    pub const PULSE: Duration = Duration::from_millis(1600);
+
+    /// A repeating ease-in-out pulse: 0 to 1 and back over `PULSE`.
+    pub fn pulse() -> gpui::Animation {
+        gpui::Animation::new(PULSE).repeat().with_easing(gpui::bounce(gpui::ease_in_out))
+    }
+
     /// The Large curve: how far along a move is when `t` of its time has passed.
     pub fn large(t: f32) -> f32 {
         let [x1, y1, x2, y2] = LARGE_EASING;
@@ -385,6 +393,7 @@ pub struct Assets;
 
 pub const ICON_ARROW_UP_RIGHT: &str = "icons/arrow-up-right.svg";
 pub const ICON_KEYBOARD: &str = "icons/keyboard.svg";
+pub const ICON_SPARKLE: &str = "icons/sparkle.svg";
 pub const ICON_MINUS: &str = "icons/minus.svg";
 pub const ICON_PLUS: &str = "icons/plus.svg";
 pub const ICON_CORNERS_OUT: &str = "icons/corners-out.svg";
@@ -413,6 +422,7 @@ pub const ICON_TRASH: &str = "icons/trash.svg";
 const ICONS: &[(&str, &[u8])] = &[
     (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
     (ICON_KEYBOARD, include_bytes!("../assets/icons/keyboard.svg")),
+    (ICON_SPARKLE, include_bytes!("../assets/icons/sparkle.svg")),
     (ICON_MINUS, include_bytes!("../assets/icons/minus.svg")),
     (ICON_PLUS, include_bytes!("../assets/icons/plus.svg")),
     (ICON_CORNERS_OUT, include_bytes!("../assets/icons/corners-out.svg")),
