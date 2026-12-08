@@ -1,6 +1,6 @@
 use crate::Ctx;
 use anyhow::{Context as _, Result, bail};
-use brain_core::{Node, NodeId, NodeKind, Shot};
+use brain_core::{LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Shot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -63,7 +63,7 @@ impl Registry {
                 "label": {"type": "string", "description": "Short relation, e.g. 'depends on', 'contradicts', 'example of'."}
             }, "required": ["id"]}
         });
-        let near = json!({"type": "string", "description": "Node id to place the new node beside (to its right). Use the main node it relates to."});
+        let near = json!({"type": "string", "description": "Node id to place the new node beside, in free space (it prefers the right). Use the main node it relates to."});
         Self {
             tools: vec![
                 tool("search", "Search the user's Brainstorm canvas (titles, bodies, urls). Always search before creating a node so you extend existing ideas instead of duplicating them.",
@@ -162,9 +162,9 @@ fn full(n: &Node) -> Value {
     v
 }
 
-/// Right of `near` with a 60 unit gap, same top edge; `None` lets the Store pick free space.
-fn position(ctx: &Ctx, near: Option<&str>) -> Result<Option<(f32, f32)>> {
-    near.map(|id| require(ctx, id).map(|n| (n.rect.x + n.rect.w + 60.0, n.rect.y))).transpose()
+/// Free space beside `near`, preferring its right; `None` lets the Store pick free space.
+fn position(ctx: &Ctx, near: Option<&str>, size: (f32, f32)) -> Result<Option<(f32, f32)>> {
+    near.map(|id| ctx.store.free_spot_near(&nid(id), size)).transpose()
 }
 
 fn attach(ctx: &Ctx, node: &Node, links: &[Link]) -> Result<()> {
@@ -239,7 +239,7 @@ struct CreateNote {
 }
 
 fn create_note(ctx: &mut Ctx, a: CreateNote) -> Result<Value> {
-    let at = position(ctx, a.place.near.as_deref())?;
+    let at = position(ctx, a.place.near.as_deref(), NOTE_SIZE)?;
     for l in &a.place.connect_to {
         require(ctx, &l.id)?;
     }
@@ -258,7 +258,7 @@ struct AddLink {
 }
 
 fn add_link(ctx: &mut Ctx, a: AddLink) -> Result<Value> {
-    let at = position(ctx, a.place.near.as_deref())?;
+    let at = position(ctx, a.place.near.as_deref(), LINK_SIZE)?;
     for l in &a.place.connect_to {
         require(ctx, &l.id)?;
     }

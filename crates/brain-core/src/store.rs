@@ -71,7 +71,7 @@ impl Store {
     }
 
     pub fn graph(&self) -> Result<Graph> {
-        let mut stmt = self.conn.prepare(&format!("{SELECT_NODE} ORDER BY created_at"))?;
+        let mut stmt = self.conn.prepare(&format!("{SELECT_NODE} ORDER BY created_at, id"))?;
         let nodes = stmt.query_map([], row_to_node)?.collect::<Result<_, _>>()?;
         let mut stmt = self.conn.prepare("SELECT src, dst, label FROM edges")?;
         let edges = stmt
@@ -159,6 +159,12 @@ impl Store {
         ensure_found(n, id)
     }
 
+    /// Height only, so a concurrent move from another process is never undone.
+    pub fn set_height(&self, id: &NodeId, h: f32) -> Result<()> {
+        let n = self.conn.execute("UPDATE nodes SET h = ?2 WHERE id = ?1", params![id.0, h])?;
+        ensure_found(n, id)
+    }
+
     pub fn delete_node(&self, id: &NodeId) -> Result<()> {
         let n = self.conn.execute("DELETE FROM nodes WHERE id = ?1", [&id.0])?;
         let _ = std::fs::remove_file(self.shot_path(id));
@@ -234,6 +240,13 @@ impl Store {
             params![id.0, state, detail, title, now()],
         )?;
         Ok(())
+    }
+
+    /// Top-left for a new node of `size` beside `anchor`, clear of every stored node.
+    pub fn free_spot_near(&self, anchor: &NodeId, size: (f32, f32)) -> Result<(f32, f32)> {
+        let anchor = self.node(anchor)?.with_context(|| format!("node {anchor} not found"))?.rect;
+        let occupied: Vec<Rect> = self.graph()?.nodes.iter().map(|n| n.rect).collect();
+        Ok(crate::free_spot_near(&occupied, anchor, size))
     }
 
     /// Below the lowest node, aligned with the leftmost one: new nodes never cover old ones.
