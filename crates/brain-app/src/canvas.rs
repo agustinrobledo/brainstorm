@@ -113,6 +113,20 @@ pub struct Canvas {
     focus: FocusHandle,
 }
 
+/// How strongly an edge is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Strength {
+    Lit,
+    Plain,
+    Dimmed,
+}
+
+struct Wire {
+    curve: Curve,
+    strength: Strength,
+    label: Option<String>,
+}
+
 struct LabelEditor {
     from: NodeId,
     to: NodeId,
@@ -1350,9 +1364,37 @@ impl Canvas {
     }
 
 
-    /// Edge curves with whether each touches the selection, plus the live
-    /// connection preview.
-    fn curves(&self) -> Vec<(Curve, bool, Option<String>)> {
+    /// The nodes kept at full strength while something is in focus; None when
+    /// nothing dims.
+    fn spotlight(&self) -> Option<BTreeSet<NodeId>> {
+        if !self.zen.is_closed() || matches!(self.interaction, Interaction::Connecting { .. }) {
+            return None;
+        }
+        let mut lit = drag_set(&self.graph.nodes, &self.selection);
+        if let Some((from, to)) = &self.selected_edge {
+            lit.extend([from.clone(), to.clone()]);
+        }
+        if lit.is_empty() {
+            return None;
+        }
+        let neighbors: Vec<_> = self
+            .graph
+            .edges
+            .iter()
+            .filter_map(|e| match (lit.contains(&e.from), lit.contains(&e.to)) {
+                (true, false) => Some(e.to.clone()),
+                (false, true) => Some(e.from.clone()),
+                _ => None,
+            })
+            .collect();
+        lit.extend(neighbors);
+        Some(lit)
+    }
+
+    /// Edge wires with how strongly each is drawn, plus the live connection
+    /// preview.
+    fn curves(&self) -> Vec<Wire> {
+        let spotlight = self.spotlight();
         let rects: HashMap<&NodeId, Rect> =
             self.graph.nodes.iter().map(|n| (&n.id, n.rect)).collect();
         let mut curves: Vec<_> = self
@@ -1366,7 +1408,12 @@ impl Canvas {
                 let lit = picked || self.selection.contains(&e.from) || self.selection.contains(&e.to);
                 let typing = self.label_editor.as_ref().is_some_and(|l| l.from == e.from && l.to == e.to);
                 let label = e.label.clone().filter(|_| !typing && (lit || !self.repeated_label(e)));
-                Some((curve, lit, label))
+                let strength = match &spotlight {
+                    _ if lit => Strength::Lit,
+                    Some(s) if !(s.contains(&e.from) && s.contains(&e.to)) => Strength::Dimmed,
+                    _ => Strength::Plain,
+                };
+                Some(Wire { curve, strength, label })
             })
             .collect();
         if let Interaction::Connecting { from, cursor } = &self.interaction
@@ -1374,7 +1421,7 @@ impl Canvas {
         {
             let target = self.hovered.as_ref().and_then(|id| rects.get(id)).copied();
             let to = target.unwrap_or(Rect { x: cursor.x, y: cursor.y, w: 0.0, h: 0.0 });
-            curves.push((edges::route(*from, to), true, None));
+            curves.push(Wire { curve: edges::route(*from, to), strength: Strength::Lit, label: None });
         }
         curves
     }
@@ -1510,8 +1557,8 @@ impl Render for Canvas {
 
         let labels: Vec<_> = curves
             .iter()
-            .filter_map(|(curve, _, label)| Some((camera.to_screen(curve.midpoint()), label.clone()?)))
-            .map(|(at, label)| {
+            .filter_map(|w| Some((camera.to_screen(w.curve.midpoint()), w.label.clone()?, w.strength)))
+            .map(|(at, label, strength)| {
                 // A zero-size flex box centers its overflowing child on `at`.
                 div().absolute().left(at.x).top(at.y).size_0().flex().items_center().justify_center().child(
                     div()
@@ -1522,6 +1569,7 @@ impl Render for Canvas {
                         .bg(c.neutral_1)
                         .text_style(text::XS)
                         .text_color(c.neutral_7)
+                        .when(strength == Strength::Dimmed, |el| el.opacity(style::DIM_OPACITY))
                         .child(label),
                 )
             })
@@ -1531,8 +1579,12 @@ impl Render for Canvas {
             |_, _, _| {},
             move |bounds, _, window, _| {
                 paint_grid(&camera, bounds, c.neutral_4, window);
-                for (curve, lit, _) in &curves {
-                    let (color, width) = if *lit { (c.color_1, 2.0) } else { (c.neutral_5, 1.5) };
+                for Wire { curve, strength, .. } in &curves {
+                    let (color, width) = match strength {
+                        Strength::Lit => (c.color_1, 2.0),
+                        Strength::Plain => (c.neutral_5, 1.5),
+                        Strength::Dimmed => (c.neutral_5.opacity(style::DIM_OPACITY), 1.5),
+                    };
                     curve.paint(&camera, color, px(width), window);
                 }
             },
@@ -1549,6 +1601,7 @@ impl Render for Canvas {
             .map(|(n, bounds)| (n.clone(), bounds))
             .collect();
         let connecting = matches!(self.interaction, Interaction::Connecting { .. });
+        let spotlight = self.spotlight();
         let mut cards = Vec::with_capacity(visible.len());
         let mut handles = Vec::new();
         let paged = self.paged_node().cloned();
@@ -1564,6 +1617,7 @@ impl Render for Canvas {
                 hide_title: self.trip.as_ref().is_some_and(|t| t.carries_text() && t.to == node.id),
                 selected: self.selection.contains(&node.id),
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
+                dimmed: spotlight.as_ref().is_some_and(|s| !s.contains(&node.id)),
             };
             let editor = in_card.filter(|e| e.id == node.id);
             cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));

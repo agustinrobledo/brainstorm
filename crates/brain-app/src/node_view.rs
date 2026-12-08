@@ -25,6 +25,7 @@ use std::path::Path;
 pub struct Chrome {
     pub selected: bool,
     pub connect_target: bool,
+    pub dimmed: bool,
     /// The title is being carried in from a link and must not show twice.
     pub hide_title: bool,
 }
@@ -56,7 +57,8 @@ pub fn render(
         .h(bounds.size.height)
         .rounded(len(radius::M))
         .text_style(text::S)
-        .text_color(c.neutral_10);
+        .text_color(c.neutral_10)
+        .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY));
     let t = Parts { node, editor, layout, hide_title: chrome.hide_title };
     if node.kind == NodeKind::Group {
         return group_frame(placed, lit, &t, &c).into_any_element();

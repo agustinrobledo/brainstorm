@@ -66,6 +66,8 @@ pub mod motion {
 pub const DROP_LINE: f32 = 2.0;
 /// How solid a block's preview is while it is dragged.
 pub const DRAG_OPACITY: f32 = 0.8;
+/// How solid a node or edge stays while it is out of the spotlight.
+pub const DIM_OPACITY: f32 = 0.25;
 
 /// A body text style: size and its paired line height. Letter spacing is
 /// part of the theme but GPUI has no tracking control.
