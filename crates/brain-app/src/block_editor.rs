@@ -8,22 +8,24 @@ use crate::blocks::{Block, BlockId, Caret, Command, Doc, Kind, Place, Row, Slash
 use crate::card_text::{self, CHECKBOX, CODE_PAD, Marker};
 use crate::node_view;
 use crate::style::{
-    self, Colors, DRAG_OPACITY, DROP_LINE, ICON_DOTS_SIX_VERTICAL, TextStyle, Typography as _, len, radius,
+    self, Colors, DRAG_OPACITY, DROP_LINE, ICON_DOTS_SIX_VERTICAL, ICON_X, TextStyle, Typography as _, len, radius,
     space, text, weight,
 };
 use crate::zoomed::zoomed;
 use gpui::{
-    App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Entity, EventEmitter, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels, Point, Render,
-    Anchor, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions,
-    anchored, deferred, div, point, prelude::FluentBuilder as _, px, svg,
+    App, AppContext as _, Bounds, ClipboardEntry, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
+    PathPromptOptions, Pixels, Point, Render, Anchor, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, actions, anchored, deferred, div, img, point, prelude::FluentBuilder as _, px,
+    svg,
 };
 use gpui_component::input::{
     Backspace, Delete, Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveLeft,
-    MoveRight, MoveUp, OutdentInline, Textarea, TextareaState,
+    MoveRight, MoveUp, OutdentInline, Paste, Textarea, TextareaState,
 };
 use gpui_component::{ActiveTheme as _, Sizable as _};
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 actions!(blocks, [MoveBlockUp, MoveBlockDown]);
 
@@ -56,6 +58,15 @@ pub enum BlockEditorEvent {
     Changed,
     /// A key between the title and the body rewrote the title's text.
     TitleChanged,
+    /// Pictures pasted, dropped or picked, to be stored and then placed under
+    /// block `after` with `insert_images`.
+    AddImages { after: BlockId, images: Vec<ImageSource> },
+}
+
+pub enum ImageSource {
+    /// A picture's bytes and its format's extension ("png").
+    Bytes { bytes: Vec<u8>, ext: String },
+    File(PathBuf),
 }
 
 /// The block whose grip is being dragged.
@@ -160,8 +171,103 @@ impl BlockEditor {
 
     /// Puts the keyboard in the first block.
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let first = self.doc.blocks[0].id;
+        let first = self.first_text().id;
         self.inputs[&first].state.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// The doc always ends in one.
+    fn first_text(&self) -> &Block {
+        self.doc.blocks.iter().find(|b| b.kind.is_text()).expect("a doc ends in a text block")
+    }
+
+    /// The nearest block below (`down`) or above `ix` that takes the keyboard.
+    fn text_beside(&self, ix: usize, down: bool) -> Option<usize> {
+        let is_text = |at: &usize| self.doc.blocks[*at].kind.is_text();
+        if down { (ix + 1..self.doc.blocks.len()).find(is_text) } else { (0..ix).rev().find(is_text) }
+    }
+
+    /// Places stored pictures, by absolute path, under block `after`.
+    pub fn insert_images(&mut self, after: BlockId, paths: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(caret) = self.doc.insert_images(after, paths) else { return };
+        self.reconcile(Some(caret), window, cx);
+        cx.emit(BlockEditorEvent::Changed);
+    }
+
+    fn remove_image(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        self.doc.remove(id);
+        cx.emit(BlockEditorEvent::Changed);
+        cx.notify();
+    }
+
+    /// Where pasted pictures go: under the block being typed in, or at the
+    /// top from the title.
+    fn anchor(&self, window: &Window, cx: &App) -> Option<BlockId> {
+        self.focused(window, cx).or_else(|| self.focused_title(window, cx).map(|_| self.doc.blocks[0].id))
+    }
+
+    /// Cmd+V with a picture, or picture files, on the clipboard. Anything
+    /// else is the input's to paste.
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(after) = self.anchor(window, cx) else { return };
+        let Some(item) = cx.read_from_clipboard() else { return };
+        let images: Vec<ImageSource> = item
+            .entries()
+            .iter()
+            .flat_map(|entry| match entry {
+                ClipboardEntry::Image(image) => vec![ImageSource::Bytes {
+                    bytes: image.bytes.clone(),
+                    ext: image.format.extension().to_owned(),
+                }],
+                ClipboardEntry::ExternalPaths(paths) => pictures(paths.paths()),
+                _ => vec![],
+            })
+            .collect();
+        if images.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        cx.emit(BlockEditorEvent::AddImages { after, images });
+    }
+
+    /// Picture files dropped on the page land under the row they fell on.
+    /// Other files are ignored rather than becoming nodes behind the page.
+    fn files_dropped(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let images = pictures(files.paths());
+        if images.is_empty() {
+            return;
+        }
+        let at = window.mouse_position();
+        let rows = self.doc.blocks.iter().enumerate();
+        let mut after = self.doc.blocks.last().expect("a doc is never empty").id;
+        for (ix, block) in rows {
+            if self.scroll.bounds_for_item(self.item(ix)).is_some_and(|row| at.y < row.bottom()) {
+                after = block.id;
+                break;
+            }
+        }
+        cx.emit(BlockEditorEvent::AddImages { after, images });
+    }
+
+    /// "/Image": the files the user picks replace the command's line.
+    fn prompt_for_images(&mut self, after: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            this.update(cx, |_, cx| {
+                let images = pictures(&paths);
+                if !images.is_empty() {
+                    cx.emit(BlockEditorEvent::AddImages { after, images });
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn focused(&self, window: &Window, cx: &App) -> Option<BlockId> {
@@ -189,7 +295,7 @@ impl BlockEditor {
     fn reconcile(&mut self, caret: Option<Caret>, window: &mut Window, cx: &mut Context<Self>) {
         let Self { doc, inputs, .. } = self;
         inputs.retain(|id, _| doc.index(*id).is_some());
-        for block in &doc.blocks {
+        for block in doc.blocks.iter().filter(|b| b.kind.is_text()) {
             if let Some(input) = inputs.get(&block.id) {
                 if input.state.read(cx).value() != block.text {
                     input.state.update(cx, |state, cx| state.set_value(block.text.clone(), window, cx));
@@ -242,10 +348,10 @@ impl BlockEditor {
     /// Only the block being typed in invites a command; the rest stay bare.
     fn show_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focused(window, cx);
-        for block in &self.doc.blocks {
-            let invite = focused == Some(block.id) && block.kind == Kind::Paragraph;
+        for (id, input) in &self.inputs {
+            let invite = focused == Some(*id) && self.doc.block(*id).is_some_and(|b| b.kind == Kind::Paragraph);
             let text = if invite { PLACEHOLDER } else { "" };
-            self.inputs[&block.id].state.update(cx, |state, cx| state.set_placeholder(text, window, cx));
+            input.state.update(cx, |state, cx| state.set_placeholder(text, window, cx));
         }
     }
 
@@ -309,10 +415,17 @@ impl BlockEditor {
 
     fn pick(&mut self, block: BlockId, item: &SlashItem, window: &mut Window, cx: &mut Context<Self>) {
         self.doc.set_text(block, "");
-        self.doc.set_kind(block, (item.kind)());
+        let kind = (item.kind)();
+        let image = !kind.is_text();
+        if !image {
+            self.doc.set_kind(block, kind);
+        }
         self.slash = Slash::Closed;
         self.reconcile(Some(Caret::at(block, 0)), window, cx);
         cx.emit(BlockEditorEvent::Changed);
+        if image {
+            self.prompt_for_images(block, window, cx);
+        }
     }
 
     fn enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
@@ -397,7 +510,7 @@ impl BlockEditor {
         if let Some(title) = self.focused_title(window, cx) {
             if down {
                 let column = title.read(cx).selected_range().end;
-                let caret = self.landing(&self.doc.blocks[0], true, column, cx);
+                let caret = self.landing(self.first_text(), true, column, cx);
                 self.place(caret, window, cx);
                 cx.stop_propagation();
             }
@@ -412,14 +525,11 @@ impl BlockEditor {
             let column = caret.range.start.saturating_sub(map.display_row_column_to_offset(row, 0));
             (row, column, map.display_row_count())
         };
-        if !down && row == 0 && ix == 0 {
+        if !down && row == 0 && self.text_beside(ix, false).is_none() {
             return self.leave_for_title(window, cx);
         }
-        let target = if down {
-            (row + 1 >= rows).then_some(ix + 1).filter(|ix| *ix < self.doc.blocks.len())
-        } else {
-            (row == 0).then(|| ix.checked_sub(1)).flatten()
-        };
+        let leaves = if down { row + 1 >= rows } else { row == 0 };
+        let target = leaves.then(|| self.text_beside(ix, down)).flatten();
         let Some(block) = target.map(|ix| &self.doc.blocks[ix]) else { return };
         let caret = self.landing(block, down, column, cx);
         self.place(caret, window, cx);
@@ -449,7 +559,7 @@ impl BlockEditor {
         if let Some(title) = self.focused_title(window, cx) {
             let state = title.read(cx);
             if right && state.selected_range() == (state.value().len()..state.value().len()) {
-                self.place(Caret::at(self.doc.blocks[0].id, 0), window, cx);
+                self.place(Caret::at(self.first_text().id, 0), window, cx);
                 cx.stop_propagation();
             }
             return;
@@ -457,15 +567,12 @@ impl BlockEditor {
         let Some(caret) = self.caret(window, cx).filter(|caret| caret.range.is_empty()) else { return };
         let Some(ix) = self.doc.index(caret.block) else { return };
         let at = caret.range.start;
-        if !right && at == 0 && ix == 0 {
+        if !right && at == 0 && self.text_beside(ix, false).is_none() {
             return self.leave_for_title(window, cx);
         }
-        let target = if right {
-            (at == self.doc.blocks[ix].text.len()).then(|| self.doc.blocks.get(ix + 1)).flatten()
-        } else {
-            (at == 0).then(|| ix.checked_sub(1).map(|ix| &self.doc.blocks[ix])).flatten()
-        };
-        let Some(block) = target else { return };
+        let edge = if right { at == self.doc.blocks[ix].text.len() } else { at == 0 };
+        let target = edge.then(|| self.text_beside(ix, right)).flatten();
+        let Some(block) = target.map(|ix| &self.doc.blocks[ix]) else { return };
         let caret = Caret::at(block.id, if right { 0 } else { block.text.len() });
         self.place(caret, window, cx);
         cx.stop_propagation();
@@ -566,7 +673,12 @@ impl BlockEditor {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let id = block.id;
-        let text = SharedString::from(block.text.lines().next().unwrap_or_default().to_owned());
+        let text = match &block.kind {
+            Kind::Image { alt } if alt.is_empty() => "Image".to_owned(),
+            Kind::Image { alt } => alt.clone(),
+            _ => block.text.lines().next().unwrap_or_default().to_owned(),
+        };
+        let text = SharedString::from(text);
         let rem = window.rem_size();
         let width = self.scroll.bounds().size.width;
         div()
@@ -600,6 +712,9 @@ impl BlockEditor {
 
     fn row(&self, block: &Block, row: Row, c: &Colors, window: &Window, cx: &mut Context<Self>) -> Div {
         let id = block.id;
+        if !block.kind.is_text() {
+            return self.image_row(block, c, window, cx);
+        }
         let marker = match block.kind {
             Kind::Bullet => Some(Marker::Bullet),
             Kind::Numbered => row.number.map(|n| Marker::Number(n as u32)),
@@ -672,6 +787,49 @@ impl BlockEditor {
             .child(grip)
             .children(gutter)
             .child(field)
+    }
+
+    /// A picture at the width of the text, never enlarged past its own size.
+    /// A button over its corner, shown on hover, takes it out.
+    fn image_row(&self, block: &Block, c: &Colors, window: &Window, cx: &mut Context<Self>) -> Div {
+        let id = block.id;
+        let group = SharedString::from(format!("block-{id}"));
+        let grip = div().absolute().left_0().top_0().w(len(GRIP_W)).h(len(text::S.line)).child(self.grip(
+            block,
+            group.clone(),
+            c,
+            window,
+            cx,
+        ));
+        let remove = div()
+            .id(("block-image-remove", id as usize))
+            .absolute()
+            .top(len(space::XS))
+            .right(len(space::XS))
+            .size(len(text::S.line))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(len(radius::XS))
+            .bg(c.popup)
+            .shadow(style::shadow_m(c))
+            .cursor_pointer()
+            .opacity(0.)
+            .group_hover(group.clone(), |el| el.opacity(1.))
+            .hover(|el| el.bg(c.neutral_3))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.remove_image(id, cx)))
+            .child(svg().path(ICON_X).size(len(text::XS.line)).text_color(c.neutral_8));
+        let picture = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(img(PathBuf::from(&block.text)).max_w_full().rounded(len(radius::S)))
+            .child(remove);
+        div().group(group).relative().flex_none().flex().pl(len(GUTTER)).child(grip).child(picture)
     }
 
     /// The line in the gap above or below a row, where the dragged block would land.
@@ -789,6 +947,8 @@ impl Render for BlockEditor {
             .capture_action(cx.listener(Self::enter))
             .capture_action(cx.listener(Self::escape))
             .capture_action(cx.listener(Self::backspace))
+            .capture_action(cx.listener(Self::paste))
+            .on_drop(cx.listener(Self::files_dropped))
             .capture_action(cx.listener(|this, _: &MoveBlockUp, window, cx| this.shift(false, window, cx)))
             .capture_action(cx.listener(|this, _: &MoveBlockDown, window, cx| this.shift(true, window, cx)))
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedBlock>, _, cx| {
@@ -819,4 +979,13 @@ impl Render for BlockEditor {
                     })),
             )
     }
+}
+
+/// The files among `paths` an image block can draw.
+fn pictures(paths: &[PathBuf]) -> Vec<ImageSource> {
+    paths
+        .iter()
+        .filter(|path| crate::canvas::image_extension(&path.to_string_lossy()).is_some())
+        .map(|path| ImageSource::File(path.clone()))
+        .collect()
 }

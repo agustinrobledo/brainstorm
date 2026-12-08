@@ -1030,6 +1030,69 @@ fn dropped_files_land_side_by_side_pictures_as_images_and_the_rest_as_files(cx: 
     b.assert_selected(&[&image.id, &file.id]);
 }
 
+/// The one picture a stored note body shows, checked to be the note's own file.
+fn body_picture(b: &Bench, note: &NodeId) -> PathBuf {
+    let body = stored_text(b).1;
+    let start = body.find("![](<").expect("a picture in the body") + 5;
+    let path = PathBuf::from(&body[start..body[start..].find(">)").unwrap() + start]);
+    assert!(path.starts_with(b._dir.path().join("shots")), "{path:?} is in the data dir");
+    assert!(path.file_name().unwrap().to_string_lossy().starts_with(&format!("{note}.")));
+    path
+}
+
+#[gpui::test]
+fn cmd_v_with_a_picture_in_a_note_puts_it_in_the_body_not_on_the_canvas(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "first");
+    let note = b.other.graph().unwrap().nodes[0].id.clone();
+    let image = Image { format: ImageFormat::Png, bytes: png(200, 100), id: 1 };
+    b.cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    b.cx.simulate_keystrokes("cmd-v");
+    b.cx.simulate_input("after");
+    b.cx.simulate_keystrokes("escape");
+
+    assert_eq!(b.other.graph().unwrap().nodes.len(), 1, "no image node was made");
+    let path = body_picture(&b, &note);
+    assert_eq!(stored_text(&b).1, format!("first\n\n![](<{}>)\n\nafter", path.display()));
+    assert_eq!(std::fs::read(&path).unwrap(), png(200, 100));
+    b.other.delete_node(&note).unwrap();
+    assert!(!path.exists(), "the picture goes with its note");
+}
+
+/// A file dragged in from Finder: the window sees only drop events, no plain
+/// mouse moves.
+fn drop_files(b: &mut Bench, paths: Vec<PathBuf>, position: Point<Pixels>) {
+    let paths = gpui::ExternalPaths(paths.into());
+    b.cx.simulate_event(FileDropEvent::Entered { position, paths });
+    b.cx.simulate_event(FileDropEvent::Pending { position });
+    b.cx.simulate_event(FileDropEvent::Submit { position });
+}
+
+#[gpui::test]
+fn a_picture_dropped_on_a_note_being_typed_in_goes_in_its_body(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "");
+    let note = b.other.graph().unwrap().nodes[0].id.clone();
+    b.cx.simulate_input("first");
+    let picture = b._dir.path().join("diagram.png");
+    std::fs::write(&picture, png(200, 100)).unwrap();
+    let row = b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).row_bounds(0));
+    drop_files(&mut b, vec![picture], row.center());
+    b.cx.simulate_keystrokes("escape");
+
+    assert_eq!(b.other.graph().unwrap().nodes.len(), 1, "no image node was made");
+    let path = body_picture(&b, &note);
+    assert_eq!(stored_text(&b).1, format!("first\n\n![](<{}>)", path.display()));
+}
+
+#[gpui::test]
+fn a_file_dropped_on_the_canvas_right_after_a_key_press_still_lands(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.cx.simulate_keystrokes("escape");
+    let text = b._dir.path().join("notes.txt");
+    std::fs::write(&text, "hello").unwrap();
+    drop_files(&mut b, vec![text.clone()], at(300., 200.));
+    assert_eq!(kinds(&b), [NodeKind::File { path: text, shot: Shot::Pending }]);
+}
+
 /// Two one-line notes side by side and a group framing both.
 fn framed_pair(store: &Store) -> (NodeId, NodeId, NodeId) {
     let a = store.create_note("A", "", Some((100., 300.))).unwrap();

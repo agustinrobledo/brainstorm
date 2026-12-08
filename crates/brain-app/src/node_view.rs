@@ -209,6 +209,17 @@ fn body_view(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
                 )
             })
     });
+    let pictures = body.images.iter().map(|picture| {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(len(picture.top))
+            .h(len(picture.height))
+            .overflow_hidden()
+            .rounded(len(radius::S))
+            .child(img(std::path::PathBuf::from(picture.path.as_ref())).w_full())
+    });
     let lines: Vec<Div> = body
         .lines
         .iter()
@@ -230,15 +241,18 @@ fn body_view(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         .text_style(text::S)
         .text_color(c.neutral_8)
         .children(fills)
+        .children(pictures)
         .children(lines)
-        .when_some(body.lines.last().filter(|_| body.clipped), |el, last| {
+        .when(body.clipped, |el| {
+            // Over the last line, or the bottom of a picture cut short.
+            let fade = body.lines.last().map_or(text::S.line, |last| last.style().line);
             el.child(
                 div()
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(len(last.top))
-                    .h(len(last.style().line))
+                    .top(len(body.height - fade))
+                    .h(len(fade))
                     .bg(linear_gradient(
                         180.,
                         linear_color_stop(c.popup.opacity(0.), 0.),
