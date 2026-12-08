@@ -13,6 +13,7 @@ mod kind;
 mod node_view;
 mod palette;
 mod style;
+mod think;
 mod toolbar;
 mod trip;
 mod top_bar;
