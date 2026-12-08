@@ -1058,6 +1058,41 @@ fn cmd_v_with_a_picture_in_a_note_puts_it_in_the_body_not_on_the_canvas(cx: &mut
     assert!(!path.exists(), "the picture goes with its note");
 }
 
+/// A file dragged in from Finder: the window sees only drop events, no plain
+/// mouse moves.
+fn drop_files(b: &mut Bench, paths: Vec<PathBuf>, position: Point<Pixels>) {
+    let paths = gpui::ExternalPaths(paths.into());
+    b.cx.simulate_event(FileDropEvent::Entered { position, paths });
+    b.cx.simulate_event(FileDropEvent::Pending { position });
+    b.cx.simulate_event(FileDropEvent::Submit { position });
+}
+
+#[gpui::test]
+fn a_picture_dropped_on_a_note_being_typed_in_goes_in_its_body(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "");
+    let note = b.other.graph().unwrap().nodes[0].id.clone();
+    b.cx.simulate_input("first");
+    let picture = b._dir.path().join("diagram.png");
+    std::fs::write(&picture, png(200, 100)).unwrap();
+    let row = b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).row_bounds(0));
+    drop_files(&mut b, vec![picture], row.center());
+    b.cx.simulate_keystrokes("escape");
+
+    assert_eq!(b.other.graph().unwrap().nodes.len(), 1, "no image node was made");
+    let path = body_picture(&b, &note);
+    assert_eq!(stored_text(&b).1, format!("first\n\n![](<{}>)", path.display()));
+}
+
+#[gpui::test]
+fn a_file_dropped_on_the_canvas_right_after_a_key_press_still_lands(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.cx.simulate_keystrokes("escape");
+    let text = b._dir.path().join("notes.txt");
+    std::fs::write(&text, "hello").unwrap();
+    drop_files(&mut b, vec![text.clone()], at(300., 200.));
+    assert_eq!(kinds(&b), [NodeKind::File { path: text, shot: Shot::Pending }]);
+}
+
 /// Two one-line notes side by side and a group framing both.
 fn framed_pair(store: &Store) -> (NodeId, NodeId, NodeId) {
     let a = store.create_note("A", "", Some((100., 300.))).unwrap();
