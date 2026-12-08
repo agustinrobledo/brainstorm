@@ -66,6 +66,7 @@ const FILE_ROW_GAP: f32 = 40.0;
 /// Past this many sources the new notes sit by the selection without edges.
 const MAX_EDGE_SOURCES: usize = 4;
 const FAILURE_SHOWN: Duration = Duration::from_secs(6);
+const HINT_SHOWN: Duration = Duration::from_secs(3);
 
 /// Where a request to Claude is. Only one runs at a time.
 pub enum Thinking {
@@ -74,6 +75,8 @@ pub enum Thinking {
     Choosing,
     Running { lens: Lens, board: BoardId, anchor: Rect, sources: Vec<NodeId> },
     Failed(String),
+    /// A neutral line asking for what the request needs, such as a selection.
+    Hint(String),
 }
 
 pub fn bind_keys(cx: &mut App) {
@@ -126,7 +129,7 @@ pub struct Canvas {
     shortcuts_open: bool,
     thinking: Thinking,
     thinker: Thinker,
-    /// Clears `Thinking::Failed`; replaced with each failure so an old one cannot cut a new one short.
+    /// Clears `Thinking::Failed` or `Thinking::Hint`; replaced with each failure so an old one cannot cut a new one short.
     failure_timer: Option<Task<()>>,
     capture_running: Arc<AtomicBool>,
     focus: FocusHandle,
@@ -1028,16 +1031,34 @@ impl Canvas {
         }
     }
 
-    /// Opens the lens menu over a non-empty selection. Does nothing while a
-    /// request is running or a field has the keyboard; a second press closes the menu.
-    fn think_about_selection(&mut self, _: &ThinkAboutSelection, _: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() || self.typing_in_field() || self.selection.is_empty() {
+    fn think_about_selection(&mut self, _: &ThinkAboutSelection, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_lens_menu(false, window, cx);
+    }
+
+    /// Opens the lens menu over a non-empty selection; a second call closes it.
+    /// Does nothing while a request is running or a field has the keyboard.
+    /// With nothing selected it asks for a selection when `hint_if_empty`
+    /// (the button) and stays silent otherwise (the shortcut).
+    pub fn toggle_lens_menu(&mut self, hint_if_empty: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() || self.typing_in_field() || matches!(self.thinking, Thinking::Running { .. }) {
+            return;
+        }
+        if self.selection.is_empty() {
+            if hint_if_empty {
+                self.thinking = Thinking::Hint("Select notes first".into());
+                self.failure_timer = Some(self.after(HINT_SHOWN, window, cx, |this, _, cx| {
+                    if matches!(this.thinking, Thinking::Hint(_)) {
+                        this.thinking = Thinking::Idle;
+                        cx.notify();
+                    }
+                }));
+                cx.notify();
+            }
             return;
         }
         self.thinking = match self.thinking {
-            Thinking::Running { .. } => return,
             Thinking::Choosing => Thinking::Idle,
-            Thinking::Idle | Thinking::Failed(_) => Thinking::Choosing,
+            _ => Thinking::Choosing,
         };
         self.failure_timer = None;
         cx.notify();
@@ -1146,6 +1167,7 @@ impl Canvas {
                 Some(bottom_bar::Status { text: format!("Claude is thinking: {}…", lens.label()), failed: false })
             }
             Thinking::Failed(message) => Some(bottom_bar::Status { text: message.clone(), failed: true }),
+            Thinking::Hint(message) => Some(bottom_bar::Status { text: message.clone(), failed: false }),
             Thinking::Idle | Thinking::Choosing => None,
         }
     }
@@ -1984,6 +2006,8 @@ impl Render for Canvas {
                         .opacity(1.0 - cover)
                         .child(bottom_bar::render(
                             self.shortcuts_open,
+                            matches!(self.thinking, Thinking::Choosing),
+                            matches!(self.thinking, Thinking::Running { .. }),
                             camera.zoom,
                             viewport.size.height,
                             self.think_status(),
