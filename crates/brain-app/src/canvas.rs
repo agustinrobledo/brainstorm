@@ -66,17 +66,14 @@ const FILE_ROW_GAP: f32 = 40.0;
 /// Past this many sources the new notes sit by the selection without edges.
 const MAX_EDGE_SOURCES: usize = 4;
 const FAILURE_SHOWN: Duration = Duration::from_secs(6);
-const HINT_SHOWN: Duration = Duration::from_secs(3);
 
 /// Where a request to Claude is. Only one runs at a time.
 pub enum Thinking {
     Idle,
     /// The lens menu is open.
     Choosing,
-    Running { lens: Lens, board: BoardId, anchor: Rect, sources: Vec<NodeId> },
+    Running { board: BoardId, anchor: Rect, sources: Vec<NodeId> },
     Failed(String),
-    /// A neutral line asking for what the request needs, such as a selection.
-    Hint(String),
 }
 
 pub fn bind_keys(cx: &mut App) {
@@ -129,8 +126,10 @@ pub struct Canvas {
     shortcuts_open: bool,
     thinking: Thinking,
     thinker: Thinker,
-    /// Clears `Thinking::Failed` or `Thinking::Hint`; replaced with each failure so an old one cannot cut a new one short.
+    /// Clears `Thinking::Failed`; replaced with each failure so an old one cannot cut a new one short.
     failure_timer: Option<Task<()>>,
+    ask_shown: bool,
+    ask_appearance: usize,
     capture_running: Arc<AtomicBool>,
     focus: FocusHandle,
 }
@@ -204,6 +203,8 @@ impl Canvas {
             palette: None,
             shortcuts_open: false,
             thinking: Thinking::Idle,
+            ask_shown: false,
+            ask_appearance: 0,
             thinker: Arc::new(think::claude),
             failure_timer: None,
             capture_running: Arc::new(AtomicBool::new(false)),
@@ -1031,29 +1032,19 @@ impl Canvas {
         }
     }
 
-    fn think_about_selection(&mut self, _: &ThinkAboutSelection, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_lens_menu(false, window, cx);
+    fn think_about_selection(&mut self, _: &ThinkAboutSelection, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_lens_menu(cx);
     }
 
     /// Opens the lens menu over a non-empty selection; a second call closes it.
-    /// Does nothing while a request is running or a field has the keyboard.
-    /// With nothing selected it asks for a selection when `hint_if_empty`
-    /// (the button) and stays silent otherwise (the shortcut).
-    pub fn toggle_lens_menu(&mut self, hint_if_empty: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() || self.typing_in_field() || matches!(self.thinking, Thinking::Running { .. }) {
-            return;
-        }
-        if self.selection.is_empty() {
-            if hint_if_empty {
-                self.thinking = Thinking::Hint("Select notes first".into());
-                self.failure_timer = Some(self.after(HINT_SHOWN, window, cx, |this, _, cx| {
-                    if matches!(this.thinking, Thinking::Hint(_)) {
-                        this.thinking = Thinking::Idle;
-                        cx.notify();
-                    }
-                }));
-                cx.notify();
-            }
+    /// Does nothing while a request is running or a field has the keyboard,
+    /// and with nothing selected.
+    pub fn toggle_lens_menu(&mut self, cx: &mut Context<Self>) {
+        if self.editing.is_some()
+            || self.typing_in_field()
+            || self.selection.is_empty()
+            || matches!(self.thinking, Thinking::Running { .. })
+        {
             return;
         }
         self.thinking = match self.thinking {
@@ -1102,7 +1093,6 @@ impl Canvas {
                 .collect(),
         };
         self.thinking = Thinking::Running {
-            lens,
             board: self.store.board().clone(),
             anchor,
             sources: sources.iter().map(|n| n.id.clone()).collect(),
@@ -1173,16 +1163,17 @@ impl Canvas {
         }
     }
 
-    /// What the bottom bar says about the request, if anything.
-    fn think_status(&self) -> Option<bottom_bar::Status> {
-        match &self.thinking {
-            Thinking::Running { lens, .. } => {
-                Some(bottom_bar::Status { text: format!("Claude is thinking: {}…", lens.label()), failed: false })
-            }
-            Thinking::Failed(message) => Some(bottom_bar::Status { text: message.clone(), failed: true }),
-            Thinking::Hint(message) => Some(bottom_bar::Status { text: message.clone(), failed: false }),
-            Thinking::Idle | Thinking::Choosing => None,
+    /// The Ask Claude button is on the bar while something is selected, and
+    /// stays while a request is open, running or failed. Returns its appearance
+    /// number when it is there: a new one each time it comes back, so its
+    /// entrance plays once per appearance.
+    fn sync_ask_button(&mut self) -> Option<usize> {
+        let shown = !self.selection.is_empty() || !matches!(self.thinking, Thinking::Idle);
+        if shown && !self.ask_shown {
+            self.ask_appearance += 1;
         }
+        self.ask_shown = shown;
+        shown.then_some(self.ask_appearance)
     }
 
     /// Clipboard image bytes become an image, copied files become what a drop
@@ -1797,6 +1788,7 @@ impl Render for Canvas {
                 window.request_animation_frame();
             }
         }
+        let ask = self.sync_ask_button();
         let camera = self.camera;
         let c = style::colors(cx);
         let viewport = Bounds::new(Point::default(), window.viewport_size());
@@ -2019,11 +2011,10 @@ impl Render for Canvas {
                         .opacity(1.0 - cover)
                         .child(bottom_bar::render(
                             self.shortcuts_open,
-                            matches!(self.thinking, Thinking::Choosing),
-                            matches!(self.thinking, Thinking::Running { .. }),
+                            &self.thinking,
+                            ask,
                             camera.zoom,
                             viewport.size.height,
-                            self.think_status(),
                             cx,
                         ))
                         .child(top_bar::fade(cx))

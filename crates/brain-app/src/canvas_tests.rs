@@ -2013,16 +2013,78 @@ fn clicking_ask_claude_with_a_note_selected_opens_the_lens_menu_and_keeps_the_se
 }
 
 #[gpui::test]
-fn clicking_ask_claude_with_nothing_selected_hints_then_the_hint_goes_away(cx: &mut TestAppContext) {
+fn with_nothing_selected_the_ask_claude_button_is_not_there(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
     });
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.ask_shown));
     b.click(ask_claude_button(), NONE);
-    assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Hint(m) if m == "Select notes first")));
-    assert!(b.canvas.read_with(b.cx, |c, _| c.think_status().is_some_and(|s| !s.failed)));
+    assert!(is_idle(&mut b), "nothing is there to press");
+}
 
-    b.wait(3_000);
-    assert!(is_idle(&mut b), "the hint goes away by itself");
+#[gpui::test]
+fn selecting_a_note_brings_the_button_and_it_opens_the_menu(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    b.click(at(150., 150.), NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.ask_shown));
+    b.wait(300);
+    b.click(ask_claude_button(), NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Choosing)));
+}
+
+#[gpui::test]
+fn the_button_enters_once_per_appearance(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    let appearance = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.ask_appearance);
+    assert_eq!(appearance(&mut b), 0);
+    b.click(at(150., 150.), NONE);
+    assert_eq!(appearance(&mut b), 1);
+    b.wait(300);
+    b.cx.simulate_keystrokes("cmd-a");
+    b.canvas.update(b.cx, |_, cx| cx.notify());
+    b.wait(300);
+    assert_eq!(appearance(&mut b), 1, "re-rendering or changing the selection does not replay it");
+
+    b.click(at(1500., 700.), NONE);
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.ask_shown));
+    b.click(at(150., 150.), NONE);
+    assert_eq!(appearance(&mut b), 2, "coming back plays it again");
+}
+
+#[gpui::test]
+fn the_button_stays_while_a_request_runs_with_nothing_selected(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
+    b.click(at(150., 150.), NONE);
+    b.canvas.update(b.cx, |c, cx| {
+        c.thinking = Thinking::Running { board, anchor: Rect { x: 0., y: 0., w: 10., h: 10. }, sources: vec![a] };
+        c.selection.clear();
+        cx.notify();
+    });
+    b.wait(300);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.ask_shown));
+    b.click(ask_claude_button(), NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Running { .. })), "inert while running");
+}
+
+#[gpui::test]
+fn a_failure_keeps_the_button_after_the_selection_is_cleared(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    thinking_with(&mut b, |_| Err(anyhow::anyhow!("nope")));
+    b.cx.simulate_keystrokes("cmd-a cmd-j 1");
+    b.wait(50);
+    b.click(at(1500., 700.), NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Failed(_)) && c.ask_shown));
+    b.wait(6_000);
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.ask_shown));
 }
 
 #[gpui::test]
@@ -2047,14 +2109,13 @@ fn cmd_j_while_a_request_runs_does_nothing(cx: &mut TestAppContext) {
     let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
     b.canvas.update(b.cx, |c, _| {
         c.thinking = Thinking::Running {
-            lens: Lens::Questions,
             board,
             anchor: Rect { x: 0., y: 0., w: 10., h: 10. },
             sources: vec![a],
         };
     });
     b.cx.simulate_keystrokes("cmd-a cmd-j");
-    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Running { lens: Lens::Questions, .. })));
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Running { .. })));
 }
 
 #[gpui::test]
@@ -2066,7 +2127,6 @@ fn a_thought_that_arrives_after_a_board_switch_lands_on_its_own_board(cx: &mut T
     let second = b.other.create_board("Other").unwrap().id;
     b.canvas.update_in(b.cx, |c, window, cx| {
         c.thinking = Thinking::Running {
-            lens: Lens::Summary,
             board: first.clone(),
             anchor: Rect { x: 76., y: 44., w: 728., h: 148. },
             sources: vec![a, bb],
