@@ -54,6 +54,24 @@ impl Curve {
         }
     }
 
+    pub fn at(&self, t: f32) -> World {
+        let u = 1.0 - t;
+        let f = |a: f32, b: f32, c: f32, d: f32| u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
+        World {
+            x: f(self.p0.x, self.c1.x, self.c2.x, self.p3.x),
+            y: f(self.p0.y, self.c1.y, self.c2.y, self.p3.y),
+        }
+    }
+
+    pub fn distance_to(&self, p: World) -> f32 {
+        const SAMPLES: usize = 32;
+        let points: Vec<World> = (0..=SAMPLES).map(|i| self.at(i as f32 / SAMPLES as f32)).collect();
+        points
+            .windows(2)
+            .map(|pair| segment_distance(p, pair[0], pair[1]))
+            .fold(f32::INFINITY, f32::min)
+    }
+
     pub fn paint(&self, camera: &Camera, color: Hsla, width: Pixels, window: &mut Window) {
         let [p0, c1, c2, p3] = [self.p0, self.c1, self.c2, self.p3].map(|p| camera.to_screen(p));
         let mut line = PathBuilder::stroke(width);
@@ -76,6 +94,13 @@ impl Curve {
             window.paint_path(path, color);
         }
     }
+}
+
+fn segment_distance(p: World, a: World, b: World) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 == 0.0 { 0.0 } else { (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0) };
+    (p.x - (a.x + t * dx)).hypot(p.y - (a.y + t * dy))
 }
 
 fn unit(v: Point<Pixels>) -> Point<f32> {
@@ -109,6 +134,14 @@ mod tests {
         let c = route(A, Rect { x: -300., y: 0., w: 100., h: 60. });
         assert_eq!(c.p0, World { x: 0., y: 30. });
         assert_eq!(c.p3, World { x: -200., y: 30. });
+    }
+
+    #[test]
+    fn the_distance_to_a_curve_is_zero_on_it_and_grows_away_from_it() {
+        let c = route(A, Rect { x: 300., y: 0., w: 100., h: 60. });
+        assert!(c.distance_to(c.midpoint()) < 0.01);
+        assert!((c.distance_to(World { x: 200., y: 40. }) - 10.).abs() < 0.01);
+        assert!(c.distance_to(World { x: 200., y: 500. }) > 400.);
     }
 
     #[test]

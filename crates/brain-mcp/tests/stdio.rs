@@ -64,7 +64,7 @@ fn full_session() {
     assert_eq!(
         names,
         [
-            "search", "get_node", "list_nodes", "create_note", "add_link", "add_image", "add_file", "create_group", "update_node",
+            "search", "get_node", "list_nodes", "list_boards", "create_board", "create_note", "add_link", "add_image", "add_file", "create_group", "update_node",
             "connect", "disconnect", "delete_node"
         ]
     );
@@ -83,7 +83,9 @@ fn full_session() {
     let hits = s.call("search", json!({"query": "borrow"}));
     assert_eq!(hits.as_array().unwrap().len(), 1);
     assert_eq!(hits[0]["title"], "Borrowing");
-    assert_eq!(hits[0]["snippet"], "References borrow without owning.");
+    assert_eq!(hits[0]["board"], "Brainstorm");
+    let hits = s.call("search", json!({"query": "owning"}));
+    assert_eq!(hits[0]["snippet"], "References borrow without **owning**.");
 
     let got = s.call("get_node", json!({"id": a_id}));
     assert_eq!(got["body"], "Each value has one owner.");
@@ -110,6 +112,73 @@ fn full_session() {
 
     let unknown = s.request("nope/method", json!({}));
     assert_eq!(unknown["error"]["code"], -32601);
+}
+
+#[test]
+fn boards_scope_new_nodes_and_list_nodes() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+
+    let home_note = s.call("create_note", json!({"title": "On the open board", "body": ""}));
+    assert_eq!(home_note["board"], "Brainstorm");
+
+    let research = s.call("create_board", json!({"name": "Research"}));
+    assert_eq!(research["name"], "Research");
+    let dup = s.request("tools/call", json!({"name": "create_board", "arguments": {"name": "research"}}));
+    assert_eq!(dup["result"]["isError"], true);
+
+    let paper = s.call("create_note", json!({"title": "Paper", "body": "", "board": "research"}));
+    assert_eq!(paper["board"], "Research");
+    let paper_id = paper["id"].as_str().unwrap().to_owned();
+    let follow = s.call("create_note", json!({"title": "Follow-up", "body": "", "near": paper_id}));
+    assert_eq!(follow["board"], "Research");
+
+    let open = s.call("list_nodes", json!({}));
+    assert_eq!(open["board"], "Brainstorm");
+    let titles = |map: &Value| map["nodes"].as_array().unwrap().iter().map(|n| n["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(titles(&open), ["On the open board"]);
+    let other = s.call("list_nodes", json!({"board": research["id"]}));
+    assert_eq!(titles(&other), ["Paper", "Follow-up"]);
+
+    let boards = s.call("list_boards", json!({}));
+    assert_eq!(
+        boards.as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap(), b["nodes"].as_u64().unwrap(), b["active"].as_bool().unwrap())).collect::<Vec<_>>(),
+        [("Brainstorm", 1, true), ("Research", 2, false)]
+    );
+
+    let hits = s.call("search", json!({"query": "paper"}));
+    assert_eq!(hits[0]["board"], "Research");
+    assert_eq!(s.call("get_node", json!({"id": paper_id}))["neighbors"], json!([]));
+
+    let home_id = home_note["id"].as_str().unwrap();
+    let cross = s.request("tools/call", json!({"name": "create_note", "arguments": {"title": "x", "body": "", "board": "Research", "connect_to": [{"id": home_id}]}}));
+    assert_eq!(cross["result"]["isError"], true);
+    let missing = s.request("tools/call", json!({"name": "list_nodes", "arguments": {"board": "nope"}}));
+    assert!(missing["result"]["content"][0]["text"].as_str().unwrap().contains("not found"));
+
+    let mut store = brain_core::Store::open(home.path()).unwrap();
+    store.set_active_board(&brain_core::BoardId(research["id"].as_str().unwrap().to_owned())).unwrap();
+    assert_eq!(s.call("create_note", json!({"title": "Now here", "body": ""}))["board"], "Research");
+}
+
+#[test]
+fn a_title_in_double_brackets_becomes_a_mention_edge() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+    let target = s.call("create_note", json!({"title": "Ownership", "body": ""}))["id"].as_str().unwrap().to_owned();
+    let source = s.call("create_note", json!({"title": "Borrowing", "body": "Builds on [[Ownership]]."}))["id"].as_str().unwrap().to_owned();
+
+    let got = s.call("get_node", json!({"id": target}));
+    assert_eq!(got["neighbors"], json!([{"id": source, "title": "Borrowing", "label": null, "direction": "in", "via": "mention"}]));
+    assert_eq!(s.call("list_nodes", json!({}))["edges"], json!([{"from": source, "to": target, "label": null, "via": "mention"}]));
+
+    s.call("update_node", json!({"id": source, "body": "No links now."}));
+    assert_eq!(s.call("get_node", json!({"id": target}))["neighbors"], json!([]));
+
+    let later = s.call("create_note", json!({"title": "Lifetimes", "body": ""}))["id"].as_str().unwrap().to_owned();
+    s.call("update_node", json!({"id": source, "append": "See [[lifetimes]]."}));
+    let got = s.call("get_node", json!({"id": source}));
+    assert_eq!(got["neighbors"], json!([{"id": later, "title": "Lifetimes", "label": null, "direction": "out", "via": "mention"}]));
 }
 
 const HUB_RIGHT: f32 = 320.0;
