@@ -10,6 +10,7 @@ mkdir -p "$APP/Contents/MacOS"
 cp "target/$PROFILE/brain-app" "$APP/Contents/MacOS/Brainstorm"
 mkdir -p "$APP/Contents/Resources/fonts"
 find crates/brain-app/assets/fonts \( -name '*.otf' -o -name '*.ttf' \) -exec cp {} "$APP/Contents/Resources/fonts/" \;
+cp crates/brain-app/assets/icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -18,6 +19,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>dev.brainstorm.app</string>
 <key>CFBundleExecutable</key><string>Brainstorm</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleVersion</key><string>0.1.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
