@@ -222,7 +222,7 @@ fn shot_view(shot: &Shot, bounds: Bounds<Pixels>, c: &Colors) -> Div {
             .text_color(c.neutral_7)
     };
     match shot {
-        Shot::Ready { path } => {
+        Shot::Ready { path, .. } => {
             // Sized to cover the whole card and anchored top-left, so the page's
             // header stays visible however the node is resized.
             let width = bounds.size.width.max(bounds.size.height * SHOT_ASPECT);

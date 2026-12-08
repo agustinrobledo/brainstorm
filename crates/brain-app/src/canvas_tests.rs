@@ -433,7 +433,7 @@ fn escape_closes_the_shortcuts_before_clearing_the_selection(cx: &mut TestAppCon
 #[gpui::test]
 fn switching_the_theme_mode_reapplies_the_theme_colors(cx: &mut TestAppContext) {
     use gpui_component::{ActiveTheme as _, ThemeMode};
-    let mut b = open(cx, two_notes_only);
+    let b = open(cx, two_notes_only);
     b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
     for (mode, canvas) in [(ThemeMode::Light, 0xffffff), (ThemeMode::Dark, 0x000000)] {
         b.cx.update(|_, cx| crate::style::set_mode(mode, cx));
