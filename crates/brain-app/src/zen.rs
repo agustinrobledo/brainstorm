@@ -7,9 +7,10 @@
 //!
 //! Storyboard, in `openness`. Closing plays it backward, from wherever it was.
 //!
-//!   0.00  the sheet lies on the card: card radius, selection ring on
+//!   0.00  the sheet lies on the card: card radius, selection ring on, and
+//!         the card's own face on it, so the hand-off shows no seam
 //!   0.25  ring gone (RING_FADE)
-//!   0.50  content starts fading in (CONTENT_FROM)
+//!   0.50  the card's face gone; content starts fading in (CONTENT_FROM)
 //!   1.00  the page: radius::M, backdrop at BACKDROP
 //!
 //! A page closed on a blank note (a stray double-click) is about to be thrown
@@ -23,7 +24,7 @@ use crate::style::{self, Typography as _, len, motion, radius, space, text};
 use crate::zoomed::zoomed;
 use crate::{bottom_bar, top_bar};
 use gpui::{
-    Bounds, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    AnyElement, Bounds, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Pixels, Size, Styled as _, Task, div, point, px, size,
 };
 use std::time::{Duration, Instant};
@@ -140,6 +141,17 @@ fn between(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
     )
 }
 
+/// Whether the card's face still shows on the sheet at `openness`.
+pub fn shows_face(openness: f32) -> bool {
+    face_opacity(openness) > 0.0
+}
+
+/// The card's face on the sheet: whole on the card, gone where the page's
+/// content starts to fade in.
+fn face_opacity(openness: f32) -> f32 {
+    (1.0 - openness / CONTENT_FROM).clamp(0.0, 1.0)
+}
+
 /// The selection ring's opacity: the card's, fading out as the sheet grows.
 fn ring_alpha(openness: f32) -> f32 {
     (1.0 - openness / RING_FADE).clamp(0.0, 1.0)
@@ -166,10 +178,14 @@ fn receded(sheet: Bounds<Pixels>, presence: f32) -> Bounds<Pixels> {
 
 /// The backdrop and the page, `openness` of the way from `card` (the note's
 /// card on screen, drawn at `zoom`) to the full page, looking as `look` says.
+/// `face` is the card as the canvas draws it, at the sheet's top left: it
+/// fades out as the page's content fades in, so neither end of the growth
+/// pops from a blank sheet to a card full of text and pictures.
 pub fn render(
     look: Look,
     card: Bounds<Pixels>,
     zoom: f32,
+    face: Option<AnyElement>,
     body: &Entity<BlockEditor>,
     viewport: Size<Pixels>,
     cx: &mut Context<Canvas>,
@@ -186,11 +202,16 @@ pub fn render(
         .left_0()
         .w(page.size.width)
         .h(page.size.height)
-        .p(len(space::L))
-        // The blocks keep a gutter for their grips: the text starts L from the edge.
-        .pl(len(space::L - crate::block_editor::GUTTER))
+        // The page's padding is the editor's own, so a cover can reach the edges.
         .opacity(((openness - CONTENT_FROM) / (1.0 - CONTENT_FROM)).clamp(0.0, 1.0))
         .child(body.clone());
+    let face = face.map(|face| {
+        div()
+            .absolute()
+            .inset_0()
+            .opacity(face_opacity(openness))
+            .child(zoomed(px(style::BASE_REM * zoom), face))
+    });
     let mut shadows = style::shadow_m(&c);
     if ring > 0.0 {
         shadows.insert(0, style::ring(c.color_1.opacity(ring)));
@@ -212,6 +233,7 @@ pub fn render(
         .text_color(c.neutral_10)
         // Presses on the page belong to its inputs, not to the backdrop under it.
         .occlude()
+        .children(face)
         .child(content);
     div()
         .absolute()
@@ -242,6 +264,14 @@ mod tests {
         // The theme's Large curve covers most of the way early: ease-out.
         assert!((opening.openness(started + OPEN / 4) - 0.765).abs() < 0.001);
         assert_eq!(opening.openness(started + OPEN), 1.0);
+    }
+
+    #[test]
+    fn the_card_face_hands_over_to_the_page_content_at_content_from() {
+        assert_eq!(face_opacity(0.0), 1.0);
+        assert_eq!(face_opacity(CONTENT_FROM / 2.0), 0.5);
+        assert_eq!(face_opacity(CONTENT_FROM), 0.0);
+        assert!(!shows_face(1.0));
     }
 
     #[test]

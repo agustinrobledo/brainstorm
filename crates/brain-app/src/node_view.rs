@@ -76,7 +76,7 @@ pub fn render(
         .when(editor.is_some(), |el| el.occlude());
     let card = match &node.kind {
         NodeKind::Group => unreachable!("a group is a frame, drawn above"),
-        NodeKind::Note => card.child(text_section(&t, &c, cx).flex_1()),
+        NodeKind::Note => card.children(cover_view(&t)).child(text_section(&t, &c, cx).flex_1()),
         NodeKind::Link { url, shot } => {
             let failed = matches!(shot, Shot::Failed { .. });
             card.child(link_preview(shot, &t, &c)).child(footer(&t, link_row(&t, url, failed, &c, cx), &c, cx))
@@ -90,6 +90,13 @@ pub fn render(
         }
     };
     card.into_any_element()
+}
+
+/// A note's cover, edge to edge above its title and whole: the layout gave
+/// it the card's width at the picture's own shape.
+fn cover_view(t: &Parts) -> Option<gpui::Img> {
+    let path = t.node.cover.as_ref().filter(|_| t.layout.preview > 0.0)?;
+    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).rounded_t(len(radius::M)))
 }
 
 /// A group: a see-through frame with its name in a header strip. No fill and
@@ -212,17 +219,23 @@ fn body_view(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
                 )
             })
     });
+    // Sized outright: an img with only a width takes its file's pixel height
+    // and floats inside it.
     let pictures = body.images.iter().map(|picture| {
-        div()
+        img(std::path::PathBuf::from(picture.path.as_ref()))
             .absolute()
             .left_0()
-            .right_0()
             .top(len(picture.top))
+            .w(len(picture.width))
             .h(len(picture.height))
-            .overflow_hidden()
             .rounded(len(radius::S))
-            .child(img(std::path::PathBuf::from(picture.path.as_ref())).w_full())
     });
+    // Text that ran out fades away; a picture is always shown whole.
+    let fade = body
+        .lines
+        .last()
+        .filter(|last| body.clipped && last.top + last.style().line >= body.height - 0.5)
+        .map(|last| last.style().line);
     let lines: Vec<Div> = body
         .lines
         .iter()
@@ -247,9 +260,8 @@ fn body_view(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         .children(fills)
         .children(pictures)
         .children(lines)
-        .when(body.clipped, |el| {
-            // Over the last line, or the bottom of a picture cut short.
-            let fade = body.lines.last().map_or(text::S.line, |last| last.style().line);
+        .when_some(fade, |el, fade| {
+            // Over the last line.
             el.child(
                 div()
                     .absolute()

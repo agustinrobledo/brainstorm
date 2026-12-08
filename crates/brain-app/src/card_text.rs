@@ -24,6 +24,9 @@ const LINK_BODY_LINES: f32 = 6.0;
 pub const HOST_ROW_HEIGHT: f32 = 54.0;
 /// Width over height of a picture that has not arrived yet.
 const PENDING_ASPECT: f32 = 1.6;
+/// A picture squeezed shorter than this to fit is left out instead: a
+/// thumbnail that small reads as a glitch.
+const BODY_IMAGE_MIN_HEIGHT: f32 = 3.0 * text::S.line;
 /// An image's caption: its title, set as body text.
 const CAPTION: (TextStyle, FontWeight) = (text::S, weight::REGULAR);
 /// A group's name in its header: Body S medium, on one line.
@@ -334,11 +337,11 @@ impl Progress {
     }
 }
 
-/// A picture in a body, as wide as the text.
+/// A picture in a body, whole and at its own shape, at the text's left edge.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageBox {
     pub top: f32,
-    /// Less than the picture needs when it was cut short.
+    pub width: f32,
     pub height: f32,
     pub path: SharedString,
 }
@@ -359,7 +362,8 @@ pub struct CardLayout {
     pub body: Body,
     /// Shown beside the title when the body has task items.
     pub progress: Option<Progress>,
-    /// Height of the picture area above the text. Zero for a note.
+    /// Height of the picture area above the text: a link's or file's
+    /// preview, or a note's cover. Zero when there is none.
     pub preview: f32,
     /// What the card needs, in world units. Zoom does not change it. `None`
     /// for a node that keeps the height it was given.
@@ -412,6 +416,8 @@ pub struct LayoutKey {
     pub prominence: Prominence,
     /// The inline editor is open on this card and needs room for its inputs.
     pub editing: bool,
+    /// A note's cover picture, on disk.
+    pub cover: Option<String>,
 }
 
 pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
@@ -447,7 +453,14 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
     let footer = space::XXS + text_height + HOST_ROW_HEIGHT + space::M;
     let roomy = |height: f32, min: f32| if key.editing { height.max(min) } else { height };
     let (preview, height) = match key.kind {
-        CardKind::Note => (0.0, Some(roomy(text_height, NOTE_SIZE.1))),
+        // The cover spans the card edge to edge, whole: its height follows the
+        // card's width. The text under it keeps its own room.
+        CardKind::Note => {
+            let cover = key.cover.as_deref().map_or(0.0, |path| {
+                key.width / brain_core::image_aspect(std::path::Path::new(path)).unwrap_or(PENDING_ASPECT)
+            });
+            (cover, Some(cover + roomy(text_height, NOTE_SIZE.1)))
+        }
         CardKind::Link { aspect } => {
             let preview = key.width / aspect;
             (preview, Some(roomy(preview + footer, LINK_SIZE.1)))
@@ -663,21 +676,25 @@ impl Measure<'_> {
     }
 }
 
-/// Appends a picture at `top`, cut at the bottom when the room ends inside
-/// it. False when it did not fit whole.
+/// Appends a picture at `top`, as wide as the text, or narrower at its own
+/// shape when the room ends sooner. It is never cut. False when it did not
+/// fit at its full size.
 fn image(body: &mut Body, top: &mut f32, path: &str, width: f32, max_height: f32) -> bool {
     let aspect = brain_core::image_aspect(std::path::Path::new(path)).unwrap_or(PENDING_ASPECT);
-    let height = width / aspect;
-    let room = max_height - *top;
-    // A sliver of a picture reads as a glitch.
-    if room < text::S.line {
+    let full = width / aspect;
+    let height = full.min(max_height - *top);
+    if height < BODY_IMAGE_MIN_HEIGHT {
         return false;
     }
-    let shown = height.min(room);
-    body.images.push(ImageBox { top: *top, height: shown, path: SharedString::from(path.to_owned()) });
-    *top += shown;
+    body.images.push(ImageBox {
+        top: *top,
+        width: height * aspect,
+        height,
+        path: SharedString::from(path.to_owned()),
+    });
+    *top += height;
     body.height = *top;
-    shown == height
+    height == full
 }
 
 /// How far an item's text sits from the body's left edge. The marker hangs in
@@ -750,6 +767,53 @@ fn slice_runs(runs: &[(usize, Marks)], range: Range<usize>) -> Vec<(usize, Marks
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A PNG with only the header `imagesize` reads, `w` by `h` pixels.
+    fn png(dir: &std::path::Path, w: u32, h: u32) -> String {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        bytes.extend_from_slice(&w.to_be_bytes());
+        bytes.extend_from_slice(&h.to_be_bytes());
+        bytes.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let path = dir.join(format!("{w}x{h}.png"));
+        std::fs::write(&path, bytes).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_portrait_picture_takes_the_text_width_at_its_own_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let cover = png(dir.path(), 300, 450);
+        let mut body = Body::default();
+        let mut top = 0.0;
+        assert!(image(&mut body, &mut top, &cover, 280.0, 1000.0));
+        assert_eq!((body.images[0].width, body.images[0].height), (280.0, 420.0));
+        assert_eq!(body.height, 420.0);
+    }
+
+    #[test]
+    fn a_wide_picture_takes_the_text_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = png(dir.path(), 400, 200);
+        let mut body = Body::default();
+        let mut top = 0.0;
+        assert!(image(&mut body, &mut top, &photo, 280.0, 1000.0));
+        assert_eq!((body.images[0].width, body.images[0].height), (280.0, 140.0));
+    }
+
+    #[test]
+    fn a_picture_short_of_room_shrinks_whole_or_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let cover = png(dir.path(), 300, 450);
+        let mut body = Body::default();
+        let mut top = 0.0;
+        assert!(!image(&mut body, &mut top, &cover, 280.0, 120.0));
+        assert_eq!((body.images[0].width, body.images[0].height), (80.0, 120.0));
+
+        let mut none = Body::default();
+        let mut top = 0.0;
+        assert!(!image(&mut none, &mut top, &cover, 280.0, BODY_IMAGE_MIN_HEIGHT - 1.0));
+        assert!(none.images.is_empty());
+    }
 
     fn span(text: &str, marks: Marks) -> Span {
         Span { text: text.into(), marks }
