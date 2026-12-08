@@ -815,3 +815,7 @@ impl Render for Canvas {
             .children(self.palette.as_ref().map(|p| palette::render(p, &self.graph, cx)))
     }
 }
+
+#[cfg(test)]
+#[path = "canvas_tests.rs"]
+mod tests;
