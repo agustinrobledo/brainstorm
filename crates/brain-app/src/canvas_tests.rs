@@ -820,3 +820,17 @@ fn a_group_resizes_both_ways_and_deleting_it_keeps_its_children(cx: &mut TestApp
     b.cx.simulate_keystrokes("backspace");
     assert_eq!(b.titles(), ["A", "B"]);
 }
+
+#[gpui::test]
+fn a_group_made_before_its_note_was_fitted_still_frames_it(cx: &mut TestAppContext) {
+    let body = "A note long enough to wrap onto many lines. ".repeat(8);
+    let b = open(cx, |s| {
+        let note = s.create_note("Long", &body, Some((0.0, 0.0))).unwrap();
+        s.create_group("Frame", brain_core::group_rect_around(&[note.rect]).unwrap()).unwrap();
+    });
+    let g = b.other.graph().unwrap();
+    let (group, note) = (&g.nodes[1], &g.nodes[0]);
+    assert!(note.rect.h > 180.0, "the note was fitted to its text: {:?}", note.rect);
+    assert!(group.frames(note), "{:?} still frames {:?}", group.rect, note.rect);
+    assert_eq!(group.rect.y + group.rect.h, note.rect.y + note.rect.h + brain_core::GROUP_PAD);
+}

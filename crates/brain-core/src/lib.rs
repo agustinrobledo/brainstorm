@@ -187,6 +187,31 @@ pub const IMAGE_SIZE: (f32, f32) = (320.0, 200.0);
 pub const FILE_SIZE: (f32, f32) = (240.0, 300.0);
 /// Space a group keeps around its children on the sides and bottom.
 pub const GROUP_PAD: f32 = 24.0;
+
+/// Keeps a node that grew from `old` inside every group that framed it, so
+/// fitting a card to its text never pulls it out of its group. A grown group
+/// may in turn outgrow the group around it. Groups only grow here, never
+/// shrink. Returns the ids of the groups whose height changed.
+pub fn grow_frames(nodes: &mut [Node], id: &NodeId, old: Rect) -> Vec<NodeId> {
+    let mut grown = Vec::new();
+    let mut queue = vec![(id.clone(), old)];
+    while let Some((id, old)) = queue.pop() {
+        let Some(new) = nodes.iter().find(|n| n.id == id).map(|n| n.rect) else { continue };
+        for g in nodes.iter_mut() {
+            let needed = new.y + new.h + GROUP_PAD - g.rect.y;
+            if g.kind != NodeKind::Group || g.id == id || !g.rect.encloses(old) || g.rect.h >= needed {
+                continue;
+            }
+            let before = g.rect;
+            g.rect.h = needed;
+            queue.push((g.id.clone(), before));
+            if !grown.contains(&g.id) {
+                grown.push(g.id.clone());
+            }
+        }
+    }
+    grown
+}
 /// Space above the children, where the group's title row sits.
 pub const GROUP_HEADER: f32 = 56.0;
 pub const CLAIM_TIMEOUT_SECS: i64 = 120;
@@ -218,7 +243,44 @@ fn adopt_old_dir(old: &Path, new: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{NOTE_SIZE, Rect, adopt_old_dir, free_spot_near, group_rect_around, overlaps};
+    use super::{NOTE_SIZE, Node, NodeId, NodeKind, Rect, adopt_old_dir, free_spot_near, group_rect_around, grow_frames, overlaps};
+
+    fn node(id: &str, kind: NodeKind, rect: Rect) -> Node {
+        let id = NodeId(id.into());
+        Node { id, kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0 }
+    }
+
+    #[test]
+    fn a_card_that_grows_drags_the_bottom_of_every_group_around_it() {
+        let card = Rect { x: 0.0, y: 0.0, w: 280.0, h: 180.0 };
+        let inner = Rect { x: -24.0, y: -56.0, w: 328.0, h: 260.0 };
+        let outer = Rect { x: -48.0, y: -112.0, w: 376.0, h: 340.0 };
+        let beside = Rect { x: 400.0, y: -56.0, w: 100.0, h: 100.0 };
+        let mut nodes = vec![
+            node("outer", NodeKind::Group, outer),
+            node("inner", NodeKind::Group, inner),
+            node("beside", NodeKind::Group, beside),
+            node("card", NodeKind::Note, Rect { h: 300.0, ..card }),
+        ];
+
+        let mut grown = grow_frames(&mut nodes, &NodeId("card".into()), card);
+        grown.sort();
+
+        assert_eq!(grown, vec![NodeId("inner".into()), NodeId("outer".into())]);
+        assert_eq!(nodes[1].rect, Rect { h: 380.0, ..inner });
+        assert_eq!(nodes[0].rect, Rect { h: 460.0, ..outer });
+        assert_eq!(nodes[2].rect, beside);
+        assert!(nodes[1].frames(&nodes[3]) && nodes[0].frames(&nodes[1]));
+    }
+
+    #[test]
+    fn a_card_that_shrinks_leaves_its_group_alone() {
+        let card = Rect { x: 0.0, y: 0.0, w: 280.0, h: 180.0 };
+        let group = Rect { x: -24.0, y: -56.0, w: 328.0, h: 260.0 };
+        let mut nodes = vec![node("g", NodeKind::Group, group), node("card", NodeKind::Note, Rect { h: 90.0, ..card })];
+        assert!(grow_frames(&mut nodes, &NodeId("card".into()), card).is_empty());
+        assert_eq!(nodes[0].rect, group);
+    }
 
     #[test]
     fn the_old_data_folder_moves_once_and_a_newer_one_wins() {
