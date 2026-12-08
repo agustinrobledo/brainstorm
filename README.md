@@ -15,6 +15,7 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 
 - Double-click empty space to create a note. Enter edits the selected node, Escape leaves, Tab jumps from title to body. Bodies are markdown.
 - Drag a node to move it. Shift-click adds to the selection. Drag on empty space draws a marquee.
+- Drag a node's bottom-right corner to resize its width. Height follows the text, up to a cap, and a faded last line marks a clipped note.
 - Drag the dot on a node's right edge onto another node to connect them. Cmd+L connects two selected nodes.
 - Cmd+V with a URL creates a link node. Headless Chrome captures a screenshot of the page and the title is fetched.
 - Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything. Cmd+K jumps to a node.

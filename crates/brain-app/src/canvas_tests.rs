@@ -179,6 +179,40 @@ fn click_selects_shift_click_toggles_and_delete_removes(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn clicking_a_covered_node_brings_it_to_the_front_and_reloads_keep_it_there(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        let a = s.create_note("A", "", Some((100., 100.))).unwrap();
+        let top = s.create_note("B", "", Some((160., 130.))).unwrap();
+        ids = Some((a.id, top.id));
+    });
+    let (a, top) = ids.unwrap();
+    let order = |b: &mut Bench| -> Vec<NodeId> {
+        b.canvas.read_with(b.cx, |c, _| c.graph.nodes.iter().map(|n| n.id.clone()).collect())
+    };
+    let overlap = at(200., 150.);
+    let only_a = at(110., 110.);
+    let empty = at(900., 600.);
+
+    assert_eq!(order(&mut b), [a.clone(), top.clone()]);
+    b.click(overlap, NONE);
+    b.assert_selected(&[&top]);
+
+    b.click(only_a, NONE);
+    assert_eq!(order(&mut b), [top.clone(), a.clone()]);
+    b.click(empty, NONE);
+    b.click(overlap, NONE);
+    b.assert_selected(&[&a]);
+
+    let newer = b.other.create_note("C", "", Some((700., 400.))).unwrap().id;
+    b.wait(450);
+    assert_eq!(order(&mut b), [newer, top.clone(), a.clone()], "a reload keeps raised nodes above new ones");
+    b.click(empty, NONE);
+    b.click(overlap, NONE);
+    b.assert_selected(&[&a]);
+}
+
+#[gpui::test]
 fn dragging_moves_every_selected_node_and_persists_on_release(cx: &mut TestAppContext) {
     let mut b = open(cx, two_notes_only);
     b.cx.simulate_keystrokes("cmd-a");
@@ -199,15 +233,16 @@ fn two_notes_only(store: &Store) {
 }
 
 #[gpui::test]
-fn the_corner_handle_resizes_with_a_minimum(cx: &mut TestAppContext) {
+fn the_corner_handle_resizes_the_width_with_a_minimum(cx: &mut TestAppContext) {
     let mut b = open(cx, two_notes_only);
     b.click(at(150., 150.), NONE);
-    b.drag(at(375., 275.), at(435., 315.));
+    // A one-line note is 68 tall: its text decides, not the drag.
+    b.drag(at(375., 165.), at(435., 315.));
     let rect = b.other.graph().unwrap().nodes[0].rect;
-    assert_eq!((rect.x, rect.y, rect.w, rect.h), (100., 100., 340., 220.));
-    b.drag(at(435., 315.), at(0., 0.));
+    assert_eq!((rect.x, rect.y, rect.w, rect.h), (100., 100., 340., 68.));
+    b.drag(at(435., 165.), at(0., 0.));
     let rect = b.other.graph().unwrap().nodes[0].rect;
-    assert_eq!((rect.w, rect.h), MIN_NODE_SIZE);
+    assert_eq!((rect.w, rect.h), (MIN_NODE_SIZE.0, 68.));
 }
 
 #[gpui::test]
@@ -220,10 +255,10 @@ fn dragging_from_the_edge_handle_connects_and_cmd_l_toggles(cx: &mut TestAppCont
     };
 
     b.drag(at(150., 150.), at(150., 150.));
-    b.drag(at(380., 190.), at(600., 200.));
+    b.drag(at(380., 138.), at(600., 130.));
     assert_eq!(edges(&b), [(a.clone(), bb.clone())]);
 
-    b.drag(at(380., 190.), at(900., 700.));
+    b.drag(at(380., 138.), at(900., 700.));
     assert_eq!(edges(&b).len(), 1, "releasing over empty space connects nothing");
 
     b.cx.simulate_keystrokes("cmd-a cmd-l");
@@ -289,7 +324,7 @@ fn cmd_v_pastes_text_as_a_note_centered_on_the_pointer(cx: &mut TestAppContext) 
     b.cx.simulate_keystrokes("cmd-v");
     let node = b.other.graph().unwrap().nodes.remove(0);
     assert_eq!((node.title.as_str(), node.body.as_str()), ("", "remember this"));
-    assert_eq!(node.rect.center(), (400., 300.));
+    assert_eq!((node.rect.x, node.rect.y), (400. - NOTE_SIZE.0 / 2.0, 300. - NOTE_SIZE.1 / 2.0));
     b.assert_selected(&[&node.id]);
 }
 
@@ -350,7 +385,7 @@ fn cmd_k_filters_and_enter_centers_and_selects_the_match(cx: &mut TestAppContext
     });
     assert!(!palette_open);
     let center = at(f32::from(viewport.width) / 2., f32::from(viewport.height) / 2.);
-    assert_eq!(camera.to_screen(World { x: 5140., y: 4090. }), center);
+    assert_eq!(camera.to_screen(World { x: 5140., y: 4034. }), center);
     let zebra = b.other.graph().unwrap().nodes.remove(2).id;
     b.assert_selected(&[&zebra]);
 
@@ -426,4 +461,53 @@ fn system_appearance_follows_the_window_and_an_explicit_choice_overrides_it(
         b.cx.update(|window, cx| apply_appearance(choice, window, cx));
         b.cx.update(|_, cx| assert_eq!(cx.theme().mode, mode, "{choice:?}"));
     }
+}
+
+#[gpui::test]
+fn a_note_with_a_long_body_is_taller_than_one_with_a_short_body(cx: &mut TestAppContext) {
+    let long = "a few words that keep going and going ".repeat(4);
+    let b = open(cx, |s| {
+        s.create_note("Short", "one line", Some((0., 0.))).unwrap();
+        s.create_note("Long", &long, Some((400., 0.))).unwrap();
+        s.create_note("Huge", &long.repeat(40), Some((800., 0.))).unwrap();
+    });
+    let heights: Vec<f32> =
+        b.canvas.read_with(b.cx, |c, _| c.graph.nodes.iter().map(|n| n.rect.h).collect());
+    assert!(heights[0] < heights[1], "{heights:?}");
+    assert!(heights[1] < heights[2], "{heights:?}");
+    assert!(heights[1] < card_text::MAX_NOTE_HEIGHT, "{heights:?}");
+    assert!(heights[2] <= card_text::MAX_NOTE_HEIGHT, "a body past the cap is clipped, not grown");
+}
+
+#[gpui::test]
+fn the_fitted_card_height_is_written_back_to_the_store(cx: &mut TestAppContext) {
+    let b = open(cx, |s| {
+        s.create_note("Short", "one line", Some((0., 0.))).unwrap();
+    });
+    let drawn = b.canvas.read_with(b.cx, |c, _| c.graph.nodes[0].rect.h);
+    assert_ne!(drawn, NOTE_SIZE.1);
+    assert_eq!(b.other.graph().unwrap().nodes[0].rect.h, drawn);
+}
+
+#[gpui::test]
+fn a_label_repeated_around_a_node_is_hidden_unless_selected(cx: &mut TestAppContext) {
+    let mut ids = Vec::new();
+    let mut b = open(cx, |s| {
+        for i in 0..5 {
+            ids.push(s.create_note(&format!("n{i}"), "", Some((i as f32 * 300., 0.))).unwrap().id);
+        }
+        for (leaf, label) in [(1, "feature de"), (2, "feature de"), (3, "feature de"), (4, "resume")] {
+            s.connect(&ids[0], &ids[leaf], Some(label)).unwrap();
+        }
+    });
+    let labels = |b: &mut Bench| -> Vec<Option<String>> {
+        b.canvas.read_with(b.cx, |c, _| c.curves().into_iter().map(|(_, _, l)| l).collect())
+    };
+    assert_eq!(labels(&mut b), [None, None, None, Some("resume".into())]);
+
+    b.canvas.update(b.cx, |c, _| c.selection = BTreeSet::from([ids[1].clone()]));
+    assert_eq!(
+        labels(&mut b),
+        [Some("feature de".into()), None, None, Some("resume".into())]
+    );
 }

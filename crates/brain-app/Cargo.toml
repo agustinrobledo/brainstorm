@@ -8,6 +8,7 @@ gpui = { version = "=0.3.16", package = "gpui-pre" }
 gpui-component = "0.13.0"
 brain-core = { path = "../brain-core" }
 anyhow = "1"
+markdown = "1"
 gpui_platform = { version = "=0.3.16", package = "gpui-pre-platform", features = ["font-kit"] }
 
 [dev-dependencies]

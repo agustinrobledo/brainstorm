@@ -1,4 +1,5 @@
 mod bottom_bar;
+mod card_text;
 mod camera;
 mod canvas;
 mod edges;
