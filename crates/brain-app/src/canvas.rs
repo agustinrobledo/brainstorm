@@ -5,6 +5,7 @@ use crate::editor::{Editor, Field};
 use crate::interaction::{
     Hit, Interaction, MIN_NODE_SIZE, hit_test, intersects, rect_between,
 };
+use crate::kind;
 use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::bottom_bar;
@@ -13,7 +14,7 @@ use crate::style::{self, Typography as _, len, radius, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
-    Edge, Graph, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Shot, Store,
+    Edge, Graph, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Store,
     run_capture_worker,
 };
 use gpui::{
@@ -132,30 +133,24 @@ impl Canvas {
         let editing = self.editing.as_ref().map(|e| e.id.clone());
         let held: Vec<NodeId> = self.interaction.held_nodes().into_iter().cloned().collect();
         for node in &mut self.graph.nodes {
-            let (kind, min_edit) = match node.kind {
-                NodeKind::Note | NodeKind::Image { .. } | NodeKind::File { .. } | NodeKind::Group => {
-                    (CardKind::Note, NOTE_SIZE.1)
-                }
-                NodeKind::Link { .. } => (CardKind::Link, LINK_SIZE.1),
-            };
+            let editing_this = editing.as_ref() == Some(&node.id);
             let key = LayoutKey {
-                title: palette::display_title(node),
+                title: node.title.clone(),
                 body: node.body.clone(),
                 width: node.rect.w,
-                kind,
+                kind: CardKind::of(&node.kind),
                 prominence: Prominence::from_edge_count(
                     degree.get(&node.id).copied().unwrap_or(0),
                 ),
+                editing: editing_this,
             };
             let fresh = self.layouts.get(&node.id).is_some_and(|(k, _)| *k == key);
             if !fresh {
                 let layout = Rc::new(card_text::layout(&key, window, cx));
                 self.layouts.insert(node.id.clone(), (key, layout));
             }
-            let height = self.layouts[&node.id].1.height;
-            let editing_this = editing.as_ref() == Some(&node.id);
             let previous = node.rect.h;
-            node.rect.h = if editing_this { height.max(min_edit) } else { height };
+            node.rect.h = self.layouts[&node.id].1.height;
             // The store keeps the fitted height so other processes (the MCP
             // placing nodes) see the card as drawn. `previous` is the stored
             // height right after a reload, so unchanged nodes never write.
@@ -261,15 +256,15 @@ impl Canvas {
         self.reload(window, cx);
     }
 
-    /// Starts the capture worker if a link is waiting and none is running here.
+    /// Starts the capture worker if a picture is waiting and none is running here.
     /// Its results arrive through `poll`, like any other process's writes.
     fn ensure_capture(&self) {
-        let waiting = self
-            .graph
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, NodeKind::Link { shot: Shot::Pending, .. }));
-        if !waiting || self.capture_running.swap(true, Ordering::SeqCst) {
+        // Tests finish captures by hand through the store; a real worker would
+        // launch Chrome and Quick Look.
+        if cfg!(test)
+            || !kind::awaits_capture(&self.graph.nodes)
+            || self.capture_running.swap(true, Ordering::SeqCst)
+        {
             return;
         }
         let running = self.capture_running.clone();
@@ -290,9 +285,14 @@ impl Canvas {
     fn start_editing(&mut self, id: &NodeId, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_editing(window, cx);
         let Some(node) = self.node(id) else { return };
-        let field = if node.title.is_empty() { Field::Title } else { Field::Body };
+        let has_body = CardKind::of(&node.kind).has_body();
+        let field = if node.title.is_empty() || !has_body { Field::Title } else { Field::Body };
         let editor = Editor::new(node, window, cx);
         editor.focus(field, window, cx);
+        // A title with no body under it is a name: typing renames it.
+        if !has_body {
+            editor.select_title(cx);
+        }
         self.selection = BTreeSet::from([id.clone()]);
         self.editing = Some(editor);
         cx.notify();
@@ -344,9 +344,15 @@ impl Canvas {
         self.commit(window, cx, |store| store.update_text(id, None, Some(&body)));
     }
 
-    pub fn focus_editor(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &self.editing {
-            editor.focus(field, window, cx);
+    /// Enter in the title moves on to the body, or ends the edit when the
+    /// node has no body.
+    pub fn title_entered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editing else { return };
+        let has_body = self.node(&editor.id).is_some_and(|n| CardKind::of(&n.kind).has_body());
+        if has_body {
+            editor.focus(Field::Body, window, cx);
+        } else {
+            self.stop_editing(window, cx);
         }
     }
 
@@ -430,7 +436,8 @@ impl Canvas {
     }
 
     fn edit_selected(&mut self, _: &EditSelected, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selection.len() == 1 {
+        // Enter typed into the open editor also arrives here; it belongs to the editor.
+        if self.editing.is_none() && self.selection.len() == 1 {
             let id = self.selection.first().expect("len is 1").clone();
             self.start_editing(&id, window, cx);
         }
@@ -579,8 +586,8 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         if event.modifiers.platform {
-            if let Some(NodeKind::Link { url, .. }) = self.node(&id).map(|n| &n.kind) {
-                cx.open_url(url);
+            if let Some(target) = self.node(&id).and_then(|n| kind::open_target(&n.kind)) {
+                kind::open(&target, cx);
             }
             return;
         }
@@ -869,11 +876,10 @@ impl Render for Canvas {
         let mut handles = Vec::new();
         let editing = self.editing.take();
         for (node, bounds) in &visible {
-            let (key, layout) = &self.layouts[&node.id];
+            let layout = &self.layouts[&node.id].1;
             let chrome = Chrome {
                 selected: self.selection.contains(&node.id),
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
-                prominence: key.prominence,
             };
             let editor = editing.as_ref().filter(|e| e.id == node.id);
             cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));

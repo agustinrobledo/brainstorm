@@ -7,6 +7,7 @@
 //! come from the same layout and are zoom-independent too.
 
 use crate::style::{self, TextStyle, space, text, weight};
+use brain_core::{LINK_SIZE, NOTE_SIZE, NodeKind, Shot};
 use gpui::{App, FontStyle, FontWeight, SharedString, TextRun, Window, black, font, px};
 use gpui_component::ActiveTheme as _;
 use markdown::{
@@ -19,8 +20,12 @@ use std::ops::Range;
 const TITLE_LINES: usize = 3;
 pub const MAX_NOTE_HEIGHT: f32 = 480.0;
 const LINK_BODY_LINES: f32 = 6.0;
-/// The Open/Retry button row of a link footer.
-const HOST_ROW_HEIGHT: f32 = 54.0;
+/// The Open/Retry button row of a link or file footer.
+pub const HOST_ROW_HEIGHT: f32 = 54.0;
+/// Width over height of a picture that has not arrived yet.
+const PENDING_ASPECT: f32 = 1.6;
+/// An image's caption: its title, set as body text.
+const CAPTION: (TextStyle, FontWeight) = (text::S, weight::REGULAR);
 /// Fenced code: one step smaller than body text, in the monospace face.
 pub const CODE: TextStyle = text::XS;
 /// Space between a code block's fill and its text.
@@ -245,6 +250,8 @@ pub struct Title {
     /// The last line then holds all the remaining text, to be ellipsized.
     pub clamped: bool,
     pub height: f32,
+    pub style: TextStyle,
+    pub weight: FontWeight,
 }
 
 #[derive(Clone, Debug)]
@@ -307,14 +314,44 @@ pub struct CardLayout {
     pub body: Body,
     /// Shown beside the title when the body has task items.
     pub progress: Option<Progress>,
+    /// Height of the picture area above the text. Zero for a note.
+    pub preview: f32,
     /// What the card needs, in world units. Zoom does not change it.
     pub height: f32,
 }
 
+/// What decides a card's size, per node kind.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CardKind {
     Note,
-    Link,
+    /// `aspect` is width over height of the page capture.
+    Link { aspect: f32 },
+    Image { aspect: f32 },
+    /// `thumb` is the Quick Look thumbnail's aspect, once there is one.
+    File { thumb: Option<f32> },
+}
+
+impl CardKind {
+    pub fn of(kind: &NodeKind) -> Self {
+        let aspect = |shot: &Shot| match shot {
+            Shot::Ready { aspect, .. } => Some(*aspect),
+            Shot::Pending | Shot::Capturing | Shot::Failed { .. } => None,
+        };
+        match kind {
+            NodeKind::Note | NodeKind::Group => Self::Note,
+            NodeKind::Link { shot, .. } => Self::Link { aspect: aspect(shot).unwrap_or(PENDING_ASPECT) },
+            NodeKind::Image { shot, .. } => Self::Image { aspect: aspect(shot).unwrap_or(PENDING_ASPECT) },
+            NodeKind::File { shot, .. } => Self::File { thumb: aspect(shot) },
+        }
+    }
+
+    /// Whether the markdown body is shown and edited. The others edit a title only.
+    pub fn has_body(self) -> bool {
+        match self {
+            Self::Note | Self::Link { .. } => true,
+            Self::Image { .. } | Self::File { .. } => false,
+        }
+    }
 }
 
 /// What a layout depends on; unchanged means the cached layout still holds.
@@ -325,6 +362,8 @@ pub struct LayoutKey {
     pub width: f32,
     pub kind: CardKind,
     pub prominence: Prominence,
+    /// The inline editor is open on this card and needs room for its inputs.
+    pub editing: bool,
 }
 
 pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
@@ -334,27 +373,48 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
         sans: style::family().into(),
         mono: cx.theme().mono_font_family.clone(),
     };
-    let blocks = parse(&key.body);
+    // The stand-in for a blank title, and the title's face.
+    let (untitled, face) = match key.kind {
+        CardKind::Note | CardKind::Link { .. } | CardKind::File { .. } => {
+            ("Untitled", key.prominence.title())
+        }
+        CardKind::Image { .. } => ("", CAPTION),
+    };
+    let blocks = if key.kind.has_body() { parse(&key.body) } else { vec![] };
     let progress = Progress::of(&blocks);
     let badge = progress.map_or(0.0, |p| space::XS + measure.width(&p.label(), PROGRESS));
-    let (style, base) = key.prominence.title();
-    let title = measure.title(&key.title, (content - badge).max(1.0), style, base, TITLE_LINES);
+    let shown = if key.title.trim().is_empty() { untitled } else { &key.title };
+    let title = measure.title(shown, (content - badge).max(1.0), face, TITLE_LINES);
 
-    let max_body = match key.kind {
+    let body_room = match key.kind {
         CardKind::Note => MAX_NOTE_HEIGHT - 2.0 * space::M - title.height - space::XS,
-        CardKind::Link => LINK_BODY_LINES * text::S.line,
+        CardKind::Link { .. } => LINK_BODY_LINES * text::S.line,
+        CardKind::Image { .. } | CardKind::File { .. } => 0.0,
     };
-    let body = measure.body(&blocks, content, max_body);
+    let body = measure.body(&blocks, content, body_room);
     let with_body = if body.height == 0.0 { 0.0 } else { space::XS + body.height };
     let text_height = space::M + title.height + with_body + space::M;
-    let height = match key.kind {
-        CardKind::Note => text_height,
-        CardKind::Link => {
-            let host = HOST_ROW_HEIGHT + space::M;
-            key.width / 2.0 + space::XXS + text_height + host
+    // Separator, text and the button row, under a link's or file's picture.
+    let footer = space::XXS + text_height + HOST_ROW_HEIGHT + space::M;
+    let roomy = |height: f32, min: f32| if key.editing { height.max(min) } else { height };
+    let (preview, height) = match key.kind {
+        CardKind::Note => (0.0, roomy(text_height, NOTE_SIZE.1)),
+        CardKind::Link { aspect } => {
+            let preview = key.width / aspect;
+            (preview, roomy(preview + footer, LINK_SIZE.1))
+        }
+        CardKind::Image { aspect } => {
+            let preview = key.width / aspect;
+            let caption = if title.lines.is_empty() { 0.0 } else { 2.0 * space::S + title.height };
+            (preview, preview + roomy(caption, 2.0 * space::S + CAPTION.0.line))
+        }
+        CardKind::File { thumb } => {
+            // A tall page is cut to a square so the card stays a card.
+            let preview = thumb.map_or(key.width / PENDING_ASPECT, |a| (key.width / a).min(key.width));
+            (preview, preview + footer)
         }
     };
-    CardLayout { title, body, progress, height }
+    CardLayout { title, body, progress, preview, height }
 }
 
 struct Measure<'a> {
@@ -364,18 +424,21 @@ struct Measure<'a> {
 }
 
 impl Measure<'_> {
+    /// No lines at all for an empty title.
     fn title(
         &self,
         title: &str,
         width: f32,
-        style: TextStyle,
-        base: FontWeight,
+        (style, weight): (TextStyle, FontWeight),
         max_lines: usize,
     ) -> Title {
+        if title.is_empty() {
+            return Title { style, weight, ..Title::default() };
+        }
         let spans = [plain(title.replace('\n', " "))];
-        let (lines, clamped) = self.wrap(&spans, width, style, base, &self.sans, Some(max_lines));
+        let (lines, clamped) = self.wrap(&spans, width, style, weight, &self.sans, Some(max_lines));
         let height = lines.len() as f32 * style.line;
-        Title { lines, clamped, height }
+        Title { lines, clamped, height, style, weight }
     }
 
     fn width(&self, text: &str, style: TextStyle) -> f32 {
