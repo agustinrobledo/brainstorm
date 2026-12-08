@@ -147,6 +147,7 @@ impl Canvas {
         }
         let editing = self.editing.as_ref().map(|e| e.id.clone());
         let held: Vec<NodeId> = self.interaction.held_nodes().into_iter().cloned().collect();
+        let mut refitted = Vec::new();
         for node in &mut self.graph.nodes {
             let editing_this = editing.as_ref() == Some(&node.id);
             let key = LayoutKey {
@@ -167,6 +168,9 @@ impl Canvas {
             let Some(height) = self.layouts[&node.id].1.height else { continue };
             let previous = node.rect.h;
             node.rect.h = height;
+            if height > previous + 0.5 {
+                refitted.push((node.id.clone(), Rect { h: previous, ..node.rect }));
+            }
             // The store keeps the fitted height so other processes (the MCP
             // placing nodes) see the card as drawn. `previous` is the stored
             // height right after a reload, so unchanged nodes never write.
@@ -176,6 +180,14 @@ impl Canvas {
                 && let Err(e) = self.store.set_height(&node.id, node.rect.h)
             {
                 eprintln!("brain: saving card height: {e:#}");
+            }
+        }
+        for (id, old) in refitted {
+            for group in brain_core::grow_frames(&mut self.graph.nodes, &id, old) {
+                let Some(h) = self.node(&group).map(|g| g.rect.h) else { continue };
+                if let Err(e) = self.store.set_height(&group, h) {
+                    eprintln!("brain: saving group height: {e:#}");
+                }
             }
         }
         let alive: BTreeSet<&NodeId> = self.graph.nodes.iter().map(|n| &n.id).collect();
