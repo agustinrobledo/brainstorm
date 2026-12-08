@@ -62,8 +62,9 @@ pub fn prompt(ask: &Ask) -> String {
     let mut text = format!(
         "These are notes from the user's canvas, a personal second brain.\n\
          Write in the same language as the notes.\n\
-         Write atomic, short notes: a title of at most 8 words and a body of at most about 120 words. \
-         Bodies are markdown; `- [ ]` checklists are allowed.\n\
+         Write atomic, short notes: a title of at most 6 words and a body of at most about 60 words. \
+         Bodies are markdown; `- [ ]` checklists are allowed, with at most 4 bullets or items per note. \
+         If the answer needs more, split it into separate notes.\n\
          Do not restate the notes below.\n\n\
          Task: Answer the user's question about these notes: \"{}\". \
          Prefer one note; use more only when the answer naturally has distinct parts.\n",
@@ -240,6 +241,9 @@ mod tests {
         }
         assert!(text.contains("\"What are the weak points?\""), "{text}");
         assert!(text.contains("same language"));
+        for limit in ["at most 6 words", "about 60 words", "at most 4 bullets or items", "split it into separate notes"] {
+            assert!(text.contains(limit), "missing {limit:?} in {text}");
+        }
     }
 
     fn context_note(title: &str, body: &str) -> Source {
