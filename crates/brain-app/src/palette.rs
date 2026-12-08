@@ -44,9 +44,7 @@ pub fn matches<'a>(graph: &'a Graph, query: &str) -> Vec<&'a Node> {
     for node in &graph.nodes {
         if has(&node.title) {
             by_title.push(node);
-        } else if has(&node.body)
-            || matches!(&node.kind, NodeKind::Link { url, .. } if has(url))
-        {
+        } else if has(&node.body) || source(node).is_some_and(|s| has(&s)) {
             by_rest.push(node);
         }
     }
@@ -137,11 +135,19 @@ pub fn display_title(node: &Node) -> String {
     if node.title.trim().is_empty() { "Untitled".into() } else { node.title.clone() }
 }
 
-fn subtitle(node: &Node) -> String {
+/// Where a node's content comes from, for the kinds that point somewhere.
+fn source(node: &Node) -> Option<String> {
     match &node.kind {
-        NodeKind::Link { url, .. } => url.clone(),
-        NodeKind::Note | NodeKind::Image { .. } | NodeKind::File { .. } | NodeKind::Group => node.body.lines().find(|l| !l.trim().is_empty()).unwrap_or("").into(),
+        NodeKind::Note | NodeKind::Group => None,
+        NodeKind::Link { url, .. } => Some(url.clone()),
+        NodeKind::Image { url, .. } => url.clone(),
+        NodeKind::File { path, .. } => Some(path.to_string_lossy().into_owned()),
     }
+}
+
+fn subtitle(node: &Node) -> String {
+    source(node)
+        .unwrap_or_else(|| node.body.lines().find(|l| !l.trim().is_empty()).unwrap_or("").into())
 }
 
 #[cfg(test)]

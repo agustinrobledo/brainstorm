@@ -553,3 +553,111 @@ fn a_fenced_block_adds_its_padding_and_language_row_to_the_card(cx: &mut TestApp
     // Title 26 and card padding 2 x 21, then a gap of 10 and the body.
     assert_eq!(heights, [68. + 10. + 22., 68. + 10. + 10. + 17. + 10., 68. + 10. + 10. + 17. + 17. + 10.]);
 }
+
+/// A valid grayscale PNG of `w` x `h` black pixels.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let body: Vec<u8> = kind.iter().chain(data).copied().collect();
+        out.extend(&body);
+        out.extend(crc(&body).to_be_bytes());
+    }
+    let mut header = Vec::new();
+    header.extend(w.to_be_bytes());
+    header.extend(h.to_be_bytes());
+    header.extend([8, 0, 0, 0, 0]);
+    let raw = vec![0u8; (h * (w + 1)) as usize];
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    let mut z = vec![0x78, 0x01, 0x01];
+    z.extend((raw.len() as u16).to_le_bytes());
+    z.extend((!(raw.len() as u16)).to_le_bytes());
+    z.extend(&raw);
+    z.extend(((b << 16) | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+fn drawn_height(b: &mut Bench, id: &NodeId) -> f32 {
+    b.canvas.read_with(b.cx, |c, _| c.node(id).unwrap().rect.h)
+}
+
+#[gpui::test]
+fn an_image_card_is_as_tall_as_its_picture_and_a_caption_adds_to_it(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        id = Some(s.create_image(&png(200, 100), "png", Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    assert_eq!(drawn_height(&mut b, &id), 160., "320 wide at 2:1");
+
+    b.other.update_text(&id, Some("Diagram"), None).unwrap();
+    b.wait(450);
+    assert_eq!(drawn_height(&mut b, &id), 160. + 16. + 22. + 16., "a one-line caption with its padding");
+
+    b.click(at(150., 150.), NONE);
+    b.drag(at(415., 300.), at(255., 300.));
+    let rect = b.other.node(&id).unwrap().unwrap().rect;
+    assert_eq!((rect.w, rect.h), (160., 80. + 54.), "resizing the width keeps the picture's shape");
+}
+
+#[gpui::test]
+fn a_file_card_holds_a_placeholder_then_fits_its_thumbnail_up_to_a_square(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        let path = s.dir().join("notes.txt");
+        std::fs::write(&path, "hello").unwrap();
+        id = Some(s.create_file(&path, Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    // Separator, the one-line title in its padding, the button row and the bottom padding.
+    let footer = 5. + (21. + 26. + 21.) + 54. + 21.;
+    assert_eq!(drawn_height(&mut b, &id), 240. / 1.6 + footer);
+
+    let finish = |b: &mut Bench, w, h| {
+        b.other.recapture(&id).unwrap();
+        assert_eq!(b.other.claim_capture().unwrap().map(|(claimed, _)| claimed), Some(id.clone()));
+        let thumb = b.other.shot_path(&id, "png");
+        std::fs::write(&thumb, png(w, h)).unwrap();
+        b.other.finish_capture(&id, Ok(thumb), None).unwrap();
+        b.wait(450);
+    };
+    finish(&mut b, 100, 50);
+    assert_eq!(drawn_height(&mut b, &id), 120. + footer, "a wide thumbnail keeps its shape");
+    finish(&mut b, 100, 300);
+    assert_eq!(drawn_height(&mut b, &id), 240. + footer, "a tall page is cut to a square");
+}
+
+#[gpui::test]
+fn a_file_s_title_is_all_there_is_to_edit_and_enter_ends_the_edit(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        let path = s.dir().join("notes.txt");
+        std::fs::write(&path, "hello").unwrap();
+        id = Some(s.create_file(&path, Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("Minutes");
+    b.cx.simulate_keystrokes("enter");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
+    let node = b.other.node(&id).unwrap().unwrap();
+    assert_eq!((node.title.as_str(), node.body.as_str()), ("Minutes", ""), "typing replaces the name");
+}
