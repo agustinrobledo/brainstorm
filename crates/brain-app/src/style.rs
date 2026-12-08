@@ -395,6 +395,18 @@ pub const ICON_FILE: &str = "icons/file.svg";
 pub const ICON_DOTS_SIX_VERTICAL: &str = "icons/dots-six-vertical.svg";
 pub const ICON_X: &str = "icons/x.svg";
 pub const ICON_CARET_DOWN: &str = "icons/caret-down.svg";
+pub const ICON_TEXT_T: &str = "icons/text-t.svg";
+pub const ICON_TEXT_H_ONE: &str = "icons/text-h-one.svg";
+pub const ICON_TEXT_H_TWO: &str = "icons/text-h-two.svg";
+pub const ICON_TEXT_H_THREE: &str = "icons/text-h-three.svg";
+pub const ICON_LIST_BULLETS: &str = "icons/list-bullets.svg";
+pub const ICON_LIST_NUMBERS: &str = "icons/list-numbers.svg";
+pub const ICON_CHECK_SQUARE: &str = "icons/check-square.svg";
+pub const ICON_CODE: &str = "icons/code.svg";
+pub const ICON_IMAGE: &str = "icons/image.svg";
+pub const ICON_LINK: &str = "icons/link.svg";
+pub const ICON_PENCIL_SIMPLE: &str = "icons/pencil-simple.svg";
+pub const ICON_TRASH: &str = "icons/trash.svg";
 
 const ICONS: &[(&str, &[u8])] = &[
     (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
@@ -411,6 +423,18 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_DOTS_SIX_VERTICAL, include_bytes!("../assets/icons/dots-six-vertical.svg")),
     (ICON_X, include_bytes!("../assets/icons/x.svg")),
     (ICON_CARET_DOWN, include_bytes!("../assets/icons/caret-down.svg")),
+    (ICON_TEXT_T, include_bytes!("../assets/icons/text-t.svg")),
+    (ICON_TEXT_H_ONE, include_bytes!("../assets/icons/text-h-one.svg")),
+    (ICON_TEXT_H_TWO, include_bytes!("../assets/icons/text-h-two.svg")),
+    (ICON_TEXT_H_THREE, include_bytes!("../assets/icons/text-h-three.svg")),
+    (ICON_LIST_BULLETS, include_bytes!("../assets/icons/list-bullets.svg")),
+    (ICON_LIST_NUMBERS, include_bytes!("../assets/icons/list-numbers.svg")),
+    (ICON_CHECK_SQUARE, include_bytes!("../assets/icons/check-square.svg")),
+    (ICON_CODE, include_bytes!("../assets/icons/code.svg")),
+    (ICON_IMAGE, include_bytes!("../assets/icons/image.svg")),
+    (ICON_LINK, include_bytes!("../assets/icons/link.svg")),
+    (ICON_PENCIL_SIMPLE, include_bytes!("../assets/icons/pencil-simple.svg")),
+    (ICON_TRASH, include_bytes!("../assets/icons/trash.svg")),
 ];
 
 impl AssetSource for Assets {

@@ -10,6 +10,7 @@ use markdown::{
     to_mdast,
 };
 use std::ops::Range;
+use crate::style;
 
 pub type BlockId = u64;
 
@@ -731,6 +732,9 @@ pub fn shortcut(text: &str) -> Option<(Kind, usize)> {
 
 pub struct SlashItem {
     pub label: &'static str,
+    /// The heading the menu lists it under.
+    pub group: &'static str,
+    pub icon: &'static str,
     /// The markdown that types the same block.
     pub hint: &'static str,
     pub turn: Turn,
@@ -745,16 +749,16 @@ pub enum Turn {
 }
 
 pub const SLASH_ITEMS: &[SlashItem] = &[
-    SlashItem { label: "Text", hint: "", turn: Turn::Into(|| Kind::Paragraph) },
-    SlashItem { label: "Heading 1", hint: "#", turn: Turn::Into(|| Kind::Heading(1)) },
-    SlashItem { label: "Heading 2", hint: "##", turn: Turn::Into(|| Kind::Heading(2)) },
-    SlashItem { label: "Heading 3", hint: "###", turn: Turn::Into(|| Kind::Heading(3)) },
-    SlashItem { label: "Bulleted list", hint: "-", turn: Turn::Into(|| Kind::Bullet) },
-    SlashItem { label: "Numbered list", hint: "1.", turn: Turn::Into(|| Kind::Numbered) },
-    SlashItem { label: "To-do list", hint: "[]", turn: Turn::Into(|| Kind::Task { checked: false }) },
-    SlashItem { label: "Code", hint: "```", turn: Turn::Into(|| Kind::Code { lang: String::new() }) },
-    SlashItem { label: "Image", hint: "", turn: Turn::Into(|| Kind::Image { alt: String::new() }) },
-    SlashItem { label: "Link to note", hint: "[[", turn: Turn::Link },
+    SlashItem { label: "Text", group: "Basic", icon: style::ICON_TEXT_T, hint: "", turn: Turn::Into(|| Kind::Paragraph) },
+    SlashItem { label: "Heading 1", group: "Basic", icon: style::ICON_TEXT_H_ONE, hint: "#", turn: Turn::Into(|| Kind::Heading(1)) },
+    SlashItem { label: "Heading 2", group: "Basic", icon: style::ICON_TEXT_H_TWO, hint: "##", turn: Turn::Into(|| Kind::Heading(2)) },
+    SlashItem { label: "Heading 3", group: "Basic", icon: style::ICON_TEXT_H_THREE, hint: "###", turn: Turn::Into(|| Kind::Heading(3)) },
+    SlashItem { label: "Bulleted list", group: "Lists", icon: style::ICON_LIST_BULLETS, hint: "-", turn: Turn::Into(|| Kind::Bullet) },
+    SlashItem { label: "Numbered list", group: "Lists", icon: style::ICON_LIST_NUMBERS, hint: "1.", turn: Turn::Into(|| Kind::Numbered) },
+    SlashItem { label: "To-do list", group: "Lists", icon: style::ICON_CHECK_SQUARE, hint: "[]", turn: Turn::Into(|| Kind::Task { checked: false }) },
+    SlashItem { label: "Code", group: "Insert", icon: style::ICON_CODE, hint: "```", turn: Turn::Into(|| Kind::Code { lang: String::new() }) },
+    SlashItem { label: "Image", group: "Insert", icon: style::ICON_IMAGE, hint: "", turn: Turn::Into(|| Kind::Image { alt: String::new() }) },
+    SlashItem { label: "Link to note", group: "Insert", icon: style::ICON_LINK, hint: "[[", turn: Turn::Link },
 ];
 
 fn fold(s: &str) -> String {
