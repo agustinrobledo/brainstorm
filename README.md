@@ -18,6 +18,10 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 - Drag a node's bottom-right corner to resize its width. Height follows the text, up to a cap, and a faded last line marks a clipped note.
 - Drag the dot on a node's right edge onto another node to connect them. Cmd+L connects two selected nodes.
 - Cmd+V with a URL creates a link node. Headless Chrome captures a screenshot of the page and the title is fetched.
+- Cmd+V with an image creates an image node. So does Cmd+V with an image URL, which downloads in the background. Drop an image file on the canvas to add it.
+- Drop any other file to add a file node. It points at the file and is never copied. A Quick Look thumbnail is the preview. Cmd-click opens a link in the browser and a file or image in its default app.
+- A note body supports checklists and code. `- [ ]` items draw checkboxes you click to toggle, with progress next to the title. Fenced blocks draw as code.
+- Cmd+G groups the selected nodes in a titled frame. Drag the header to move the frame and everything inside it. Deleting a group keeps its contents.
 - Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything. Cmd+K jumps to a node.
 - Backspace deletes the selection.
 
@@ -29,6 +33,8 @@ claude mcp add brainstorm -s user -- "$PWD/target/release/brain-mcp"
 ```
 
 If you registered it as `secondbrain` before the rename, remove that entry first with `claude mcp remove secondbrain -s user`.
+
+Claude can add notes, links, images (by URL or local path) and files, and can group nodes. Notes written by Claude can hold code blocks and checklists.
 
 See `crates/brain-mcp/README.md` for the tools and the Claude Desktop config. Changes Claude makes appear on the open canvas within half a second.
 
