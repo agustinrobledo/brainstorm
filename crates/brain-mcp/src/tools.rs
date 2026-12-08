@@ -1,6 +1,6 @@
 use crate::Ctx;
 use anyhow::{Context as _, Result, bail};
-use brain_core::{LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Shot};
+use brain_core::{FILE_SIZE, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Shot, group_rect_around};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -75,7 +75,7 @@ impl Registry {
                     json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}), get_node),
                 tool("list_nodes", "The map of the brain: every node (id, kind, title) and every edge. Call this first in a session to learn what exists and what to link new ideas to.",
                     json!({"type": "object", "properties": {}}), list_nodes),
-                tool("create_note", "Add a note to the canvas. Keep notes atomic: one idea per note, a specific title that states the idea, a short markdown body. Connect it to related notes with connect_to (labelled edges) instead of cramming ideas together. Search first to avoid duplicates.",
+                tool("create_note", "Add a note to the canvas. Keep notes atomic: one idea per note, a specific title that states the idea, a short markdown body. The body is markdown: fenced code blocks render as code and `- [ ]` / `- [x]` items render as a clickable checklist. Connect it to related notes with connect_to (labelled edges) instead of cramming ideas together. Search first to avoid duplicates.",
                     json!({"type": "object", "properties": {
                         "title": {"type": "string"},
                         "body": {"type": "string", "description": "Markdown."},
@@ -90,6 +90,26 @@ impl Registry {
                         "connect_to": connect_to,
                         "near": near
                     }, "required": ["url"]}), add_link),
+                tool("add_image", "Add an image to the canvas. Pass exactly one of `url` (downloaded in the background) or `path` (a local image file, copied into the brain). `title` is an optional caption.",
+                    json!({"type": "object", "properties": {
+                        "url": {"type": "string", "description": "Web address of the image."},
+                        "path": {"type": "string", "description": "Absolute path of a local image file (png, jpg, gif, webp)."},
+                        "title": {"type": "string", "description": "Optional caption."},
+                        "connect_to": connect_to.clone(),
+                        "near": near.clone()
+                    }}), add_image),
+                tool("add_file", "Reference a file on disk as a file node. The file is never copied. A Quick Look thumbnail is generated in the background when macOS has one.",
+                    json!({"type": "object", "properties": {
+                        "path": {"type": "string", "description": "Absolute path of the file."},
+                        "title": {"type": "string", "description": "Optional. Defaults to the file name."},
+                        "connect_to": connect_to.clone(),
+                        "near": near.clone()
+                    }, "required": ["path"]}), add_file),
+                tool("create_group", "Frame existing nodes in a titled group, like Cmd+G in the app. The group is sized to enclose the given nodes. A group contains every node that lies fully inside it.",
+                    json!({"type": "object", "properties": {
+                        "title": {"type": "string"},
+                        "node_ids": {"type": "array", "items": {"type": "string"}, "description": "Nodes to enclose. At least one."}
+                    }, "required": ["title", "node_ids"]}), create_group),
                 tool("update_node", "Edit a node. `body` replaces the whole body; `append` adds a new paragraph to the end (prefer it when extending an existing note).",
                     json!({"type": "object", "properties": {
                         "id": {"type": "string"},
@@ -136,33 +156,48 @@ fn snippet(body: &str) -> String {
     if body.chars().count() > 200 { format!("{s}...") } else { s }
 }
 
-fn kind_url(n: &Node) -> (&'static str, Option<&str>) {
+/// The kind string, and the url or path the node points at.
+fn kind_source(n: &Node) -> (&'static str, Option<String>) {
     match &n.kind {
         NodeKind::Note => ("note", None),
-        NodeKind::Link { url, .. } => ("link", Some(url)),
-        NodeKind::Image { .. } => ("image", None),
-        NodeKind::File { .. } => ("file", None),
+        NodeKind::Link { url, .. } => ("link", Some(url.clone())),
+        NodeKind::Image { url, .. } => ("image", url.clone()),
+        NodeKind::File { path, .. } => ("file", Some(path.to_string_lossy().into_owned())),
         NodeKind::Group => ("group", None),
     }
 }
 
 fn brief(n: &Node) -> Value {
-    let (kind, url) = kind_url(n);
-    json!({"id": n.id, "kind": kind, "title": n.title, "url": url})
+    let (kind, source) = kind_source(n);
+    json!({"id": n.id, "kind": kind, "title": n.title, "source": source})
 }
 
-fn full(n: &Node) -> Value {
+fn preview(shot: &Shot) -> &'static str {
+    match shot {
+        Shot::Pending => "pending",
+        Shot::Capturing => "capturing",
+        Shot::Ready { .. } => "ready",
+        Shot::Failed { .. } => "failed",
+    }
+}
+
+/// Ids of the nodes whose rect lies fully inside `group`'s rect, excluding the group itself.
+fn children_of(group: &Node, all: &[Node]) -> Vec<NodeId> {
+    let inside = |r: &Rect, g: &Rect| r.x >= g.x && r.y >= g.y && r.x + r.w <= g.x + g.w && r.y + r.h <= g.y + g.h;
+    all.iter().filter(|n| n.id != group.id && inside(&n.rect, &group.rect)).map(|n| n.id.clone()).collect()
+}
+
+fn full(ctx: &Ctx, n: &Node) -> Result<Value> {
     let mut v = brief(n);
     v["body"] = json!(n.body);
-    if let NodeKind::Link { shot, .. } = &n.kind {
-        v["screenshot"] = json!(match shot {
-            Shot::Pending => "pending",
-            Shot::Capturing => "capturing",
-            Shot::Ready { .. } => "ready",
-            Shot::Failed { .. } => "failed",
-        });
+    match &n.kind {
+        NodeKind::Link { shot, .. } | NodeKind::Image { shot, .. } | NodeKind::File { shot, .. } => {
+            v["preview"] = json!(preview(shot));
+        }
+        NodeKind::Group => v["children"] = json!(children_of(n, &ctx.store.graph()?.nodes)),
+        NodeKind::Note => {}
     }
-    v
+    Ok(v)
 }
 
 /// Free space beside `near`, preferring its right; `None` lets the Store pick free space.
@@ -220,7 +255,7 @@ fn get_node(ctx: &mut Ctx, a: IdArgs) -> Result<Value> {
             Some(json!({"id": other, "title": title_of(other), "label": e.label, "direction": dir}))
         })
         .collect();
-    let mut v = full(&node);
+    let mut v = full(ctx, &node)?;
     v["neighbors"] = json!(neighbors);
     Ok(v)
 }
@@ -248,7 +283,7 @@ fn create_note(ctx: &mut Ctx, a: CreateNote) -> Result<Value> {
     }
     let node = ctx.store.create_note(&a.title, &a.body, at)?;
     attach(ctx, &node, &a.place.connect_to)?;
-    Ok(full(&node))
+    full(ctx, &node)
 }
 
 #[derive(Deserialize)]
@@ -267,15 +302,89 @@ fn add_link(ctx: &mut Ctx, a: AddLink) -> Result<Value> {
     }
     let node = ctx.store.create_link(&a.url, a.title.as_deref(), a.note.as_deref().unwrap_or(""), at)?;
     attach(ctx, &node, &a.place.connect_to)?;
+    spawn_capture(ctx);
+    let mut v = full(ctx, &node)?;
+    v["status"] = json!("Saved. The page screenshot is being captured in the background and the title will update when it finishes.");
+    Ok(v)
+}
+
+fn spawn_capture(ctx: &mut Ctx) {
     let dir = ctx.store.dir().to_path_buf();
     ctx.workers.push(std::thread::spawn(move || {
         if let Err(e) = brain_core::run_capture_worker(&dir) {
             eprintln!("capture worker failed: {e:#}");
         }
     }));
-    let mut v = full(&node);
-    v["status"] = json!("Saved. The page screenshot is being captured in the background and the title will update when it finishes.");
-    Ok(v)
+}
+
+fn retitle(ctx: &Ctx, node: Node, title: Option<&str>) -> Result<Node> {
+    let Some(title) = title else { return Ok(node) };
+    ctx.store.update_text(&node.id, Some(title), None)?;
+    require(ctx, &node.id.0)
+}
+
+#[derive(Deserialize)]
+struct AddImage {
+    url: Option<String>,
+    path: Option<String>,
+    title: Option<String>,
+    #[serde(flatten)]
+    place: Placement,
+}
+
+fn add_image(ctx: &mut Ctx, a: AddImage) -> Result<Value> {
+    let at = position(ctx, a.place.near.as_deref(), IMAGE_SIZE)?;
+    for l in &a.place.connect_to {
+        require(ctx, &l.id)?;
+    }
+    let (node, downloads) = match (&a.url, &a.path) {
+        (Some(url), None) => (ctx.store.create_image_url(url, at)?, true),
+        (None, Some(path)) => {
+            let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).context("path has no file extension")?;
+            let bytes = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
+            (ctx.store.create_image(&bytes, ext, at)?, false)
+        }
+        _ => bail!("pass exactly one of url or path"),
+    };
+    let node = retitle(ctx, node, a.title.as_deref())?;
+    attach(ctx, &node, &a.place.connect_to)?;
+    if downloads {
+        spawn_capture(ctx);
+    }
+    full(ctx, &node)
+}
+
+#[derive(Deserialize)]
+struct AddFile {
+    path: String,
+    title: Option<String>,
+    #[serde(flatten)]
+    place: Placement,
+}
+
+fn add_file(ctx: &mut Ctx, a: AddFile) -> Result<Value> {
+    let at = position(ctx, a.place.near.as_deref(), FILE_SIZE)?;
+    for l in &a.place.connect_to {
+        require(ctx, &l.id)?;
+    }
+    let node = ctx.store.create_file(std::path::Path::new(&a.path), at)?;
+    let node = retitle(ctx, node, a.title.as_deref())?;
+    attach(ctx, &node, &a.place.connect_to)?;
+    spawn_capture(ctx);
+    full(ctx, &node)
+}
+
+#[derive(Deserialize)]
+struct CreateGroup {
+    title: String,
+    node_ids: Vec<String>,
+}
+
+fn create_group(ctx: &mut Ctx, a: CreateGroup) -> Result<Value> {
+    let rects = a.node_ids.iter().map(|id| Ok(require(ctx, id)?.rect)).collect::<Result<Vec<_>>>()?;
+    let rect = group_rect_around(&rects).context("node_ids is empty")?;
+    let node = ctx.store.create_group(&a.title, rect)?;
+    full(ctx, &node)
 }
 
 #[derive(Deserialize)]
@@ -298,7 +407,7 @@ fn update_node(ctx: &mut Ctx, a: UpdateNode) -> Result<Value> {
         (None, None) => None,
     };
     ctx.store.update_text(&node.id, a.title.as_deref(), body.as_deref())?;
-    Ok(full(&require(ctx, &a.id)?))
+    full(ctx, &require(ctx, &a.id)?)
 }
 
 #[derive(Deserialize)]
