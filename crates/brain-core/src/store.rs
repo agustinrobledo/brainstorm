@@ -1,8 +1,9 @@
 use crate::{
-    CLAIM_TIMEOUT_SECS, Edge, Graph, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Shot,
+    CLAIM_TIMEOUT_SECS, Edge, FILE_SIZE, Graph, IMAGE_SIZE, Job, LINK_SIZE, NOTE_SIZE, Node, NodeId,
+    NodeKind, Rect, Shot,
 };
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,21 +15,32 @@ pub struct Store {
     dir: PathBuf,
 }
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS nodes (
+/// Bumped with every schema change; `migrate` walks a database up to it.
+const SCHEMA_VERSION: i64 = 1;
+
+/// `source` is the link url, the image url, or the file path. `aspect` is the
+/// width / height of the picture at `shot_detail`.
+fn nodes_ddl(name: &str) -> String {
+    format!(
+        "CREATE TABLE {name} (
     id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL CHECK (kind IN ('note','link')),
+    kind TEXT NOT NULL CHECK (kind IN ('note','link','image','file','group')),
     title TEXT NOT NULL DEFAULT '',
     title_is_placeholder INTEGER NOT NULL DEFAULT 0,
     body TEXT NOT NULL DEFAULT '',
-    url TEXT,
+    source TEXT,
     x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
     shot_state TEXT CHECK (shot_state IN ('pending','capturing','ready','failed')),
     shot_detail TEXT,
     shot_claimed_at INTEGER,
+    aspect REAL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
-);
+);"
+    )
+}
+
+const EDGES_DDL: &str = "
 CREATE TABLE IF NOT EXISTS edges (
     src TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     dst TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -36,6 +48,49 @@ CREATE TABLE IF NOT EXISTS edges (
     PRIMARY KEY (src, dst)
 );
 ";
+
+/// Link screenshots are always 1280x800.
+const LEGACY_SHOT_ASPECT: f32 = 1.6;
+
+/// Brings the database to `SCHEMA_VERSION`. SQLite cannot alter a CHECK, so v0
+/// rebuilds `nodes`. Runs in one IMMEDIATE transaction that re-reads the version,
+/// so two processes opening an old database at once migrate it exactly once.
+fn migrate(conn: &Connection) -> Result<()> {
+    let version = |conn: &Connection| conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+    if version(conn)? >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    // A no-op inside a transaction, so it has to be set before BEGIN.
+    conn.execute_batch("PRAGMA foreign_keys=OFF")?;
+    let migrated = (|| -> Result<()> {
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        if version(&tx)? < SCHEMA_VERSION {
+            let had_nodes = tx
+                .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'nodes'", [], |_| Ok(()))
+                .optional()?
+                .is_some();
+            if had_nodes {
+                tx.execute_batch(&nodes_ddl("nodes_new"))?;
+                tx.execute(
+                    "INSERT INTO nodes_new (id, kind, title, title_is_placeholder, body, source, x, y, w, h, \
+                     shot_state, shot_detail, shot_claimed_at, aspect, created_at, updated_at) \
+                     SELECT id, kind, title, title_is_placeholder, body, url, x, y, w, h, \
+                     shot_state, shot_detail, shot_claimed_at, \
+                     CASE WHEN shot_state = 'ready' THEN ?1 END, created_at, updated_at FROM nodes",
+                    [LEGACY_SHOT_ASPECT],
+                )?;
+                tx.execute_batch("DROP TABLE nodes; ALTER TABLE nodes_new RENAME TO nodes;")?;
+            } else {
+                tx.execute_batch(&nodes_ddl("nodes"))?;
+            }
+            tx.execute_batch(EDGES_DDL)?;
+            tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        }
+        Ok(tx.commit()?)
+    })();
+    conn.execute_batch("PRAGMA foreign_keys=ON")?;
+    migrated
+}
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
@@ -52,7 +107,7 @@ impl Store {
             .with_context(|| format!("opening {}", dir.display()))?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
-        conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self { conn, dir: dir.to_path_buf() })
     }
 
@@ -60,8 +115,8 @@ impl Store {
         &self.dir
     }
 
-    pub fn shot_path(&self, id: &NodeId) -> PathBuf {
-        self.dir.join("shots").join(format!("{id}.png"))
+    pub fn shot_path(&self, id: &NodeId, ext: &str) -> PathBuf {
+        self.dir.join("shots").join(format!("{id}.{ext}"))
     }
 
     /// Changes whenever another connection commits. Poll it to detect edits made
@@ -93,7 +148,7 @@ impl Store {
         let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
         let mut stmt = self.conn.prepare(&format!(
             "{SELECT_NODE} WHERE title LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' \
-             OR url LIKE ?1 ESCAPE '\\' ORDER BY updated_at DESC LIMIT ?2"
+             OR source LIKE ?1 ESCAPE '\\' ORDER BY updated_at DESC LIMIT ?2"
         ))?;
         Ok(stmt
             .query_map(params![pattern, limit as i64], row_to_node)?
@@ -134,9 +189,80 @@ impl Store {
         let placeholder = title.is_none();
         let title = title.map(str::to_owned).unwrap_or_else(|| host_of(&url));
         self.conn.execute(
-            "INSERT INTO nodes (id, kind, title, title_is_placeholder, body, url, x, y, w, h, shot_state, created_at, updated_at) \
+            "INSERT INTO nodes (id, kind, title, title_is_placeholder, body, source, x, y, w, h, shot_state, created_at, updated_at) \
              VALUES (?1, 'link', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10, ?10)",
             params![id.0, title, placeholder, body, url, x, y, LINK_SIZE.0, LINK_SIZE.1, t],
+        )?;
+        Ok(self.node(&id)?.expect("just inserted"))
+    }
+
+    /// Copies `bytes` into the data dir; the node starts `Ready` at its natural aspect.
+    /// `ext` is the format's extension ("png", "jpg").
+    pub fn create_image(&self, bytes: &[u8], ext: &str, at: Option<(f32, f32)>) -> Result<Node> {
+        let ext = clean_ext(ext)?;
+        let aspect = imagesize::blob_size(bytes).ok().and_then(aspect_of).context("not a readable image")?;
+        let id = NodeId::new();
+        let path = self.shot_path(&id, &ext);
+        std::fs::write(&path, bytes)?;
+        let (x, y) = match at {
+            Some(p) => p,
+            None => self.free_spot()?,
+        };
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO nodes (id, kind, x, y, w, h, shot_state, shot_detail, aspect, created_at, updated_at) \
+             VALUES (?1, 'image', ?2, ?3, ?4, ?5, 'ready', ?6, ?7, ?8, ?8)",
+            params![id.0, x, y, IMAGE_SIZE.0, IMAGE_SIZE.0 / aspect, path.to_string_lossy(), aspect, t],
+        )?;
+        Ok(self.node(&id)?.expect("just inserted"))
+    }
+
+    /// Creates an image node in `Pending`; a capture worker downloads it.
+    pub fn create_image_url(&self, url: &str, at: Option<(f32, f32)>) -> Result<Node> {
+        let url = normalize_url(url)?;
+        let id = NodeId::new();
+        let (x, y) = match at {
+            Some(p) => p,
+            None => self.free_spot()?,
+        };
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO nodes (id, kind, source, x, y, w, h, shot_state, created_at, updated_at) \
+             VALUES (?1, 'image', ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?7)",
+            params![id.0, url, x, y, IMAGE_SIZE.0, IMAGE_SIZE.1, t],
+        )?;
+        Ok(self.node(&id)?.expect("just inserted"))
+    }
+
+    /// References `path` without copying it, titled by its file name. Pending until
+    /// a capture worker has its thumbnail.
+    pub fn create_file(&self, path: &Path, at: Option<(f32, f32)>) -> Result<Node> {
+        let path = std::path::absolute(path)?;
+        if !path.is_file() {
+            bail!("{} is not a file", path.display());
+        }
+        let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = NodeId::new();
+        let (x, y) = match at {
+            Some(p) => p,
+            None => self.free_spot()?,
+        };
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO nodes (id, kind, title, source, x, y, w, h, shot_state, created_at, updated_at) \
+             VALUES (?1, 'file', ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?8)",
+            params![id.0, title, path.to_string_lossy(), x, y, FILE_SIZE.0, FILE_SIZE.1, t],
+        )?;
+        Ok(self.node(&id)?.expect("just inserted"))
+    }
+
+    pub fn create_group(&self, title: &str, rect: Rect) -> Result<Node> {
+        let id = NodeId::new();
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO nodes (id, kind, title, x, y, w, h, created_at, updated_at) \
+             VALUES (?1, 'group', ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![id.0, title, rect.x, rect.y, rect.w, rect.h, t],
         )?;
         Ok(self.node(&id)?.expect("just inserted"))
     }
@@ -167,8 +293,16 @@ impl Store {
 
     pub fn delete_node(&self, id: &NodeId) -> Result<()> {
         let n = self.conn.execute("DELETE FROM nodes WHERE id = ?1", [&id.0])?;
-        let _ = std::fs::remove_file(self.shot_path(id));
-        ensure_found(n, id)
+        ensure_found(n, id)?;
+        // Every file the node owns in `shots/`, whatever its extension. A file node's
+        // own file lives elsewhere and is never touched.
+        let prefix = format!("{id}.");
+        for entry in std::fs::read_dir(self.dir.join("shots"))?.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
     }
 
     /// Idempotent: connecting twice updates the label.
@@ -192,11 +326,11 @@ impl Store {
         Ok(())
     }
 
-    /// Re-queues a link capture (e.g. the user hit "retry").
+    /// Re-queues a capture (e.g. the user hit "retry"). Pasted images have no source to redo.
     pub fn recapture(&self, id: &NodeId) -> Result<()> {
         let n = self.conn.execute(
             "UPDATE nodes SET shot_state = 'pending', shot_detail = NULL, shot_claimed_at = NULL \
-             WHERE id = ?1 AND kind = 'link'",
+             WHERE id = ?1 AND source IS NOT NULL AND kind IN ('link','image','file')",
             [&id.0],
         )?;
         ensure_found(n, id)
@@ -204,20 +338,31 @@ impl Store {
 
     /// Atomically claims one pending (or stale) capture. Safe with many workers in
     /// many processes: the UPDATE is the compare-and-swap.
-    pub fn claim_capture(&self) -> Result<Option<(NodeId, String)>> {
+    pub fn claim_capture(&self) -> Result<Option<(NodeId, Job)>> {
         let t = now();
-        Ok(self
+        let claimed: Option<(String, String, String)> = self
             .conn
             .query_row(
                 "UPDATE nodes SET shot_state = 'capturing', shot_claimed_at = ?1 \
-                 WHERE id = (SELECT id FROM nodes WHERE kind = 'link' AND \
+                 WHERE id = (SELECT id FROM nodes WHERE kind IN ('link','image','file') \
+                   AND source IS NOT NULL AND \
                    (shot_state = 'pending' OR (shot_state = 'capturing' AND shot_claimed_at < ?2)) \
                    ORDER BY created_at LIMIT 1) \
-                 RETURNING id, url",
+                 RETURNING id, kind, source",
                 params![t, t - CLAIM_TIMEOUT_SECS],
-                |r| Ok((NodeId(r.get(0)?), r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .optional()?)
+            .optional()?;
+        claimed
+            .map(|(id, kind, source)| {
+                let job = match kind.as_str() {
+                    "link" => Job::Screenshot(source),
+                    "image" => Job::Download(source),
+                    _ => Job::Thumbnail(PathBuf::from(source)),
+                };
+                Ok((NodeId(id), job))
+            })
+            .transpose()
     }
 
     /// `title` replaces the placeholder (the host) only if the user has not renamed it.
@@ -227,17 +372,21 @@ impl Store {
         result: std::result::Result<PathBuf, String>,
         title: Option<&str>,
     ) -> Result<()> {
-        let (state, detail) = match result {
-            Ok(p) => ("ready", p.to_string_lossy().into_owned()),
-            Err(e) => ("failed", e),
+        let shot = result.and_then(|path| {
+            let aspect = imagesize::size(&path).ok().and_then(aspect_of);
+            aspect.map(|a| (path, a)).ok_or_else(|| "not a readable image".to_owned())
+        });
+        let (state, detail, aspect) = match shot {
+            Ok((p, aspect)) => ("ready", p.to_string_lossy().into_owned(), Some(aspect)),
+            Err(e) => ("failed", e, None),
         };
         self.conn.execute(
-            "UPDATE nodes SET shot_state = ?2, shot_detail = ?3, shot_claimed_at = NULL, \
+            "UPDATE nodes SET shot_state = ?2, shot_detail = ?3, aspect = ?6, shot_claimed_at = NULL, \
              updated_at = ?5, \
              title = CASE WHEN title_is_placeholder AND ?4 IS NOT NULL THEN ?4 ELSE title END, \
              title_is_placeholder = title_is_placeholder AND ?4 IS NULL \
              WHERE id = ?1 AND shot_state = 'capturing'",
-            params![id.0, state, detail, title, now()],
+            params![id.0, state, detail, title, now(), aspect],
         )?;
         Ok(())
     }
@@ -262,24 +411,21 @@ impl Store {
     }
 }
 
-const SELECT_NODE: &str = "SELECT id, kind, title, body, url, x, y, w, h, shot_state, shot_detail, \
-                           created_at, updated_at FROM nodes";
+const SELECT_NODE: &str = "SELECT id, kind, title, body, source, x, y, w, h, shot_state, shot_detail, \
+                           aspect, created_at, updated_at FROM nodes";
 
 fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
     let kind: String = r.get(1)?;
     let kind = match kind.as_str() {
-        "link" => {
-            let state: Option<String> = r.get(9)?;
-            let detail: Option<String> = r.get(10)?;
-            let shot = match (state.as_deref(), detail) {
-                (Some("ready"), Some(p)) => Shot::Ready { path: PathBuf::from(p) },
-                (Some("failed"), d) => Shot::Failed { error: d.unwrap_or_default() },
-                (Some("capturing"), _) => Shot::Capturing,
-                _ => Shot::Pending,
-            };
-            NodeKind::Link { url: r.get(4)?, shot }
+        "note" => NodeKind::Note,
+        "link" => NodeKind::Link { url: r.get(4)?, shot: shot_of(r)? },
+        "image" => NodeKind::Image { url: r.get(4)?, shot: shot_of(r)? },
+        "file" => NodeKind::File { path: PathBuf::from(r.get::<_, String>(4)?), shot: shot_of(r)? },
+        "group" => NodeKind::Group,
+        other => {
+            let error = format!("unknown node kind {other:?}").into();
+            return Err(rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, error));
         }
-        _ => NodeKind::Note,
     };
     Ok(Node {
         id: NodeId(r.get(0)?),
@@ -287,9 +433,37 @@ fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
         title: r.get(2)?,
         body: r.get(3)?,
         rect: Rect { x: r.get(5)?, y: r.get(6)?, w: r.get(7)?, h: r.get(8)? },
-        created_at: r.get(11)?,
-        updated_at: r.get(12)?,
+        created_at: r.get(12)?,
+        updated_at: r.get(13)?,
     })
+}
+
+fn shot_of(r: &Row) -> rusqlite::Result<Shot> {
+    let state: Option<String> = r.get(9)?;
+    let detail: Option<String> = r.get(10)?;
+    let aspect: Option<f32> = r.get(11)?;
+    Ok(match (state.as_deref(), detail, aspect) {
+        (Some("ready"), Some(path), Some(aspect)) => Shot::Ready { path: PathBuf::from(path), aspect },
+        (Some("ready"), ..) => {
+            let error = "ready shot without a path or aspect".into();
+            return Err(rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, error));
+        }
+        (Some("failed"), detail, _) => Shot::Failed { error: detail.unwrap_or_default() },
+        (Some("capturing"), ..) => Shot::Capturing,
+        _ => Shot::Pending,
+    })
+}
+
+fn aspect_of(size: imagesize::ImageSize) -> Option<f32> {
+    (size.width > 0 && size.height > 0).then(|| size.width as f32 / size.height as f32)
+}
+
+fn clean_ext(ext: &str) -> Result<String> {
+    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    if ext.is_empty() || ext.len() > 5 || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        bail!("not an image extension: {ext:?}");
+    }
+    Ok(ext)
 }
 
 fn ensure_found(rows: usize, id: &NodeId) -> Result<()> {
@@ -351,12 +525,14 @@ mod tests {
         let other = Store::open(d.path()).unwrap();
         let link = s.create_link("example.com/page", None, "", None).unwrap();
         assert_eq!(link.title, "example.com");
-        assert_eq!(s.claim_capture().unwrap(), Some((link.id.clone(), "https://example.com/page".into())));
+        assert_eq!(s.claim_capture().unwrap(), Some((link.id.clone(), Job::Screenshot("https://example.com/page".into()))));
         assert_eq!(other.claim_capture().unwrap(), None);
-        s.finish_capture(&link.id, Ok("/tmp/x.png".into()), Some("Example Domain")).unwrap();
+        let png = d.path().join("page.png");
+        std::fs::write(&png, crate::test_support::png(1280, 800)).unwrap();
+        s.finish_capture(&link.id, Ok(png.clone()), Some("Example Domain")).unwrap();
         let n = other.node(&link.id).unwrap().unwrap();
         assert_eq!(n.title, "Example Domain");
-        assert_eq!(n.kind, NodeKind::Link { url: "https://example.com/page".into(), shot: Shot::Ready { path: "/tmp/x.png".into() } });
+        assert_eq!(n.kind, NodeKind::Link { url: "https://example.com/page".into(), shot: Shot::Ready { path: png, aspect: 1.6 } });
     }
 
     #[test]
@@ -366,5 +542,170 @@ mod tests {
         let v = s.data_version().unwrap();
         other.create_note("from mcp", "", None).unwrap();
         assert_ne!(s.data_version().unwrap(), v);
+    }
+
+    const V0_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS nodes (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('note','link')),
+    title TEXT NOT NULL DEFAULT '',
+    title_is_placeholder INTEGER NOT NULL DEFAULT 0,
+    body TEXT NOT NULL DEFAULT '',
+    url TEXT,
+    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+    shot_state TEXT CHECK (shot_state IN ('pending','capturing','ready','failed')),
+    shot_detail TEXT,
+    shot_claimed_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS edges (
+    src TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    dst TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    label TEXT,
+    PRIMARY KEY (src, dst)
+);
+INSERT INTO nodes (id, kind, title, body, x, y, w, h, created_at, updated_at)
+    VALUES ('n1', 'note', 'Rust', 'ownership', 0, 0, 280, 180, 1, 1);
+INSERT INTO nodes (id, kind, title, url, x, y, w, h, shot_state, shot_detail, created_at, updated_at)
+    VALUES ('l1', 'link', 'Docs', 'https://docs.rs/gpui', 400, 0, 320, 260, 'ready', '/shots/l1.png', 2, 2);
+INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
+";
+
+    #[test]
+    fn a_v0_database_migrates_once_and_keeps_its_nodes_and_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Connection::open(dir.path().join("brain.db")).unwrap();
+        raw.execute_batch(V0_SCHEMA).unwrap();
+        drop(raw);
+
+        let version = |s: &Store| s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        assert_eq!(version(&s), 1);
+        let g = s.graph().unwrap();
+        assert_eq!(g.nodes.len(), 2);
+        assert_eq!(g.nodes[0].kind, NodeKind::Note);
+        assert_eq!(g.nodes[0].body, "ownership");
+        assert_eq!(
+            g.nodes[1].kind,
+            NodeKind::Link {
+                url: "https://docs.rs/gpui".into(),
+                shot: Shot::Ready { path: "/shots/l1.png".into(), aspect: 1.6 }
+            }
+        );
+        assert_eq!(g.edges, vec![Edge { from: NodeId("n1".into()), to: NodeId("l1".into()), label: Some("reads".into()) }]);
+
+        // The foreign key still points at the rebuilt table.
+        s.delete_node(&NodeId("l1".into())).unwrap();
+        assert!(s.graph().unwrap().edges.is_empty());
+
+        let again = Store::open(dir.path()).unwrap();
+        assert_eq!(version(&again), 1);
+        assert_eq!(again.graph().unwrap().nodes.len(), 1);
+    }
+
+    #[test]
+    fn a_fresh_database_starts_at_v1() {
+        let (_d, s) = store();
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_pasted_image_is_copied_ready_with_its_aspect_and_deleted_with_its_node() {
+        let (d, s) = store();
+        let n = s.create_image(&crate::test_support::png(2, 1), "PNG", Some((10.0, 20.0))).unwrap();
+        let path = d.path().join("shots").join(format!("{}.png", n.id));
+        assert_eq!(n.kind, NodeKind::Image { url: None, shot: Shot::Ready { path: path.clone(), aspect: 2.0 } });
+        assert_eq!(n.rect, Rect { x: 10.0, y: 20.0, w: 320.0, h: 160.0 });
+        assert!(path.exists());
+        assert_eq!(s.claim_capture().unwrap(), None);
+
+        s.delete_node(&n.id).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn bytes_that_are_not_an_image_are_refused_and_leave_nothing_behind() {
+        let (d, s) = store();
+        assert!(s.create_image(b"hello", "png", None).is_err());
+        assert!(s.create_image(&crate::test_support::png(2, 1), "p/g", None).is_err());
+        assert!(s.graph().unwrap().nodes.is_empty());
+        assert_eq!(std::fs::read_dir(d.path().join("shots")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_image_url_and_a_file_queue_the_job_their_kind_needs() {
+        let (d, s) = store();
+        let image = s.create_image_url("example.com/cat.png", None).unwrap();
+        assert_eq!(image.kind, NodeKind::Image { url: Some("https://example.com/cat.png".into()), shot: Shot::Pending });
+        let doc = d.path().join("notes.pdf");
+        std::fs::write(&doc, "%PDF").unwrap();
+        let file = s.create_file(&doc, None).unwrap();
+        assert_eq!(file.title, "notes.pdf");
+        assert_eq!(file.kind, NodeKind::File { path: doc.clone(), shot: Shot::Pending });
+
+        assert_eq!(s.claim_capture().unwrap(), Some((image.id.clone(), Job::Download("https://example.com/cat.png".into()))));
+        assert_eq!(s.claim_capture().unwrap(), Some((file.id.clone(), Job::Thumbnail(doc))));
+        assert_eq!(s.claim_capture().unwrap(), None);
+    }
+
+    #[test]
+    fn deleting_a_file_node_leaves_the_file_and_removes_its_thumbnail() {
+        let (d, s) = store();
+        let doc = d.path().join("keep.txt");
+        std::fs::write(&doc, "mine").unwrap();
+        let file = s.create_file(&doc, None).unwrap();
+        s.claim_capture().unwrap();
+        let thumb = s.shot_path(&file.id, "png");
+        std::fs::write(&thumb, crate::test_support::png(4, 3)).unwrap();
+        s.finish_capture(&file.id, Ok(thumb.clone()), None).unwrap();
+        assert_eq!(s.node(&file.id).unwrap().unwrap().kind, NodeKind::File { path: doc.clone(), shot: Shot::Ready { path: thumb.clone(), aspect: 4.0 / 3.0 } });
+
+        s.delete_node(&file.id).unwrap();
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "mine");
+        assert!(!thumb.exists());
+    }
+
+    #[test]
+    fn a_file_that_does_not_exist_is_refused() {
+        let (d, s) = store();
+        assert!(s.create_file(&d.path().join("missing.pdf"), None).is_err());
+    }
+
+    #[test]
+    fn a_capture_that_is_not_an_image_fails_the_node() {
+        let (d, s) = store();
+        let image = s.create_image_url("https://example.com/cat.png", None).unwrap();
+        s.claim_capture().unwrap();
+        let html = d.path().join("shots").join("oops.png");
+        std::fs::write(&html, "<html>").unwrap();
+        s.finish_capture(&image.id, Ok(html), None).unwrap();
+        let NodeKind::Image { shot, .. } = s.node(&image.id).unwrap().unwrap().kind else { panic!() };
+        assert_eq!(shot, Shot::Failed { error: "not a readable image".into() });
+    }
+
+    #[test]
+    fn a_group_is_a_bare_frame_and_search_matches_a_files_path() {
+        let (d, s) = store();
+        let rect = Rect { x: 1.0, y: 2.0, w: 500.0, h: 300.0 };
+        let g = s.create_group("Plans", rect).unwrap();
+        assert_eq!((g.kind, g.title, g.rect), (NodeKind::Group, "Plans".to_owned(), rect));
+        let doc = d.path().join("budget.xlsx");
+        std::fs::write(&doc, "x").unwrap();
+        let file = s.create_file(&doc, None).unwrap();
+        assert_eq!(s.search("budget", 10).unwrap()[0].id, file.id);
+    }
+
+    #[test]
+    fn an_unknown_kind_in_a_row_is_an_error_not_a_note() {
+        let (d, s) = store();
+        let raw = Connection::open(d.path().join("brain.db")).unwrap();
+        raw.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             INSERT INTO nodes (id, kind, x, y, w, h, created_at, updated_at) VALUES ('z', 'hologram', 0, 0, 1, 1, 1, 1);",
+        )
+        .unwrap();
+        let err = s.graph().unwrap_err().to_string();
+        assert!(err.contains("unknown node kind \"hologram\""), "{err}");
     }
 }

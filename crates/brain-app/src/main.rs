@@ -5,6 +5,7 @@ mod canvas;
 mod edges;
 mod editor;
 mod interaction;
+mod kind;
 mod node_view;
 mod palette;
 mod style;

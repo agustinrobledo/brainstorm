@@ -1,5 +1,7 @@
 mod capture;
 mod store;
+#[cfg(test)]
+mod test_support;
 
 pub use capture::{capture_page, fetch_title, run_capture_worker};
 pub use store::Store;
@@ -14,6 +16,12 @@ pub struct NodeId(pub String);
 impl NodeId {
     pub fn new() -> Self {
         Self(uuid::Uuid::now_v7().to_string())
+    }
+}
+
+impl Default for NodeId {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -35,9 +43,17 @@ impl Rect {
     pub fn center(&self) -> (f32, f32) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
+
+    /// Whether `inner` lies fully within this rect.
+    pub fn encloses(&self, inner: Rect) -> bool {
+        inner.x >= self.x
+            && inner.y >= self.y
+            && inner.x + inner.w <= self.x + self.w
+            && inner.y + inner.h <= self.y + self.h
+    }
 }
 
-/// Lifecycle of a link's page capture. Transitions:
+/// Lifecycle of the picture a link, image or file node shows. Transitions:
 /// Pending -> Capturing (a worker claims it) -> Ready | Failed.
 /// A Capturing claim older than `CLAIM_TIMEOUT_SECS` is treated as Pending again,
 /// so a crashed worker never strands a node.
@@ -46,7 +62,8 @@ impl Rect {
 pub enum Shot {
     Pending,
     Capturing,
-    Ready { path: PathBuf },
+    /// `aspect` is width / height of the image at `path`.
+    Ready { path: PathBuf, aspect: f32 },
     Failed { error: String },
 }
 
@@ -55,6 +72,22 @@ pub enum Shot {
 pub enum NodeKind {
     Note,
     Link { url: String, shot: Shot },
+    /// `url` is set when the image came from the web and the worker downloads it.
+    /// Pasted or dropped images are copied into the data dir and start `Ready`.
+    Image { url: Option<String>, shot: Shot },
+    /// A reference to a file on disk, never copied. `shot` is its Quick Look thumbnail.
+    File { path: PathBuf, shot: Shot },
+    /// A frame. It owns every node whose rect lies fully inside its rect,
+    /// computed when needed rather than stored.
+    Group,
+}
+
+/// What a capture worker does for a claimed node, picked by the node's kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Job {
+    Screenshot(String),
+    Download(String),
+    Thumbnail(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -67,6 +100,14 @@ pub struct Node {
     pub rect: Rect,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+impl Node {
+    /// A group's children are the other nodes that lie fully inside its rect.
+    /// Membership is never stored, so the app and the MCP server always agree.
+    pub fn frames(&self, other: &Node) -> bool {
+        self.kind == NodeKind::Group && self.id != other.id && self.rect.encloses(other.rect)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -124,8 +165,57 @@ pub fn free_spot_near(occupied: &[Rect], anchor: Rect, size: (f32, f32)) -> (f32
         })
 }
 
+/// The frame that encloses `rects` with `GROUP_PAD` on the sides and bottom and
+/// `GROUP_HEADER` on top. `None` when there is nothing to enclose.
+pub fn group_rect_around(rects: &[Rect]) -> Option<Rect> {
+    let min = |f: fn(&Rect) -> f32| rects.iter().map(f).reduce(f32::min);
+    let max = |f: fn(&Rect) -> f32| rects.iter().map(f).reduce(f32::max);
+    let (left, top) = (min(|r| r.x)?, min(|r| r.y)?);
+    let (right, bottom) = (max(|r| r.x + r.w)?, max(|r| r.y + r.h)?);
+    Some(Rect {
+        x: left - GROUP_PAD,
+        y: top - GROUP_HEADER,
+        w: right - left + 2.0 * GROUP_PAD,
+        h: bottom - top + GROUP_HEADER + GROUP_PAD,
+    })
+}
+
 pub const NOTE_SIZE: (f32, f32) = (280.0, 180.0);
 pub const LINK_SIZE: (f32, f32) = (320.0, 260.0);
+/// A pending image has no aspect yet; a ready one is this wide and as tall as its aspect needs.
+pub const IMAGE_SIZE: (f32, f32) = (320.0, 200.0);
+/// As drawn with a square thumbnail, the usual Quick Look shape, so a file
+/// placed before its thumbnail arrives does not grow onto its neighbors.
+pub const FILE_SIZE: (f32, f32) = (240.0, 388.0);
+/// Space a group keeps around its children on the sides and bottom.
+pub const GROUP_PAD: f32 = 24.0;
+
+/// Keeps a node that grew from `old` inside every group that framed it, so
+/// fitting a card to its text never pulls it out of its group. A grown group
+/// may in turn outgrow the group around it. Groups only grow here, never
+/// shrink. Returns the ids of the groups whose height changed.
+pub fn grow_frames(nodes: &mut [Node], id: &NodeId, old: Rect) -> Vec<NodeId> {
+    let mut grown = Vec::new();
+    let mut queue = vec![(id.clone(), old)];
+    while let Some((id, old)) = queue.pop() {
+        let Some(new) = nodes.iter().find(|n| n.id == id).map(|n| n.rect) else { continue };
+        for g in nodes.iter_mut() {
+            let needed = new.y + new.h + GROUP_PAD - g.rect.y;
+            if g.kind != NodeKind::Group || g.id == id || !g.rect.encloses(old) || g.rect.h >= needed {
+                continue;
+            }
+            let before = g.rect;
+            g.rect.h = needed;
+            queue.push((g.id.clone(), before));
+            if !grown.contains(&g.id) {
+                grown.push(g.id.clone());
+            }
+        }
+    }
+    grown
+}
+/// Space above the children, where the group's title row sits.
+pub const GROUP_HEADER: f32 = 56.0;
 pub const CLAIM_TIMEOUT_SECS: i64 = 120;
 
 /// `$BRAIN_HOME`, else `~/Library/Application Support/brainstorm` (platform data dir).
@@ -155,7 +245,44 @@ fn adopt_old_dir(old: &Path, new: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{NOTE_SIZE, Rect, adopt_old_dir, free_spot_near, overlaps};
+    use super::{NOTE_SIZE, Node, NodeId, NodeKind, Rect, adopt_old_dir, free_spot_near, group_rect_around, grow_frames, overlaps};
+
+    fn node(id: &str, kind: NodeKind, rect: Rect) -> Node {
+        let id = NodeId(id.into());
+        Node { id, kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0 }
+    }
+
+    #[test]
+    fn a_card_that_grows_drags_the_bottom_of_every_group_around_it() {
+        let card = Rect { x: 0.0, y: 0.0, w: 280.0, h: 180.0 };
+        let inner = Rect { x: -24.0, y: -56.0, w: 328.0, h: 260.0 };
+        let outer = Rect { x: -48.0, y: -112.0, w: 376.0, h: 340.0 };
+        let beside = Rect { x: 400.0, y: -56.0, w: 100.0, h: 100.0 };
+        let mut nodes = vec![
+            node("outer", NodeKind::Group, outer),
+            node("inner", NodeKind::Group, inner),
+            node("beside", NodeKind::Group, beside),
+            node("card", NodeKind::Note, Rect { h: 300.0, ..card }),
+        ];
+
+        let mut grown = grow_frames(&mut nodes, &NodeId("card".into()), card);
+        grown.sort();
+
+        assert_eq!(grown, vec![NodeId("inner".into()), NodeId("outer".into())]);
+        assert_eq!(nodes[1].rect, Rect { h: 380.0, ..inner });
+        assert_eq!(nodes[0].rect, Rect { h: 460.0, ..outer });
+        assert_eq!(nodes[2].rect, beside);
+        assert!(nodes[1].frames(&nodes[3]) && nodes[0].frames(&nodes[1]));
+    }
+
+    #[test]
+    fn a_card_that_shrinks_leaves_its_group_alone() {
+        let card = Rect { x: 0.0, y: 0.0, w: 280.0, h: 180.0 };
+        let group = Rect { x: -24.0, y: -56.0, w: 328.0, h: 260.0 };
+        let mut nodes = vec![node("g", NodeKind::Group, group), node("card", NodeKind::Note, Rect { h: 90.0, ..card })];
+        assert!(grow_frames(&mut nodes, &NodeId("card".into()), card).is_empty());
+        assert_eq!(nodes[0].rect, group);
+    }
 
     #[test]
     fn the_old_data_folder_moves_once_and_a_newer_one_wins() {
@@ -208,5 +335,18 @@ mod tests {
             assert!(occupied.iter().all(|o| !overlaps(placed, *o)), "{placed:?} overlaps {occupied:?}");
             occupied.push(placed);
         }
+    }
+
+    #[test]
+    fn a_group_frames_its_children_with_padding_and_a_header() {
+        let rects = [
+            Rect { x: 100.0, y: 100.0, w: 280.0, h: 180.0 },
+            Rect { x: 420.0, y: 150.0, w: 200.0, h: 300.0 },
+        ];
+        assert_eq!(
+            group_rect_around(&rects),
+            Some(Rect { x: 76.0, y: 44.0, w: 568.0, h: 430.0 })
+        );
+        assert_eq!(group_rect_around(&[]), None);
     }
 }
