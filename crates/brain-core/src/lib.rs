@@ -155,24 +155,41 @@ pub struct Edge {
     pub mention: bool,
 }
 
-/// The titles a body links to with `[[Title]]` or `[[Title|shown text]]`, in
-/// order, each once (case-insensitive). Empty and multi-line brackets are text.
+/// A `[[Title]]` or `[[Title|shown text]]` in some text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WikiLink<'a> {
+    /// The bytes of the whole link, brackets included.
+    pub range: std::ops::Range<usize>,
+    pub title: &'a str,
+    /// The text after `|`, or the title.
+    pub shown: &'a str,
+}
+
+/// The links in `text`, in order. Empty, nested and multi-line brackets are text.
+pub fn wiki_links(text: &str) -> Vec<WikiLink<'_>> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(start) = text[at..].find("[[").map(|i| at + i) {
+        let Some(end) = text[start + 2..].find("]]").map(|i| start + 2 + i) else { break };
+        let inner = &text[start + 2..end];
+        let (title, shown) = inner.split_once('|').unwrap_or((inner, inner));
+        let (title, shown) = (title.trim(), shown.trim());
+        if title.is_empty() || shown.is_empty() || inner.contains(['\n', '[']) {
+            at = start + 2;
+            continue;
+        }
+        found.push(WikiLink { range: start..end + 2, title, shown });
+        at = end + 2;
+    }
+    found
+}
+
+/// The titles a body links to, in order, each once (case-insensitive).
 pub fn mentions(body: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    let mut rest = body;
-    while let Some(start) = rest.find("[[") {
-        let after = &rest[start + 2..];
-        let Some(end) = after.find("]]") else { break };
-        let inner = &after[..end];
-        let title = inner.split('|').next().unwrap_or("").trim();
-        if !title.is_empty() && !inner.contains('\n') && !inner.contains("[[") {
-            let key = title.to_lowercase();
-            if !found.iter().any(|f| f.to_lowercase() == key) {
-                found.push(title.to_owned());
-            }
-            rest = &after[end + 2..];
-        } else {
-            rest = after;
+    for link in wiki_links(body) {
+        if !found.iter().any(|f| f.to_lowercase() == link.title.to_lowercase()) {
+            found.push(link.title.to_owned());
         }
     }
     found
@@ -370,6 +387,8 @@ mod tests {
         let body = "See [[Rust]] and [[rust]], [[GPUI|the ui crate]], [[ ]] and [[broken\nlink]] [[Last]]";
         assert_eq!(super::mentions(body), ["Rust", "GPUI", "Last"]);
         assert!(super::mentions("no links [[ here").is_empty());
+        let links = super::wiki_links("a [[B|c]] d");
+        assert_eq!(links, [super::WikiLink { range: 2..9, title: "B", shown: "c" }]);
     }
 
     const ANCHOR: Rect = Rect { x: 100.0, y: 100.0, w: 280.0, h: 180.0 };

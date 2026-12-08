@@ -4,6 +4,7 @@ use crate::camera::{Camera, World};
 use crate::card_text::{self, CardKind, CardLayout, LayoutKey, Prominence};
 use crate::edges::{self, Curve};
 use crate::history::{History, Step};
+use crate::trip::{self, Trip};
 use crate::editor::{Editor, Field};
 use crate::interaction::{
     Hit, Interaction, drag_set, hit_test, marquee_hits, rect_between, resized,
@@ -98,6 +99,8 @@ pub struct Canvas {
     selection: BTreeSet<NodeId>,
     selected_edge: Option<(NodeId, NodeId)>,
     label_editor: Option<LabelEditor>,
+    /// Following a link: the camera belongs to it until it lands.
+    trip: Option<Trip>,
     interaction: Interaction,
     hovered: Option<NodeId>,
     space_held: bool,
@@ -156,6 +159,7 @@ impl Canvas {
             selection: BTreeSet::new(),
             selected_edge: None,
             label_editor: None,
+            trip: None,
             interaction: Interaction::Idle,
             hovered: None,
             space_held: false,
@@ -326,6 +330,8 @@ impl Canvas {
             match self.graph.nodes.iter().find(|n| n.id == editor.id) {
                 Some(node) => {
                     editor.adopt_foreign(node, window, cx);
+                    let titles = self.link_targets(&editor.id);
+                    editor.body.update(cx, |body, _| body.set_link_targets(titles));
                     self.editing = Some(editor);
                 }
                 // Deleted by another process while open: nothing left to edit.
@@ -548,6 +554,8 @@ impl Canvas {
         let has_body = CardKind::of(&node.kind).has_body();
         let field = if node.title.is_empty() || !has_body { Field::Title } else { Field::Body };
         let editor = Editor::new(node, window, cx);
+        let titles = self.link_targets(id);
+        editor.body.update(cx, |body, _| body.set_link_targets(titles));
         self.edit_session += 1;
         self.selected_edge = None;
         editor.focus(field, window, cx);
@@ -573,6 +581,18 @@ impl Canvas {
             };
         }
         cx.notify();
+    }
+
+    /// The titles a `[[` link in `id` can name: every other titled node on its board, once each.
+    fn link_targets(&self, id: &NodeId) -> Vec<String> {
+        let mut titles: Vec<String> = Vec::new();
+        for node in self.graph.nodes.iter().filter(|n| &n.id != id) {
+            let title = node.title.trim();
+            if !title.is_empty() && !titles.iter().any(|t| t.to_lowercase() == title.to_lowercase()) {
+                titles.push(title.to_owned());
+            }
+        }
+        titles
     }
 
     /// Runs `then` on this view once `delay` has passed, unless the task is dropped first.
@@ -777,6 +797,93 @@ impl Canvas {
         self.jump_to(&id, window, cx);
     }
 
+    /// Leaves the note being edited for the node its `[[title]]` names on
+    /// this board: shown, and opened when it is a note.
+    pub fn open_link(&mut self, title: &str, ghost: Option<trip::Ghost>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.graph.nodes.iter().find(|n| n.title.trim().to_lowercase() == title) else { return };
+        let to = (target.id.clone(), target.rect);
+        let from = self.editing.as_ref().and_then(|e| Some((e.id.clone(), self.node(&e.id)?.rect)));
+        let (Some(from), false) = (from, cx.reduce_motion()) else {
+            self.stop_editing(window, cx);
+            return self.arrive(to.0, window, cx);
+        };
+        self.leave_editing(window, cx);
+        let arrive = self.after(trip::ARRIVE_AT, window, cx, |this, window, cx| {
+            if let Some(to) = this.trip.as_ref().map(|t| t.to.clone()) {
+                this.camera = this.trip.as_ref().expect("checked").camera(cx.background_executor().now(), window.viewport_size());
+                this.arrive(to, window, cx);
+            }
+        });
+        let end = self.after(trip::END, window, cx, |this, _, cx| {
+            this.end_trip(cx);
+            cx.notify();
+        });
+        let now = cx.background_executor().now();
+        self.trip = Some(Trip::new(from, to, ghost, self.camera, window.viewport_size(), now, [arrive, end]));
+        cx.notify();
+    }
+
+    /// Ends a link's trip on its node: centered, selected, and open when it is
+    /// a note. A title the link's text is still flying to stays hidden.
+    fn arrive(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self.node(&id).is_some_and(|n| n.kind == NodeKind::Note);
+        self.jump_to(&id, window, cx);
+        if note {
+            self.start_editing(&id, window, cx);
+            if self.trip.as_ref().is_some_and(|t| t.carries_text())
+                && let Some(editor) = &self.editing
+            {
+                editor.body.update(cx, |body, cx| body.set_title_hidden(true, cx));
+            }
+        }
+    }
+
+    /// The ring a page carries from its card: a selected card's, except on a
+    /// page reached through a link, which arrives without one.
+    fn page_ring(&self, id: &NodeId, ring: f32) -> f32 {
+        let arriving = self.trip.as_ref().is_some_and(|t| &t.to == id);
+        if self.selection.contains(id) && !arriving { ring } else { 0.0 }
+    }
+
+    /// Gives the camera back and shows the title the link's text stood in for.
+    fn end_trip(&mut self, cx: &mut Context<Self>) {
+        if self.trip.take().is_some()
+            && let Some(editor) = &self.editing
+        {
+            editor.body.update(cx, |body, cx| body.set_title_hidden(false, cx));
+        }
+        cx.notify();
+    }
+
+    /// Where the title of `id` is drawn right now: on its card, or on its page
+    /// as the page grows out of the card.
+    fn title_spot(&self, id: &NodeId, now: std::time::Instant, viewport: gpui::Size<Pixels>) -> Option<trip::Spot> {
+        let node = self.node(id)?;
+        let title = &self.layouts.get(id)?.1.title;
+        let zoom = self.camera.zoom;
+        let card = trip::Spot {
+            origin: self.camera.to_screen(World { x: node.rect.x + space::M, y: node.rect.y + space::M }),
+            size: title.style.size * zoom,
+            line: title.style.line * zoom,
+            weight: title.weight.0,
+            tint: 1.0,
+        };
+        if self.paged_node() != Some(id) {
+            return Some(card);
+        }
+        let openness = self.zen.openness(now);
+        let sheet = zen::sheet(self.camera.rect_to_screen(node.rect), viewport, openness);
+        let inset = point(px(space::L + crate::block_editor::TITLE_INSET), px(space::L));
+        let page = trip::Spot {
+            origin: sheet.origin + inset,
+            size: text::M.size,
+            line: text::M.line,
+            weight: style::weight::MEDIUM.0,
+            tint: 1.0,
+        };
+        Some(card.toward(page, openness))
+    }
+
     pub fn jump_to(&mut self, id: &NodeId, window: &mut Window, cx: &mut Context<Self>) {
         if self.node(id).is_none()
             && let Ok(Some(node)) = self.store.node(id)
@@ -793,7 +900,9 @@ impl Canvas {
 
 
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if self.label_editor.take().is_some() {
+        if self.trip.is_some() {
+            self.end_trip(cx);
+        } else if self.label_editor.take().is_some() {
             self.focus.focus(window, cx);
             cx.notify();
         } else if !matches!(self.board_menu, Menu::Closed) {
@@ -1003,6 +1112,7 @@ impl Canvas {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcuts_open = false;
+        self.end_trip(cx);
         self.stop_editing(window, cx);
         self.finish_label(window, cx);
         if !matches!(self.board_menu, Menu::Closed) {
@@ -1200,6 +1310,7 @@ impl Canvas {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_trip(cx);
         let delta = event.delta.pixel_delta(window.line_height());
         if event.modifiers.platform {
             self.camera.zoom_around(event.position, (f32::from(delta.y) * 0.005).exp());
@@ -1210,6 +1321,7 @@ impl Canvas {
     }
 
     fn pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.end_trip(cx);
         self.camera.zoom_around(event.position, 1.0 + event.delta);
         cx.notify();
     }
@@ -1249,7 +1361,8 @@ impl Canvas {
             .iter()
             .filter_map(|e| {
                 let curve = edges::route(*rects.get(&e.from)?, *rects.get(&e.to)?);
-                let picked = self.selected_edge.as_ref() == Some(&(e.from.clone(), e.to.clone()));
+                let picked = self.selected_edge.as_ref() == Some(&(e.from.clone(), e.to.clone()))
+                    || self.trip.as_ref().is_some_and(|t| [&t.from, &t.to] == [&e.from, &e.to] || [&t.to, &t.from] == [&e.from, &e.to]);
                 let lit = picked || self.selection.contains(&e.from) || self.selection.contains(&e.to);
                 let typing = self.label_editor.as_ref().is_some_and(|l| l.from == e.from && l.to == e.to);
                 let label = e.label.clone().filter(|_| !typing && (lit || !self.repeated_label(e)));
@@ -1383,6 +1496,13 @@ fn paint_grid(camera: &Camera, bounds: Bounds<Pixels>, color: Hsla, window: &mut
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fit_cards(window, cx);
+        if let Some(trip) = &self.trip {
+            let now = cx.background_executor().now();
+            self.camera = trip.camera(now, window.viewport_size());
+            if trip.is_moving(now) {
+                window.request_animation_frame();
+            }
+        }
         let camera = self.camera;
         let c = style::colors(cx);
         let viewport = Bounds::new(Point::default(), window.viewport_size());
@@ -1441,6 +1561,7 @@ impl Render for Canvas {
             }
             let layout = &self.layouts[&node.id].1;
             let chrome = Chrome {
+                hide_title: self.trip.as_ref().is_some_and(|t| t.carries_text() && t.to == node.id),
                 selected: self.selection.contains(&node.id),
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
             };
@@ -1456,8 +1577,7 @@ impl Render for Canvas {
         let cover = look.openness * look.presence;
         let page = editing.as_ref().filter(|_| !self.zen.is_closed()).and_then(|editor| {
             let card = camera.rect_to_screen(self.node(&editor.id)?.rect);
-            let selected = self.selection.contains(&editor.id);
-            let look = zen::Look { ring: if selected { look.ring } else { 0.0 }, ..look };
+            let look = zen::Look { ring: self.page_ring(&editor.id, look.ring), ..look };
             let body = &editor.body;
             Some(zen::render(look, card, camera.zoom, body, viewport.size, cx))
         });
@@ -1484,6 +1604,11 @@ impl Render for Canvas {
                         .child(gpui_component::input::Input::new(&editor.input).appearance(false).text_style(text::XS)),
                 ),
             )
+        });
+
+        let ghost = self.trip.as_ref().and_then(|trip| {
+            let now = cx.background_executor().now();
+            trip.ghost(now, self.title_spot(&trip.to, now, viewport.size)?)
         });
 
         let marquee = match &self.interaction {
@@ -1593,6 +1718,25 @@ impl Render for Canvas {
                         .child(top_bar::render(self, cx)),
                 )
             })
+            .children(ghost.map(|(label, g)| {
+                let tint = |a: f32, b: f32| a + (b - a) * g.tint;
+                let color = Hsla {
+                    h: c.color_1.h,
+                    s: tint(c.color_1.s, c.neutral_10.s),
+                    l: tint(c.color_1.l, c.neutral_10.l),
+                    a: tint(c.color_1.a, c.neutral_10.a),
+                };
+                div()
+                    .absolute()
+                    .left(g.origin.x)
+                    .top(g.origin.y)
+                    .whitespace_nowrap()
+                    .text_size(px(g.size))
+                    .line_height(px(g.line))
+                    .font_weight(gpui::FontWeight(g.weight))
+                    .text_color(color)
+                    .child(label)
+            }))
             .children(label_field)
             .children(self.palette.as_ref().map(|p| palette::render(p, cx)))
             .children(crate::boards::overlay(self, cx))

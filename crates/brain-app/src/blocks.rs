@@ -733,28 +733,64 @@ pub struct SlashItem {
     pub label: &'static str,
     /// The markdown that types the same block.
     pub hint: &'static str,
-    pub kind: fn() -> Kind,
+    pub turn: Turn,
+}
+
+/// What picking a "/" item does to its block.
+#[derive(Clone, Copy)]
+pub enum Turn {
+    Into(fn() -> Kind),
+    /// Starts a `[[` link where the command was and offers the notes to link.
+    Link,
 }
 
 pub const SLASH_ITEMS: &[SlashItem] = &[
-    SlashItem { label: "Text", hint: "", kind: || Kind::Paragraph },
-    SlashItem { label: "Heading 1", hint: "#", kind: || Kind::Heading(1) },
-    SlashItem { label: "Heading 2", hint: "##", kind: || Kind::Heading(2) },
-    SlashItem { label: "Heading 3", hint: "###", kind: || Kind::Heading(3) },
-    SlashItem { label: "Bulleted list", hint: "-", kind: || Kind::Bullet },
-    SlashItem { label: "Numbered list", hint: "1.", kind: || Kind::Numbered },
-    SlashItem { label: "To-do list", hint: "[]", kind: || Kind::Task { checked: false } },
-    SlashItem { label: "Code", hint: "```", kind: || Kind::Code { lang: String::new() } },
-    SlashItem { label: "Image", hint: "", kind: || Kind::Image { alt: String::new() } },
+    SlashItem { label: "Text", hint: "", turn: Turn::Into(|| Kind::Paragraph) },
+    SlashItem { label: "Heading 1", hint: "#", turn: Turn::Into(|| Kind::Heading(1)) },
+    SlashItem { label: "Heading 2", hint: "##", turn: Turn::Into(|| Kind::Heading(2)) },
+    SlashItem { label: "Heading 3", hint: "###", turn: Turn::Into(|| Kind::Heading(3)) },
+    SlashItem { label: "Bulleted list", hint: "-", turn: Turn::Into(|| Kind::Bullet) },
+    SlashItem { label: "Numbered list", hint: "1.", turn: Turn::Into(|| Kind::Numbered) },
+    SlashItem { label: "To-do list", hint: "[]", turn: Turn::Into(|| Kind::Task { checked: false }) },
+    SlashItem { label: "Code", hint: "```", turn: Turn::Into(|| Kind::Code { lang: String::new() }) },
+    SlashItem { label: "Image", hint: "", turn: Turn::Into(|| Kind::Image { alt: String::new() }) },
+    SlashItem { label: "Link to note", hint: "[[", turn: Turn::Link },
 ];
+
+fn fold(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
 
 /// The items whose label contains `query`, ignoring case and punctuation.
 pub fn slash_matches(query: &str) -> Vec<&'static SlashItem> {
-    let fold = |s: &str| -> String {
-        s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-    };
     let query = fold(query);
     SLASH_ITEMS.iter().filter(|item| fold(item.label).contains(&query)).collect()
+}
+
+/// Where the `[[` of the link being typed starts, when the caret at byte
+/// `caret` sits inside one that is not closed yet.
+pub fn link_start(text: &str, caret: usize) -> Option<usize> {
+    let before = text.get(..caret)?;
+    let start = before.rfind("[[")?;
+    let typed = &before[start + 2..];
+    (!typed.contains([']', '[', '\n'])).then_some(start)
+}
+
+/// The titles that contain `query`, ignoring case and punctuation, those
+/// that start with it first.
+pub fn link_matches<'a>(titles: &'a [String], query: &str) -> Vec<&'a str> {
+    let query = fold(query);
+    let (mut starts, mut contains) = (Vec::new(), Vec::new());
+    for title in titles {
+        let folded = fold(title);
+        if folded.starts_with(&query) {
+            starts.push(title.as_str());
+        } else if folded.contains(&query) {
+            contains.push(title.as_str());
+        }
+    }
+    starts.extend(contains);
+    starts
 }
 
 #[cfg(test)]
@@ -1142,6 +1178,23 @@ mod tests {
     }
 
     #[test]
+    fn a_link_starts_at_the_last_open_double_bracket_before_the_caret() {
+        assert_eq!(link_start("see [[Ru", 8), Some(4));
+        assert_eq!(link_start("see [[Rust]] and [[G", 20), Some(17));
+        assert_eq!(link_start("see [[Rust]] after", 18), None, "closed");
+        assert_eq!(link_start("see [[Ru", 3), None, "the caret is before it");
+        assert_eq!(link_start("[[a\nb", 5), None, "a link stays on one line");
+    }
+
+    #[test]
+    fn link_matches_put_titles_that_start_with_the_query_first() {
+        let titles = ["Trust".to_owned(), "Rust".to_owned(), "GPUI".to_owned(), "Rust book".to_owned()];
+        assert_eq!(link_matches(&titles, "rust"), ["Rust", "Rust book", "Trust"]);
+        assert_eq!(link_matches(&titles, ""), ["Trust", "Rust", "GPUI", "Rust book"]);
+        assert!(link_matches(&titles, "zzz").is_empty());
+    }
+
+    #[test]
     fn the_slash_menu_filters_by_label() {
         let labels = |q| slash_matches(q).iter().map(|i| i.label).collect::<Vec<_>>();
         assert_eq!(
@@ -1155,7 +1208,8 @@ mod tests {
                 "Numbered list",
                 "To-do list",
                 "Code",
-                "Image"
+                "Image",
+                "Link to note"
             ]
         );
         assert_eq!(labels("head"), ["Heading 1", "Heading 2", "Heading 3"]);
@@ -1163,7 +1217,8 @@ mod tests {
         assert_eq!(labels("todo"), ["To-do list"]);
         assert_eq!(labels("heading 2"), ["Heading 2"]);
         assert_eq!(labels("zzz"), Vec::<&str>::new());
-        assert_eq!((slash_matches("code")[0].kind)(), code(""));
+        assert!(matches!(slash_matches("code")[0].turn, Turn::Into(kind) if kind() == code("")));
+        assert!(matches!(slash_matches("link")[0].turn, Turn::Link));
     }
 
     fn image() -> Kind {

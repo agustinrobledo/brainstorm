@@ -29,7 +29,7 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 - Backspace deletes the selection. Cmd+Z undoes what you did in this window (moves, edits, deletes, connections, pastes), Cmd+Shift+Z redoes it. Changes Claude makes are not undone.
 - Boards: the menu at the top left switches, creates, renames and deletes boards. Cmd+1 to Cmd+9 open the boards in order. Each node lives on one board, and connections stay inside a board.
 - Click a connection to pick it: Backspace removes it, Enter or a double-click labels it.
-- `[[Title]]` in a note links it to the node with that title on the same board, and `[[Title|text]]` shows `text` instead. The connection appears and goes away with the text. Drawing or labelling the same connection by hand keeps it.
+- `[[Title]]` in a note links it to the node with that title on the same board, and `[[Title|text]]` shows `text` instead. Typing `[[` offers the board's titles as you type, and "Link to note" in the `/` menu starts one. While you edit, a link shows as its title and moves as one piece. Clicking it closes the note, flies the camera along the connection, and opens the linked note. The connection appears and goes away with the text. Drawing or labelling the same connection by hand keeps it.
 
 ## Claude
 
