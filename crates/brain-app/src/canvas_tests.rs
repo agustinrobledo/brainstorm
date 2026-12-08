@@ -1912,6 +1912,39 @@ fn thinking_about_two_notes_adds_linked_selected_notes_as_one_undo_step(cx: &mut
 }
 
 #[gpui::test]
+fn thoughts_that_land_off_screen_are_brought_into_view(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    thinking_with(&mut b, |_| Ok(thoughts(&["Objection", "Gap"])));
+    b.canvas.update(b.cx, |c, _| c.camera = Camera { offset: point(px(1500.), px(-60.)), zoom: 1.0 });
+    b.cx.simulate_keystrokes("cmd-a cmd-j 2");
+    b.wait(50);
+
+    let (camera, rects): (Camera, Vec<Rect>) =
+        b.canvas.read_with(b.cx, |c, _| (c.camera, c.graph.nodes.iter().map(|n| n.rect).collect()));
+    assert_eq!(rects.len(), 4);
+    assert_eq!(camera.zoom, 1.0, "it fits at the current zoom");
+    for r in rects {
+        let on = camera.rect_to_screen(r);
+        assert!(on.left() >= px(0.) && on.right() <= px(1920.), "{on:?}");
+        assert!(on.top() >= px(top_bar::HEIGHT) && on.bottom() <= px(1080. - bottom_bar::HEIGHT), "{on:?}");
+    }
+}
+
+#[gpui::test]
+fn thoughts_that_land_in_view_leave_the_camera_alone(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    thinking_with(&mut b, |_| Ok(thoughts(&["Objection"])));
+    b.cx.simulate_keystrokes("cmd-a cmd-j 2");
+    b.wait(50);
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera::default());
+    assert_eq!(b.titles().len(), 3);
+}
+
+#[gpui::test]
 fn long_thoughts_are_placed_clear_of_each_other_once_fitted(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);

@@ -1145,7 +1145,11 @@ impl Canvas {
         });
         match placed {
             Ok(created) if created.is_empty() => {}
-            Ok(created) => self.adopt(created, window, cx),
+            Ok(created) => {
+                let new_notes = created.clone();
+                self.adopt(created, window, cx);
+                self.reveal(&sources, &new_notes, window);
+            }
             Err(e) => {
                 let message = format!("{e:#}").lines().next().unwrap_or_default().to_owned();
                 self.thinking = Thinking::Failed(message);
@@ -1158,6 +1162,15 @@ impl Canvas {
             }
         }
         cx.notify();
+    }
+
+    /// Brings the sources and the notes made from them into view. Nothing
+    /// animates a camera move but a link's trip, so this is a direct jump.
+    fn reveal(&mut self, sources: &[NodeId], created: &[NodeId], window: &Window) {
+        let rects = self.graph.nodes.iter().filter(|n| sources.contains(&n.id) || created.contains(&n.id)).map(|n| n.rect);
+        if let Some(all) = rects.reduce(crate::camera::union) {
+            self.camera.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT);
+        }
     }
 
     /// What the bottom bar says about the request, if anything.
