@@ -6,7 +6,9 @@ use crate::interaction::{
 };
 use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
-use crate::style;
+use crate::bottom_bar;
+use crate::top_bar;
+use crate::style::{self, Typography as _, len, radius, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
@@ -16,7 +18,7 @@ use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, Styled as _,
-    Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, rems, rgb, size,
+    Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::input::{Escape, MoveDown, MoveUp};
 use std::collections::{BTreeSet, HashMap};
@@ -34,7 +36,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 const DRAG_THRESHOLD: f32 = 3.0;
 const GRID_STEP: f32 = 24.0;
-const BASE_REM: f32 = 16.0;
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -63,6 +64,7 @@ pub struct Canvas {
     space_held: bool,
     editing: Option<Editor>,
     palette: Option<Palette>,
+    shortcuts_open: bool,
     capture_running: Arc<AtomicBool>,
     focus: FocusHandle,
 }
@@ -96,6 +98,7 @@ impl Canvas {
             space_held: false,
             editing: None,
             palette: None,
+            shortcuts_open: false,
             capture_running: Arc::new(AtomicBool::new(false)),
             focus,
         };
@@ -263,6 +266,12 @@ impl Canvas {
         cx.notify();
     }
 
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_none() {
+            self.toggle_palette(&TogglePalette, window, cx);
+        }
+    }
+
     pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         self.focus.focus(window, cx);
@@ -309,6 +318,8 @@ impl Canvas {
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             self.close_palette(window, cx);
+        } else if self.shortcuts_open {
+            self.toggle_shortcuts(cx);
         } else if self.editing.is_some() {
             self.stop_editing(window, cx);
         } else {
@@ -396,7 +407,29 @@ impl Canvas {
         }
     }
 
+    /// Zooms by `factor` around the middle of the window.
+    pub fn zoom_by(&mut self, factor: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let viewport = window.viewport_size();
+        self.camera.zoom_around(point(viewport.width / 2., viewport.height / 2.), factor);
+        cx.notify();
+    }
+
+    pub fn reset_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let factor = 1.0 / self.camera.zoom;
+        self.zoom_by(factor, window, cx);
+    }
+
+    pub fn fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fit_all(&FitAll, window, cx);
+    }
+
+    pub fn toggle_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.shortcuts_open = !self.shortcuts_open;
+        cx.notify();
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcuts_open = false;
         self.stop_editing(window, cx);
         self.focus.focus(window, cx);
         // GPUI focuses a focus-tracking element after its mouse-down listeners
@@ -646,7 +679,7 @@ fn is_url(text: &str) -> bool {
         && !text.contains(char::is_whitespace)
 }
 
-fn paint_grid(camera: &Camera, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint_grid(camera: &Camera, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
     let mut step = GRID_STEP * camera.zoom;
     // Zoomed far out, drop every other dot instead of drawing a solid haze.
     while step < 14.0 {
@@ -654,7 +687,6 @@ fn paint_grid(camera: &Camera, bounds: Bounds<Pixels>, window: &mut Window) {
     }
     let first = |offset: Pixels| f32::from(offset).rem_euclid(step);
     let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-    let color: Hsla = rgb(style::GRID_DOT).into();
     let mut y = first(camera.offset.y);
     while y < height {
         let mut x = first(camera.offset.x);
@@ -670,6 +702,7 @@ fn paint_grid(camera: &Camera, bounds: Bounds<Pixels>, window: &mut Window) {
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let camera = self.camera;
+        let c = style::colors(cx);
         let viewport = Bounds::new(Point::default(), window.viewport_size());
         let curves = self.curves();
 
@@ -682,11 +715,11 @@ impl Render for Canvas {
                     div()
                         .flex_none()
                         .whitespace_nowrap()
-                        .px(rems(0.375))
-                        .rounded(rems(0.25))
-                        .bg(rgb(style::BACKGROUND))
-                        .text_size(rems(0.75))
-                        .text_color(rgb(style::MUTED))
+                        .px(len(space::XXS))
+                        .rounded(len(radius::XS))
+                        .bg(c.neutral_1)
+                        .text_style(text::XS)
+                        .text_color(c.neutral_7)
                         .child(label),
                 )
             })
@@ -695,11 +728,10 @@ impl Render for Canvas {
         let backdrop = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                paint_grid(&camera, bounds, window);
+                paint_grid(&camera, bounds, c.neutral_4, window);
                 for (curve, lit, _) in &curves {
-                    let (color, width) =
-                        if *lit { (style::ACCENT, 2.0) } else { (style::EDGE, 1.5) };
-                    curve.paint(&camera, rgb(color).into(), px(width), window);
+                    let (color, width) = if *lit { (c.color_1, 2.0) } else { (c.neutral_5, 1.5) };
+                    curve.paint(&camera, color, px(width), window);
                 }
             },
         )
@@ -726,7 +758,7 @@ impl Render for Canvas {
             let editor = editing.as_ref().filter(|e| e.id == node.id);
             cards.push(node_view::render(node, *bounds, chrome, editor, cx));
             if editor.is_none() && !connecting && self.shows_handles(&node.id) {
-                handles.push(node_view::handles(*bounds));
+                handles.push(node_view::handles(*bounds, &c));
             }
         }
         self.editing = editing;
@@ -742,8 +774,8 @@ impl Render for Canvas {
                         .w(area.size.width)
                         .h(area.size.height)
                         .border_1()
-                        .border_color(rgb(style::ACCENT))
-                        .bg(rgb(style::ACCENT).opacity(0.08)),
+                        .border_color(c.color_1)
+                        .bg(style::transparent(c.color_1)),
                 )
             }
             _ => None,
@@ -753,8 +785,8 @@ impl Render for Canvas {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(rgb(style::BACKGROUND))
-            .text_color(rgb(style::TEXT))
+            .bg(c.neutral_1)
+            .text_color(c.neutral_10)
             .cursor(self.cursor())
             .track_focus(&self.focus)
             .key_context(CONTEXT)
@@ -780,7 +812,7 @@ impl Render for Canvas {
 
         root.child(backdrop)
             .child(zoomed(
-                px(BASE_REM * camera.zoom),
+                px(style::BASE_REM * camera.zoom),
                 // Labels go above the cards: one hidden behind an unrelated node
                 // reads as missing.
                 div().absolute().size_full().children(cards).children(labels),
@@ -795,23 +827,14 @@ impl Render for Canvas {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(rgb(style::MUTED))
+                        .text_style(text::S)
+                        .text_color(c.neutral_7)
                         .child("Double-click anywhere to write a note, or paste a link with ⌘V"),
                 )
             })
-            .child(
-                div()
-                    .absolute()
-                    .bottom_3()
-                    .left_4()
-                    .right_4()
-                    .flex()
-                    .justify_between()
-                    .text_xs()
-                    .text_color(rgb(style::MUTED).opacity(0.7))
-                    .child("⌘K jump   ⌘V paste   ⌘L connect   ⌘0 fit   space+drag pan")
-                    .child(format!("{:.0}%", camera.zoom * 100.0)),
-            )
+            .child(bottom_bar::render(self.shortcuts_open, camera.zoom, viewport.size.height, cx))
+            .child(top_bar::fade(cx))
+            .child(top_bar::render(cx))
             .children(self.palette.as_ref().map(|p| palette::render(p, &self.graph, cx)))
     }
 }

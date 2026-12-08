@@ -1,6 +1,6 @@
 # brain-mcp
 
-A local stdio MCP server for the second brain canvas. Claude can read the brain and add to it. The desktop app shows changes live.
+A local stdio MCP server for the Brainstorm canvas. Claude can read the brain and add to it. The desktop app shows changes live.
 
 ## Build
 
@@ -11,7 +11,7 @@ cargo build --release -p brain-mcp
 ## Register with Claude Code
 
 ```
-claude mcp add secondbrain -- /abs/path/target/release/brain-mcp
+claude mcp add brainstorm -- /abs/path/target/release/brain-mcp
 ```
 
 ## Register with Claude Desktop
@@ -21,7 +21,7 @@ Add this to `claude_desktop_config.json`.
 ```json
 {
   "mcpServers": {
-    "secondbrain": {
+    "brainstorm": {
       "command": "/abs/path/target/release/brain-mcp"
     }
   }

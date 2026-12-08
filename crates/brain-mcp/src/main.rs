@@ -42,7 +42,7 @@ fn handle(ctx: &mut Ctx, registry: &Registry, msg: &Value) -> Option<Value> {
                 json!({
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "secondbrain", "version": env!("CARGO_PKG_VERSION")},
+                    "serverInfo": {"name": "brainstorm", "version": env!("CARGO_PKG_VERSION")},
                 }),
             )
         }
@@ -76,7 +76,7 @@ fn main() -> Result<()> {
     let registry = Registry::new();
     let stdin = std::io::stdin().lock();
     let mut stdout = std::io::stdout().lock();
-    eprintln!("secondbrain mcp: data at {}", brain_core::data_dir().display());
+    eprintln!("brainstorm mcp: data at {}", brain_core::data_dir().display());
 
     for line in stdin.lines() {
         let line = line?;

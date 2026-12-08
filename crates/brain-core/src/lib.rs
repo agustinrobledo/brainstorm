@@ -5,7 +5,7 @@ pub use capture::{capture_page, fetch_title, run_capture_worker};
 pub use store::Store;
 
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
@@ -86,9 +86,52 @@ pub const NOTE_SIZE: (f32, f32) = (280.0, 180.0);
 pub const LINK_SIZE: (f32, f32) = (320.0, 260.0);
 pub const CLAIM_TIMEOUT_SECS: i64 = 120;
 
-/// `$BRAIN_HOME`, else `~/Library/Application Support/secondbrain` (platform data dir).
+/// `$BRAIN_HOME`, else `~/Library/Application Support/brainstorm` (platform data dir).
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("BRAIN_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::data_dir().expect("no data dir").join("secondbrain"))
+    if let Some(home) = std::env::var_os("BRAIN_HOME") {
+        return PathBuf::from(home);
+    }
+    let base = dirs::data_dir().expect("no data dir");
+    adopt_old_dir(&base.join("secondbrain"), &base.join("brainstorm"))
+}
+
+/// The app was called Second Brain and kept its data in `old`. Moves that
+/// folder to `new` the first time, and keeps using `old` if the move fails,
+/// so a rename never shows up as an empty brain.
+fn adopt_old_dir(old: &Path, new: &Path) -> PathBuf {
+    if new.exists() || !old.is_dir() {
+        return new.to_path_buf();
+    }
+    match std::fs::rename(old, new) {
+        Ok(()) => new.to_path_buf(),
+        Err(e) => {
+            eprintln!("brainstorm: moving {} to {}: {e}", old.display(), new.display());
+            old.to_path_buf()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adopt_old_dir;
+
+    #[test]
+    fn the_old_data_folder_moves_once_and_a_newer_one_wins() {
+        let root = tempfile::tempdir().unwrap();
+        let (old, new) = (root.path().join("secondbrain"), root.path().join("brainstorm"));
+
+        // Nothing yet: the new folder, created later by the store.
+        assert_eq!(adopt_old_dir(&old, &new), new);
+
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("brain.db"), "notes").unwrap();
+        assert_eq!(adopt_old_dir(&old, &new), new);
+        assert_eq!(std::fs::read_to_string(new.join("brain.db")).unwrap(), "notes");
+        assert!(!old.exists());
+
+        // Both exist: the new one is never overwritten.
+        std::fs::create_dir(&old).unwrap();
+        assert_eq!(adopt_old_dir(&old, &new), new);
+        assert!(old.exists());
+    }
 }

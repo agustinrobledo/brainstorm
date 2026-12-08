@@ -1,20 +1,22 @@
 #!/bin/sh
-# Builds target/SecondBrain.app around the brain-app binary.
+# Builds target/Brainstorm.app around the brain-app binary.
 set -eu
 cd "$(dirname "$0")/.."
 PROFILE="${1:-release}"
 if [ "$PROFILE" = release ]; then cargo build -p brain-app --release; else cargo build -p brain-app; fi
-APP=target/SecondBrain.app
+APP=target/Brainstorm.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-cp "target/$PROFILE/brain-app" "$APP/Contents/MacOS/SecondBrain"
+cp "target/$PROFILE/brain-app" "$APP/Contents/MacOS/Brainstorm"
+mkdir -p "$APP/Contents/Resources/fonts"
+find crates/brain-app/assets/fonts \( -name '*.otf' -o -name '*.ttf' \) -exec cp {} "$APP/Contents/Resources/fonts/" \;
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>SecondBrain</string>
-<key>CFBundleIdentifier</key><string>dev.secondbrain.app</string>
-<key>CFBundleExecutable</key><string>SecondBrain</string>
+<key>CFBundleName</key><string>Brainstorm</string>
+<key>CFBundleIdentifier</key><string>dev.brainstorm.app</string>
+<key>CFBundleExecutable</key><string>Brainstorm</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>0.1.0</string>
 <key>NSHighResolutionCapable</key><true/>

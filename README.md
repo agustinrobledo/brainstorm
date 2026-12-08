@@ -1,15 +1,15 @@
-# Second Brain
+# Brainstorm
 
 An infinite canvas for notes and web pages, built with GPUI. Claude reads and writes the same canvas through a local MCP server.
 
 ## Run
 
 ```sh
-./scripts/bundle.sh          # builds target/SecondBrain.app (release)
-open target/SecondBrain.app
+./scripts/bundle.sh          # builds target/Brainstorm.app (release)
+open target/Brainstorm.app
 ```
 
-Data lives in `~/Library/Application Support/secondbrain` (`brain.db` and `shots/`). Set `BRAIN_HOME` to use another folder.
+Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` and the chosen `appearance`). Data from before the rename (`secondbrain`) moves there on first launch. Set `BRAIN_HOME` to use another folder.
 
 ## Use
 
@@ -24,7 +24,7 @@ Data lives in `~/Library/Application Support/secondbrain` (`brain.db` and `shots
 
 ```sh
 cargo build --release -p brain-mcp
-claude mcp add secondbrain -- "$PWD/target/release/brain-mcp"
+claude mcp add brainstorm -- "$PWD/target/release/brain-mcp"
 ```
 
 See `crates/brain-mcp/README.md` for the tools and the Claude Desktop config. Changes Claude makes appear on the open canvas within half a second.

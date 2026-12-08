@@ -1,10 +1,10 @@
 use crate::canvas::Canvas;
-use crate::style;
+use crate::style::{self, Typography as _, len, radius, space, text};
 use brain_core::{Graph, Node, NodeKind};
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    black, prelude::FluentBuilder as _, px, rgb,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 
@@ -55,7 +55,10 @@ pub fn matches<'a>(graph: &'a Graph, query: &str) -> Vec<&'a Node> {
     by_title
 }
 
+/// A modal Autocomplete: the theme's Dialog backdrop under an Autocomplete
+/// popover that holds the input part, the option rows, and the empty message.
 pub fn render(palette: &Palette, graph: &Graph, cx: &mut Context<Canvas>) -> impl IntoElement {
+    let c = style::colors(cx);
     let rows = palette.matches(graph, cx);
     let highlighted = palette.highlighted.min(rows.len().saturating_sub(1));
     let nothing = rows.is_empty();
@@ -68,7 +71,7 @@ pub fn render(palette: &Palette, graph: &Graph, cx: &mut Context<Canvas>) -> imp
         .items_start()
         .justify_center()
         .pt(px(110.))
-        .bg(black().opacity(0.45))
+        .bg(c.backdrop)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|canvas, _, window, cx| canvas.close_palette(window, cx)),
@@ -78,46 +81,52 @@ pub fn render(palette: &Palette, graph: &Graph, cx: &mut Context<Canvas>) -> imp
                 .w(px(520.))
                 .flex()
                 .flex_col()
+                .gap(len(space::XXS))
+                .p(len(space::XXS))
                 .overflow_hidden()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(rgb(style::CARD_BORDER))
-                .bg(rgb(style::CARD))
-                .shadow_lg()
-                .text_color(rgb(style::TEXT))
+                .rounded(len(radius::S))
+                .bg(c.popup)
+                .shadow(style::shadow_m(&c))
+                .text_style(text::S)
+                .text_color(c.neutral_10)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().p_1().child(Input::new(&palette.input).appearance(false)))
-                .child(div().h(px(1.)).bg(rgb(style::CARD_BORDER)))
+                .child(
+                    div()
+                        .p(len(space::S))
+                        .rounded(len(radius::S))
+                        .bg(c.neutral_3)
+                        .child(Input::new(&palette.input).appearance(false).text_style(text::S)),
+                )
                 .when(nothing, |el| {
                     el.child(
                         div()
-                            .px_4()
-                            .py_3()
-                            .text_sm()
-                            .text_color(rgb(style::MUTED))
+                            .px(len(space::XS))
+                            .py(len(space::S))
+                            .text_color(c.neutral_7)
                             .child("No matches"),
                     )
                 })
                 .children(rows.into_iter().enumerate().map(|(ix, node)| {
                     let id = node.id.clone();
+                    let fill = c.neutral_3;
                     div()
                         .id(("palette-row", ix))
-                        .px_4()
-                        .py_2()
+                        .p(len(space::XS))
+                        .rounded(len(radius::S))
                         .flex()
                         .flex_col()
                         .cursor_pointer()
-                        .when(ix == highlighted, |el| el.bg(rgb(style::ACCENT).opacity(0.18)))
-                        .hover(|el| el.bg(rgb(style::ACCENT).opacity(0.1)))
+                        .when(ix == highlighted, |el| el.bg(fill))
+                        .hover(move |el| el.bg(fill))
                         .on_click(cx.listener(move |canvas, _, window, cx| {
                             canvas.jump_to(&id, window, cx)
                         }))
-                        .child(div().text_sm().truncate().child(display_title(node)))
+                        .child(div().truncate().child(display_title(node)))
                         .child(
                             div()
-                                .text_xs()
+                                .text_style(text::XS)
                                 .truncate()
-                                .text_color(rgb(style::MUTED))
+                                .text_color(c.neutral_7)
                                 .child(subtitle(node)),
                         )
                 })),

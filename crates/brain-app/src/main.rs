@@ -1,3 +1,4 @@
+mod bottom_bar;
 mod camera;
 mod canvas;
 mod edges;
@@ -6,6 +7,8 @@ mod interaction;
 mod node_view;
 mod palette;
 mod style;
+mod toolbar;
+mod top_bar;
 mod zoomed;
 
 use brain_core::Store;
@@ -19,9 +22,10 @@ use gpui_component::{Root, Theme, ThemeMode};
 actions!(app, [Quit]);
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
+    gpui_platform::application().with_assets(style::Assets).run(|cx: &mut App| {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
+        style::install(cx);
         canvas::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -33,13 +37,18 @@ fn main() {
                 size(px(1280.), px(820.)),
                 cx,
             ))),
+            // The app draws its own title bar (top_bar.rs) and moves the window itself.
             titlebar: Some(TitlebarOptions {
-                title: Some("Second Brain".into()),
-                ..Default::default()
+                title: Some("Brainstorm".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(top_bar::traffic_lights()),
             }),
+            app_owns_titlebar_drag: true,
             ..Default::default()
         };
         let opened = cx.open_window(options, |window, cx| {
+            // Following the system needs the window's appearance.
+            style::follow_saved_appearance(window, cx);
             let store = Store::open_default().expect("opening the brain database");
             let view = cx.new(|cx| Canvas::new(store, window, cx).expect("loading the graph"));
             cx.new(|cx| Root::new(view, window, cx))

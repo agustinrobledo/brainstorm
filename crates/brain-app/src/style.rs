@@ -1,12 +1,371 @@
-//! The canvas palette. Fixed rather than theme-derived: the canvas is always dark.
+//! The SecondBrain theme (see GUI.md and gui/themes/secondbrain.md).
+//!
+//! Literal values live only here; views use the named tokens. Lengths are the
+//! theme's resolved pixels expressed in rems of `BASE_REM`, so inside the
+//! zoomed canvas they scale with the camera and outside it they are exact.
 
-pub const BACKGROUND: u32 = 0x111113;
-pub const GRID_DOT: u32 = 0x34343c;
-pub const CARD: u32 = 0x1b1b20;
-pub const CARD_BORDER: u32 = 0x303038;
-pub const SHOT_BACKDROP: u32 = 0x15151a;
-pub const TEXT: u32 = 0xe8e8ec;
-pub const MUTED: u32 = 0x9494a0;
-pub const ACCENT: u32 = 0x7c9cff;
-pub const EDGE: u32 = 0x5a5a66;
-pub const DANGER: u32 = 0xe5737a;
+use gpui::{
+    App, AssetSource, BoxShadow, Global, Hsla, Rems, SharedString, Styled, Window,
+    WindowAppearance, point, px, rems, rgb,
+};
+use gpui_component::{ActiveTheme as _, Theme, ThemeMode};
+use std::{borrow::Cow, path::PathBuf};
+
+/// The rem size every token length is expressed against (gpui-component's
+/// default `font.size`, which Root installs as the window rem size).
+pub const BASE_REM: f32 = 16.0;
+
+/// A theme length (spacing, radius, type size) in pixels at zoom 1.
+pub fn len(px: f32) -> Rems {
+    rems(px / BASE_REM)
+}
+
+pub mod space {
+    pub const XXS: f32 = 5.0;
+    pub const XS: f32 = 10.0;
+    pub const S: f32 = 16.0;
+    pub const M: f32 = 21.0;
+    pub const L: f32 = 31.0;
+}
+
+pub mod radius {
+    pub const XS: f32 = 4.0;
+    pub const S: f32 = 7.0;
+    pub const M: f32 = 11.0;
+}
+
+/// A body text style: size and its paired line height. Letter spacing is
+/// part of the theme but GPUI has no tracking control.
+#[derive(Clone, Copy)]
+pub struct TextStyle {
+    pub size: f32,
+    pub line: f32,
+}
+
+pub mod text {
+    use super::TextStyle;
+    pub const XS: TextStyle = TextStyle { size: 13.0, line: 17.0 };
+    pub const S: TextStyle = TextStyle { size: 15.0, line: 22.0 };
+    pub const M: TextStyle = TextStyle { size: 17.0, line: 26.0 };
+}
+
+pub mod weight {
+    use gpui::FontWeight;
+    pub const REGULAR: FontWeight = FontWeight(400.0);
+    pub const MEDIUM: FontWeight = FontWeight(500.0);
+}
+
+pub trait Typography: Styled + Sized {
+    fn text_style(self, style: TextStyle) -> Self {
+        self.text_size(len(style.size)).line_height(len(style.line))
+    }
+}
+
+impl<T: Styled> Typography for T {}
+
+/// The theme's colors for the active mode. The transparent level is the solid
+/// color at 20%.
+#[derive(Clone, Copy)]
+pub struct Colors {
+    pub neutral_1: Hsla,
+    pub neutral_3: Hsla,
+    pub neutral_4: Hsla,
+    pub neutral_5: Hsla,
+    pub neutral_6: Hsla,
+    pub neutral_7: Hsla,
+    pub neutral_10: Hsla,
+    pub color_1: Hsla,
+    pub error: Hsla,
+    /// `primaryForeground`: text on `color_1`.
+    pub on_color_1: Hsla,
+    /// Popup and card surfaces: neutral-2 in dark, neutral-1 in light.
+    pub popup: Hsla,
+    /// Modal backdrop: neutral-1-transparent in dark, neutral-10-transparent in light.
+    pub backdrop: Hsla,
+    /// Shadow color: neutral-1 in dark, neutral-10 in light.
+    pub shadow: Hsla,
+}
+
+pub fn transparent(color: Hsla) -> Hsla {
+    color.opacity(0.2)
+}
+
+fn hex(value: u32) -> Hsla {
+    rgb(value).into()
+}
+
+fn dark() -> Colors {
+    let neutral_1 = hex(0x000000);
+    Colors {
+        neutral_1,
+        neutral_3: hex(0x272b31),
+        neutral_4: hex(0x393e43),
+        neutral_5: hex(0x52575d),
+        neutral_6: hex(0x7e848a),
+        neutral_7: hex(0xa6acb3),
+        neutral_10: hex(0xffffff),
+        color_1: hex(0xff6fff),
+        error: hex(0xfc032d),
+        on_color_1: hex(0x1c2026),
+        popup: hex(0x1c2026),
+        backdrop: transparent(neutral_1),
+        shadow: neutral_1,
+    }
+}
+
+fn light() -> Colors {
+    let neutral_10 = hex(0x000000);
+    Colors {
+        neutral_1: hex(0xffffff),
+        neutral_3: hex(0xf3f4f6),
+        neutral_4: hex(0xe5e7eb),
+        neutral_5: hex(0xc8ced5),
+        neutral_6: hex(0x9ca2a9),
+        neutral_7: hex(0x787e84),
+        neutral_10,
+        color_1: hex(0xff6fff),
+        error: hex(0xfc032d),
+        on_color_1: hex(0xfbfbfc),
+        popup: hex(0xffffff),
+        backdrop: transparent(neutral_10),
+        shadow: neutral_10,
+    }
+}
+
+pub fn colors(cx: &App) -> Colors {
+    if cx.theme().mode.is_dark() { dark() } else { light() }
+}
+
+/// Elevation M: a contact layer and an ambient layer at 12% strength.
+pub fn shadow_m(c: &Colors) -> Vec<BoxShadow> {
+    let layer = |y: f32, blur: f32, alpha: f32| BoxShadow {
+        color: c.shadow.opacity(alpha),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
+    };
+    vec![layer(2., 6., 0x0d as f32 / 255.), layer(8., 24., 0x13 as f32 / 255.)]
+}
+
+/// The selection/focus ring, drawn as a zero-blur shadow so it never shifts layout.
+pub fn ring(color: Hsla) -> BoxShadow {
+    BoxShadow {
+        color,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    }
+}
+
+/// The body/display/data family. Falls back to the platform sans when the
+/// Timeless Grotesk files have not been added (the stack's `sans-serif`).
+const FAMILY: &str = "Timeless Grotesk";
+const FALLBACK_FAMILY: &str = ".SystemUIFont";
+
+/// Registers the theme's fonts and points gpui-component's theme (inputs,
+/// markdown, Root's inherited font and colors) at the theme tokens.
+pub fn install(cx: &mut App) {
+    let family = if load_fonts(cx) { FAMILY } else { FALLBACK_FAMILY };
+    let _ = CHOSEN_FAMILY.set(family);
+    apply(cx);
+}
+
+/// The family `install` settled on, reapplied on every mode change.
+static CHOSEN_FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Switches between light and dark. Changing the mode reloads gpui-component's
+/// own theme, so the theme tokens are applied again over it.
+pub fn set_mode(mode: ThemeMode, cx: &mut App) {
+    Theme::change(mode, None, cx);
+    apply(cx);
+}
+
+/// What the user picked in Appearance. `System` follows macOS, live.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Appearance {
+    System,
+    Light,
+    Dark,
+}
+
+struct ChosenAppearance(Appearance);
+impl Global for ChosenAppearance {}
+
+pub fn appearance(cx: &App) -> Appearance {
+    cx.try_global::<ChosenAppearance>().map_or(Appearance::System, |c| c.0)
+}
+
+/// Applies the appearance saved last time (System until one is picked) and
+/// keeps following macOS while it is System.
+pub fn follow_saved_appearance(window: &mut Window, cx: &mut App) {
+    cx.set_global(ChosenAppearance(saved_appearance()));
+    resolve(window, cx);
+    window
+        .observe_window_appearance(|window, cx| {
+            if appearance(cx) == Appearance::System {
+                resolve(window, cx);
+            }
+        })
+        .detach();
+}
+
+/// Picks an appearance and remembers it for the next launch.
+pub fn choose_appearance(choice: Appearance, window: &mut Window, cx: &mut App) {
+    apply_appearance(choice, window, cx);
+    let file = appearance_file();
+    let text = match choice {
+        Appearance::System => "system",
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
+    };
+    let saved = std::fs::create_dir_all(brain_core::data_dir())
+        .and_then(|()| std::fs::write(&file, text));
+    if let Err(e) = saved {
+        eprintln!("brain: saving the appearance to {}: {e}", file.display());
+    }
+}
+
+/// Picks an appearance for this session only.
+pub fn apply_appearance(choice: Appearance, window: &Window, cx: &mut App) {
+    cx.set_global(ChosenAppearance(choice));
+    resolve(window, cx);
+}
+
+fn resolve(window: &Window, cx: &mut App) {
+    let mode = match appearance(cx) {
+        Appearance::Light => ThemeMode::Light,
+        Appearance::Dark => ThemeMode::Dark,
+        Appearance::System => match window.appearance() {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
+            WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
+        },
+    };
+    if cx.theme().mode != mode {
+        set_mode(mode, cx);
+    }
+}
+
+fn saved_appearance() -> Appearance {
+    match std::fs::read_to_string(appearance_file()).as_deref().map(str::trim) {
+        Ok("light") => Appearance::Light,
+        Ok("dark") => Appearance::Dark,
+        _ => Appearance::System,
+    }
+}
+
+/// Next to the brain's database, so `BRAIN_HOME` keeps it apart too.
+fn appearance_file() -> PathBuf {
+    brain_core::data_dir().join("appearance")
+}
+
+fn apply(cx: &mut App) {
+    let family = CHOSEN_FAMILY.get().copied().unwrap_or(FALLBACK_FAMILY);
+    let c = colors(cx);
+    Theme::update(cx, |theme| {
+        theme.font_family = SharedString::from(family);
+        theme.radius = px(radius::S);
+        theme.radius_lg = px(radius::M);
+        theme.shadow = false;
+        theme.background = c.neutral_1;
+        theme.foreground = c.neutral_10;
+        theme.muted = c.neutral_3;
+        theme.muted_foreground = c.neutral_7;
+        theme.border = c.neutral_4;
+        theme.input = c.neutral_4;
+        theme.ring = c.color_1;
+        theme.caret = c.neutral_10;
+        theme.selection = transparent(c.color_1);
+        theme.primary = c.color_1;
+        theme.primary_foreground = c.on_color_1;
+        theme.secondary = c.neutral_3;
+        theme.secondary_foreground = c.neutral_10;
+        theme.accent = c.neutral_3;
+        theme.accent_foreground = c.neutral_10;
+        theme.popover = c.popup;
+        theme.popover_foreground = c.neutral_10;
+        theme.danger = c.error;
+        theme.link = c.color_1;
+        theme.link_hover = c.color_1;
+        theme.link_active = c.color_1;
+        theme.overlay = c.backdrop;
+        theme.title_bar = c.neutral_1;
+        theme.title_bar_border = c.neutral_4;
+        theme.list_hover = c.neutral_3;
+        theme.list_active = c.neutral_3;
+        theme.scrollbar_thumb = c.neutral_5;
+        theme.scrollbar_thumb_hover = c.neutral_6;
+        // Shown whenever content overflows, not only while scrolling.
+        theme.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
+    });
+}
+
+/// Loads every .otf/.ttf in the first font folder found: the app bundle's
+/// `Resources/fonts`, then this crate's `assets/fonts` for dev builds.
+/// Returns whether Timeless Grotesk is now available.
+fn load_fonts(cx: &mut App) -> bool {
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/fonts")));
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
+    let Some(dir) = bundled.into_iter().chain([dev]).find(|d| d.is_dir()) else {
+        return false;
+    };
+    let fonts: Vec<Cow<'static, [u8]>> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "otf" || e == "ttf"))
+        .filter_map(|p| std::fs::read(p).ok().map(Cow::Owned))
+        .collect();
+    if fonts.is_empty() {
+        eprintln!("brain: no Timeless Grotesk files in {}; using the system font", dir.display());
+        return false;
+    }
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        eprintln!("brain: loading fonts from {}: {e:#}", dir.display());
+        return false;
+    }
+    let loaded = cx.text_system().all_font_names().iter().any(|n| n == FAMILY);
+    if !loaded {
+        eprintln!("brain: fonts in {} do not include {FAMILY}; using the system font", dir.display());
+    }
+    loaded
+}
+
+/// Embedded icon artwork (Phosphor, regular weight).
+pub struct Assets;
+
+pub const ICON_ARROW_UP_RIGHT: &str = "icons/arrow-up-right.svg";
+pub const ICON_KEYBOARD: &str = "icons/keyboard.svg";
+pub const ICON_MINUS: &str = "icons/minus.svg";
+pub const ICON_PLUS: &str = "icons/plus.svg";
+pub const ICON_CORNERS_OUT: &str = "icons/corners-out.svg";
+pub const ICON_MAGNIFYING_GLASS: &str = "icons/magnifying-glass.svg";
+pub const ICON_SUN: &str = "icons/sun.svg";
+pub const ICON_MOON: &str = "icons/moon.svg";
+pub const ICON_CIRCLE_HALF: &str = "icons/circle-half.svg";
+
+const ICONS: &[(&str, &[u8])] = &[
+    (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
+    (ICON_KEYBOARD, include_bytes!("../assets/icons/keyboard.svg")),
+    (ICON_MINUS, include_bytes!("../assets/icons/minus.svg")),
+    (ICON_PLUS, include_bytes!("../assets/icons/plus.svg")),
+    (ICON_CORNERS_OUT, include_bytes!("../assets/icons/corners-out.svg")),
+    (ICON_MAGNIFYING_GLASS, include_bytes!("../assets/icons/magnifying-glass.svg")),
+    (ICON_SUN, include_bytes!("../assets/icons/sun.svg")),
+    (ICON_MOON, include_bytes!("../assets/icons/moon.svg")),
+    (ICON_CIRCLE_HALF, include_bytes!("../assets/icons/circle-half.svg")),
+];
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        Ok(ICONS.iter().find(|(p, _)| *p == path).map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, _path: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(ICONS.iter().map(|(p, _)| SharedString::from(*p)).collect())
+    }
+}

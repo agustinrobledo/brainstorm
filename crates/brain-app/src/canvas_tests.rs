@@ -237,13 +237,14 @@ fn marquee_selects_what_it_touches(cx: &mut TestAppContext) {
     let mut ids = None;
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, bb) = ids.unwrap();
-    b.press(at(50., 50.), NONE, 1);
+    // Below the top bar, which takes presses along the top edge.
+    b.press(at(50., 70.), NONE, 1);
     b.cx.simulate_mouse_move(at(120., 120.), MouseButton::Left, NONE);
     b.assert_selected(&[&a]);
     b.cx.simulate_mouse_move(at(520., 300.), MouseButton::Left, NONE);
     b.assert_selected(&[&a, &bb]);
-    b.cx.simulate_mouse_move(at(60., 60.), MouseButton::Left, NONE);
-    b.release(at(60., 60.));
+    b.cx.simulate_mouse_move(at(60., 80.), MouseButton::Left, NONE);
+    b.release(at(60., 80.));
     b.assert_selected(&[]);
 }
 
@@ -375,4 +376,54 @@ fn enter_in_the_title_moves_to_the_body(cx: &mut TestAppContext) {
     b.cx.simulate_keystrokes("escape");
     let node = b.other.graph().unwrap().nodes.remove(0);
     assert_eq!((node.title.as_str(), node.body.as_str()), ("T", "line one\nline two"));
+}
+
+#[gpui::test]
+fn escape_closes_the_shortcuts_before_clearing_the_selection(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    b.click(at(150., 150.), NONE);
+    b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
+
+    b.cx.simulate_keystrokes("escape");
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.shortcuts_open));
+    b.assert_selected(&[&a]);
+
+    b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
+    b.click(at(900., 600.), NONE);
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.shortcuts_open));
+}
+
+#[gpui::test]
+fn switching_the_theme_mode_reapplies_the_theme_colors(cx: &mut TestAppContext) {
+    use gpui_component::{ActiveTheme as _, ThemeMode};
+    let mut b = open(cx, two_notes_only);
+    b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
+    for (mode, canvas) in [(ThemeMode::Light, 0xffffff), (ThemeMode::Dark, 0x000000)] {
+        b.cx.update(|_, cx| crate::style::set_mode(mode, cx));
+        b.cx.run_until_parked();
+        b.cx.update(|_, cx| {
+            assert_eq!(cx.theme().mode, mode);
+            assert_eq!(cx.theme().background, gpui::rgb(canvas).into());
+        });
+    }
+}
+
+#[gpui::test]
+fn system_appearance_follows_the_window_and_an_explicit_choice_overrides_it(
+    cx: &mut TestAppContext,
+) {
+    use crate::style::{Appearance, apply_appearance};
+    use gpui_component::{ActiveTheme as _, ThemeMode};
+    let b = open(cx, |_| {});
+    // The test platform's windows have the light appearance.
+    for (choice, mode) in [
+        (Appearance::Dark, ThemeMode::Dark),
+        (Appearance::System, ThemeMode::Light),
+        (Appearance::Light, ThemeMode::Light),
+    ] {
+        b.cx.update(|window, cx| apply_appearance(choice, window, cx));
+        b.cx.update(|_, cx| assert_eq!(cx.theme().mode, mode, "{choice:?}"));
+    }
 }

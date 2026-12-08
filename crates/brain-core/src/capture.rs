@@ -70,7 +70,7 @@ pub fn fetch_title(url: &str) -> Option<String> {
         .new_agent();
     let html = agent
         .get(url)
-        .header("User-Agent", "Mozilla/5.0 (Macintosh) secondbrain")
+        .header("User-Agent", "Mozilla/5.0 (Macintosh) brainstorm")
         .call()
         .ok()?
         .body_mut()
