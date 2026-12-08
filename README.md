@@ -24,8 +24,10 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 
 ```sh
 cargo build --release -p brain-mcp
-claude mcp add brainstorm -- "$PWD/target/release/brain-mcp"
+claude mcp add brainstorm -s user -- "$PWD/target/release/brain-mcp"
 ```
+
+If you registered it as `secondbrain` before the rename, remove that entry first with `claude mcp remove secondbrain -s user`.
 
 See `crates/brain-mcp/README.md` for the tools and the Claude Desktop config. Changes Claude makes appear on the open canvas within half a second.
 
