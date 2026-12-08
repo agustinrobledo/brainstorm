@@ -44,6 +44,14 @@ pub mod motion {
     pub const LARGE: Duration = Duration::from_millis(360);
     const LARGE_EASING: [f32; 4] = [0.22, 1.0, 0.36, 1.0];
 
+    /// One breath of a pulse: up and back down.
+    pub const PULSE: Duration = Duration::from_millis(1600);
+
+    /// A repeating ease-in-out pulse: 0 to 1 and back over `PULSE`.
+    pub fn pulse() -> gpui::Animation {
+        gpui::Animation::new(PULSE).repeat().with_easing(gpui::bounce(gpui::ease_in_out))
+    }
+
     /// The Large curve: how far along a move is when `t` of its time has passed.
     pub fn large(t: f32) -> f32 {
         let [x1, y1, x2, y2] = LARGE_EASING;

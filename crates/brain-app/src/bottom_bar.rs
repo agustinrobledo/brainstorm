@@ -2,16 +2,17 @@
 //! Shortcuts opens a popover listing every shortcut; in the center, Ask Claude
 //! opens the lens menu; on the right, the zoom controls. Presses on the bar never reach the canvas.
 
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Thinking};
 use crate::style::{
     self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MINUS,
-    ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, Typography as _, len, radius, space, text, weight,
+    ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, Typography as _, len, motion, radius, space, text, weight,
 };
 use crate::top_bar;
-use crate::toolbar::{self, control, group, icon, keycap, vertical_separator};
+use crate::toolbar::{self, MENU_WIDTH, control, group, icon, keycap, pressable, vertical_separator};
 use gpui::{
-    Context, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    Styled as _, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Styled as _, Window, div, ease_out_quint, linear_color_stop,
+    linear_gradient, prelude::FluentBuilder as _, px,
 };
 use gpui_component::scroll::ScrollableElement as _;
 
@@ -48,7 +49,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             ("Link from a note", &["[[Title]]"]),
             ("Label a connection", &["Double-click line"]),
             ("Group the selection", &["⌘", "G"]),
-            ("Think about the selection", &["⌘", "J"]),
+            ("Ask Claude about the selection", &["⌘", "J"]),
         ],
     ),
     (
@@ -63,21 +64,19 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
     ),
 ];
 
-/// A line about the request to Claude, shown beside the Shortcuts button.
-pub struct Status {
-    pub text: String,
-    pub failed: bool,
-}
+/// How far the Ask Claude button rises as it appears.
+const ENTER_RISE: f32 = 6.;
 
 /// `viewport_height` bounds the shortcuts popover to the room between the bars.
-/// `asking` pairs the Ask Claude button with its open lens menu; `running` dims it.
+/// `ask` is the appearance of the Ask Claude button, or `None` while it is
+/// not on the bar: it plays its entrance once per appearance. `thinking`
+/// pairs the button with its open lens menu, shows it running, and floats a failure above it.
 pub fn render(
     open: bool,
-    asking: bool,
-    running: bool,
+    thinking: &Thinking,
+    ask: Option<usize>,
     zoom: f32,
     viewport_height: Pixels,
-    status: Option<Status>,
     cx: &mut Context<Canvas>,
 ) -> impl IntoElement {
     let c = style::colors(cx);
@@ -86,18 +85,51 @@ pub fn render(
         .child(icon(ICON_KEYBOARD, c.neutral_10))
         .child("Shortcuts");
 
-    let ask = control("ask-claude", &c, cx, |canvas, window, cx| canvas.toggle_lens_menu(true, window, cx))
-        .when(asking, |el| el.bg(c.neutral_3))
-        .when(running, |el| el.opacity(style::DIM_OPACITY).cursor_default())
-        .child(icon(ICON_SPARKLE, c.neutral_10))
-        .child("Ask Claude")
-        .child(
-            div()
-                .flex()
-                .gap(len(space::XXS))
-                .child(keycap("⌘", c.neutral_4, &c))
-                .child(keycap("J", c.neutral_4, &c)),
-        );
+    let running = matches!(thinking, Thinking::Running { .. });
+    let on_click = |canvas: &mut Canvas, _: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_lens_menu(cx);
+    // Inert while running: no hover fill, no pointer.
+    let ask_button = if running { pressable("ask-claude", &c, cx, on_click).cursor_default() } else { control("ask-claude", &c, cx, on_click) };
+    let mark = div().flex_none().child(icon(ICON_SPARKLE, c.neutral_10));
+    let mark = if running {
+        mark.with_animation("ask-claude-pulse", motion::pulse(), |el, t| {
+            el.opacity(1.0 - (1.0 - style::DIM_OPACITY) * t)
+        })
+        .into_any_element()
+    } else {
+        mark.into_any_element()
+    };
+    let ask_button = ask_button
+        .when(matches!(thinking, Thinking::Choosing), |el| el.bg(c.neutral_3))
+        .child(mark)
+        .child(if running { "Thinking…" } else { "Ask Claude" })
+        .when(!running, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .gap(len(space::XXS))
+                    .child(keycap("⌘", c.neutral_4, &c))
+                    .child(keycap("J", c.neutral_4, &c)),
+            )
+        });
+    let center = ask.map(|appearance| {
+        let center = group(&c).flex_none().child(ask_button);
+        if cx.reduce_motion() {
+            return center.into_any_element();
+        }
+        // Keyed by the appearance, so it plays once and a re-render does not restart it.
+        center
+            .relative()
+            .with_animation(
+                ("ask-claude-enter", appearance),
+                Animation::new(motion::SMALL).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t).top(px(ENTER_RISE * (1.0 - t))),
+            )
+            .into_any_element()
+    });
+    let failure = match thinking {
+        Thinking::Failed(message) => Some(message.clone()),
+        _ => None,
+    };
 
     let zoom_out = control("zoom-out", &c, cx, |canvas, window, cx| {
         canvas.zoom_by(1.0 / ZOOM_STEP, window, cx)
@@ -131,24 +163,30 @@ pub fn render(
         .flex()
         .items_end()
         .justify_between()
-        .child(div().flex_1().min_w_0().flex().justify_start().child(group(&c).relative().child(shortcuts).children(status.map(|s| {
-            div()
-                .flex()
-                .items_center()
-                .max_w(px(360.))
-                .px(len(space::XS))
-                .truncate()
-                .text_style(text::S)
-                .text_color(if s.failed { c.error } else { c.neutral_7 })
-                .child(s.text)
-        })).when(open, |el| {
+        .child(div().flex_1().min_w_0().flex().justify_start().child(group(&c).relative().child(shortcuts).when(open, |el| {
             // Room between the top bar and the popover's anchor, less an S margin.
             let reserved = top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.;
             el.child(popover(&c, viewport_height - px(reserved), cx))
         })))
         // The side wrappers share the leftover room equally, so this group sits
         // at the bar's center, right under the lens menu.
-        .child(group(&c).flex_none().child(ask))
+        .children(center)
+        // No listeners and no occlusion: presses pass through to the canvas.
+        .children(failure.map(|message| {
+            div().absolute().bottom(len(HEIGHT)).left_0().right_0().flex().justify_center().child(
+                div()
+                    .max_w(len(MENU_WIDTH))
+                    .truncate()
+                    .px(len(space::XS))
+                    .py(len(space::XXS))
+                    .rounded(len(radius::S))
+                    .bg(c.popup)
+                    .shadow(style::shadow_m(&c))
+                    .text_style(text::S)
+                    .text_color(c.error)
+                    .child(message),
+            )
+        }))
         .child(
             div().flex_1().min_w_0().flex().justify_end().child(
                 group(&c)
