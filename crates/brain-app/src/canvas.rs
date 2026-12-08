@@ -3,7 +3,7 @@ use crate::card_text::{self, CardKind, CardLayout, LayoutKey, Prominence};
 use crate::edges::{self, Curve};
 use crate::editor::{Editor, Field};
 use crate::interaction::{
-    Hit, Interaction, MIN_NODE_SIZE, hit_test, intersects, rect_between,
+    Hit, Interaction, drag_set, hit_test, marquee_hits, rect_between, resized,
 };
 use crate::kind;
 use crate::node_view::{self, Chrome};
@@ -15,7 +15,7 @@ use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
     Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Store,
-    run_capture_worker,
+    group_rect_around, run_capture_worker,
 };
 use gpui::{
     App, Bounds, ClipboardEntry, Context, CursorStyle, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
@@ -28,12 +28,22 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cmp::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 
 actions!(
     canvas,
-    [DeleteSelected, EditSelected, ConnectSelected, PasteClipboard, FitAll, TogglePalette, SelectAll]
+    [
+        DeleteSelected,
+        EditSelected,
+        ConnectSelected,
+        GroupSelected,
+        PasteClipboard,
+        FitAll,
+        TogglePalette,
+        SelectAll
+    ]
 );
 
 const CONTEXT: &str = "Canvas";
@@ -51,6 +61,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", EditSelected, Some(CONTEXT)),
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
         KeyBinding::new("cmd-l", ConnectSelected, Some(CONTEXT)),
+        KeyBinding::new("cmd-g", GroupSelected, Some(CONTEXT)),
         KeyBinding::new("cmd-v", PasteClipboard, Some(CONTEXT)),
         KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
@@ -99,7 +110,7 @@ impl Canvas {
         })
         .detach();
 
-        let this = Self {
+        let mut this = Self {
             seen_version: store.data_version()?,
             store,
             graph,
@@ -116,6 +127,7 @@ impl Canvas {
             capture_running: Arc::new(AtomicBool::new(false)),
             focus,
         };
+        this.restack();
         this.ensure_capture();
         Ok(this)
     }
@@ -152,8 +164,9 @@ impl Canvas {
                 let layout = Rc::new(card_text::layout(&key, window, cx));
                 self.layouts.insert(node.id.clone(), (key, layout));
             }
+            let Some(height) = self.layouts[&node.id].1.height else { continue };
             let previous = node.rect.h;
-            node.rect.h = self.layouts[&node.id].1.height;
+            node.rect.h = height;
             // The store keeps the fitted height so other processes (the MCP
             // placing nodes) see the card as drawn. `previous` is the stored
             // height right after a reload, so unchanged nodes never write.
@@ -177,14 +190,24 @@ impl Canvas {
         self.restack();
     }
 
-    /// Never-raised nodes keep created order at the bottom; raised ones follow
-    /// in raise order. The store always returns created order, so this runs
-    /// after every reload.
+    /// Groups go under everything, the larger first so a nested group sits
+    /// above the one around it. Then never-raised nodes in created order, then
+    /// raised ones in raise order. The store always returns created order, so
+    /// this runs after every load.
     fn restack(&mut self) {
         let alive: BTreeSet<&NodeId> = self.graph.nodes.iter().map(|n| &n.id).collect();
         self.raised.retain(|id| alive.contains(id));
         let raised = &self.raised;
-        self.graph.nodes.sort_by_key(|n| raised.iter().position(|id| *id == n.id).map_or(0, |i| i + 1));
+        let lift = |n: &Node| raised.iter().position(|id| *id == n.id).map_or(0, |i| i + 1);
+        let area = |n: &Node| n.rect.w * n.rect.h;
+        self.graph.nodes.sort_by(|a, b| {
+            match (a.kind == NodeKind::Group, b.kind == NodeKind::Group) {
+                (true, true) => area(b).total_cmp(&area(a)),
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                (false, false) => lift(a).cmp(&lift(b)),
+            }
+        });
     }
 
     fn set_rect(&mut self, id: &NodeId, rect: Rect) {
@@ -266,7 +289,7 @@ impl Canvas {
         // launch Chrome and Quick Look.
         if cfg!(test)
             || !kind::awaits_capture(&self.graph.nodes)
-            || self.capture_running.swap(true, Ordering::SeqCst)
+            || self.capture_running.swap(true, SeqCst)
         {
             return;
         }
@@ -276,7 +299,7 @@ impl Canvas {
             if let Err(e) = run_capture_worker(&dir) {
                 eprintln!("brain: capture worker: {e:#}");
             }
-            running.store(false, Ordering::SeqCst);
+            running.store(false, SeqCst);
         });
     }
 
@@ -459,6 +482,25 @@ impl Canvas {
         self.commit(window, cx, |store| {
             if linked { store.disconnect(&a, &b) } else { store.connect(&a, &b, None) }
         });
+    }
+
+    /// Frames the selection in a new group and puts the cursor in its name.
+    fn group_selected(&mut self, _: &GroupSelected, window: &mut Window, cx: &mut Context<Self>) {
+        let rects: Vec<Rect> = self
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| self.selection.contains(&n.id))
+            .map(|n| n.rect)
+            .collect();
+        let Some(rect) = group_rect_around(&rects) else { return };
+        match self.store.create_group("Group", rect) {
+            Ok(group) => {
+                self.adopt(vec![group.id.clone()], window, cx);
+                self.start_editing(&group.id, window, cx);
+            }
+            Err(e) => eprintln!("brain: grouping: {e:#}"),
+        }
     }
 
     /// Clipboard image bytes become an image, copied files become what a drop
@@ -652,18 +694,19 @@ impl Canvas {
         if !self.selection.contains(&id) {
             self.selection = BTreeSet::from([id.clone()]);
         }
-        // Dragging a group lifts all of it, with the pressed node on top.
-        let mut group: Vec<NodeId> =
+        // Dragging several nodes lifts all of them, with the pressed one on top.
+        let mut lifted: Vec<NodeId> =
             self.selection.iter().filter(|n| **n != id).cloned().collect();
-        if !group.is_empty() {
-            group.push(id.clone());
-            self.raise(&group);
+        if !lifted.is_empty() {
+            lifted.push(id.clone());
+            self.raise(&lifted);
         }
+        let moving = drag_set(&self.graph.nodes, &self.selection);
         let origins = self
             .graph
             .nodes
             .iter()
-            .filter(|n| self.selection.contains(&n.id))
+            .filter(|n| moving.contains(&n.id))
             .map(|n| (n.id.clone(), n.rect))
             .collect();
         self.interaction =
@@ -709,7 +752,7 @@ impl Canvas {
                 let area = rect_between(*start, p);
                 self.selection = base.clone();
                 self.selection.extend(
-                    self.graph.nodes.iter().filter(|n| intersects(n.rect, area)).map(|n| n.id.clone()),
+                    self.graph.nodes.iter().filter(|n| marquee_hits(n, area)).map(|n| n.id.clone()),
                 );
             }
             Interaction::Connecting { from, cursor } => {
@@ -718,12 +761,8 @@ impl Canvas {
                 self.hovered = self.node_at(p).filter(|id| *id != from);
             }
             Interaction::Resizing { id, start, origin } => {
-                let rect = Rect {
-                    w: (origin.w + p.x - start.x).max(MIN_NODE_SIZE.0),
-                    ..*origin
-                };
                 if let Some(node) = self.graph.nodes.iter_mut().find(|n| &n.id == id) {
-                    node.rect = rect;
+                    node.rect = resized(&node.kind, *origin, p.x - start.x, p.y - start.y);
                 }
             }
         }
@@ -989,6 +1028,7 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::delete_selected))
             .on_action(cx.listener(Self::edit_selected))
             .on_action(cx.listener(Self::connect_selected))
+            .on_action(cx.listener(Self::group_selected))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::fit_all))
             .on_action(cx.listener(Self::select_all))

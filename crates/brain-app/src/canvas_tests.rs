@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::camera::MAX_ZOOM;
+use crate::interaction::MIN_NODE_SIZE;
 use brain_core::Shot;
 use gpui::{
     AppContext as _, ClipboardItem, Entity, FileDropEvent, Image, ImageFormat, Modifiers,
@@ -735,4 +736,87 @@ fn dropped_files_land_side_by_side_pictures_as_images_and_the_rest_as_files(cx: 
     assert_eq!((image.rect.x, image.rect.y, image.rect.w), (300., 200., 320.));
     assert_eq!((file.rect.x, file.rect.y), (300. + 320. + 40., 200.));
     b.assert_selected(&[&image.id, &file.id]);
+}
+
+/// Two one-line notes side by side and a group framing both.
+fn framed_pair(store: &Store) -> (NodeId, NodeId, NodeId) {
+    let a = store.create_note("A", "", Some((100., 300.))).unwrap();
+    let b = store.create_note("B", "", Some((500., 300.))).unwrap();
+    let frame = store.create_group("Pair", Rect { x: 76., y: 244., w: 728., h: 148. }).unwrap();
+    (a.id, b.id, frame.id)
+}
+
+fn stored_rect(b: &Bench, id: &NodeId) -> (f32, f32, f32, f32) {
+    let r = b.other.node(id).unwrap().unwrap().rect;
+    (r.x, r.y, r.w, r.h)
+}
+
+#[gpui::test]
+fn cmd_g_frames_the_selection_and_typing_names_the_group(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, bb) = ids.unwrap();
+    b.cx.simulate_keystrokes("cmd-a cmd-g");
+    b.cx.simulate_input("Plans");
+    b.cx.simulate_keystrokes("enter");
+
+    let nodes = b.other.graph().unwrap().nodes;
+    let group = nodes.iter().find(|n| n.kind == NodeKind::Group).expect("a group was created");
+    assert_eq!(group.title, "Plans");
+    // Around the two 68-tall notes: 24 on the sides and bottom, 56 on top.
+    assert_eq!(stored_rect(&b, &group.id), (76., 44., 728., 148.));
+    b.assert_selected(&[&group.id]);
+
+    let order: Vec<NodeId> =
+        b.canvas.read_with(b.cx, |c, _| c.graph.nodes.iter().map(|n| n.id.clone()).collect());
+    assert_eq!(order, [group.id.clone(), a.clone(), bb], "the frame sits under its notes");
+    b.click(at(150., 130.), NONE);
+    b.assert_selected(&[&a]);
+}
+
+#[gpui::test]
+fn a_group_moves_with_its_children_by_the_header_and_its_body_is_canvas(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(framed_pair(s)));
+    let (a, bb, frame) = ids.unwrap();
+
+    b.drag(at(300., 260.), at(350., 290.));
+    assert_eq!(stored_rect(&b, &frame), (126., 274., 728., 148.));
+    assert_eq!(stored_rect(&b, &a), (150., 330., 280., 68.));
+    assert_eq!(stored_rect(&b, &bb), (550., 330., 280., 68.));
+    b.assert_selected(&[&frame]);
+
+    // Between the notes, inside the frame: a marquee starts, the frame stays put.
+    b.press(at(490., 360.), NONE, 1);
+    b.cx.simulate_mouse_move(at(560., 370.), MouseButton::Left, NONE);
+    b.assert_selected(&[&bb]);
+    b.release(at(560., 370.));
+    assert_eq!(stored_rect(&b, &frame), (126., 274., 728., 148.));
+
+    // A marquee takes the frame only once it encloses all of it.
+    b.press(at(100., 250.), NONE, 1);
+    b.cx.simulate_mouse_move(at(700., 450.), MouseButton::Left, NONE);
+    b.assert_selected(&[&a, &bb]);
+    b.cx.simulate_mouse_move(at(900., 450.), MouseButton::Left, NONE);
+    b.assert_selected(&[&a, &bb, &frame]);
+    b.release(at(900., 450.));
+
+    b.double_click(at(490., 410.));
+    assert_eq!(b.titles(), ["A", "B", "Pair", ""], "a double-click in the frame writes a note there");
+}
+
+#[gpui::test]
+fn a_group_resizes_both_ways_and_deleting_it_keeps_its_children(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(framed_pair(s)));
+    let (a, _, frame) = ids.unwrap();
+
+    b.click(at(300., 260.), NONE);
+    b.assert_selected(&[&frame]);
+    b.drag(at(798., 386.), at(848., 446.));
+    assert_eq!(stored_rect(&b, &frame), (76., 244., 778., 208.));
+    assert_eq!(stored_rect(&b, &a), (100., 300., 280., 68.), "resizing the frame moves nothing");
+
+    b.cx.simulate_keystrokes("backspace");
+    assert_eq!(b.titles(), ["A", "B"]);
 }

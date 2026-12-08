@@ -10,7 +10,7 @@ use crate::style::{
     self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, TextStyle, Typography as _, len, radius, space,
     text, weight,
 };
-use brain_core::{Node, NodeId, NodeKind, Shot};
+use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot};
 use gpui::{
     AnyElement, Bounds, Context, Div, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
@@ -45,30 +45,36 @@ pub fn render(
     cx: &mut Context<Canvas>,
 ) -> AnyElement {
     let c = style::colors(cx);
-    let mut shadows = style::shadow_m(&c);
-    if chrome.selected || chrome.connect_target {
-        shadows.insert(0, style::ring(c.color_1));
-    }
-    let card = div()
+    let lit = chrome.selected || chrome.connect_target;
+    let placed = div()
         .absolute()
         .left(bounds.origin.x)
         .top(bounds.origin.y)
         .w(bounds.size.width)
         .h(bounds.size.height)
+        .rounded(len(radius::M))
+        .text_style(text::S)
+        .text_color(c.neutral_10);
+    let t = Parts { node, editor, layout };
+    if node.kind == NodeKind::Group {
+        return group_frame(placed, lit, &t, &c).into_any_element();
+    }
+
+    let mut shadows = style::shadow_m(&c);
+    if lit {
+        shadows.insert(0, style::ring(c.color_1));
+    }
+    let card = placed
         .flex()
         .flex_col()
         .overflow_hidden()
-        .rounded(len(radius::M))
         .bg(c.popup)
         .shadow(shadows)
-        .text_style(text::S)
-        .text_color(c.neutral_10)
         // Clicks inside the editor belong to its inputs, not to the canvas gestures.
         .when(editor.is_some(), |el| el.occlude());
-
-    let t = Parts { node, editor, layout };
     let card = match &node.kind {
-        NodeKind::Note | NodeKind::Group => card.child(text_section(&t, &c, cx).flex_1()),
+        NodeKind::Group => unreachable!("a group is a frame, drawn above"),
+        NodeKind::Note => card.child(text_section(&t, &c, cx).flex_1()),
         NodeKind::Link { url, shot } => {
             let failed = matches!(shot, Shot::Failed { .. });
             card.child(link_preview(shot, &t, &c)).child(footer(&t, link_row(&t, url, failed, &c, cx), &c, cx))
@@ -82,6 +88,31 @@ pub fn render(
         }
     };
     card.into_any_element()
+}
+
+/// A group: a see-through frame with its name in a header strip. No fill and
+/// no elevation, so the cards it holds stay the surfaces. The selection ring
+/// is the frame's own edge, because a shadow would fill the frame.
+fn group_frame(placed: Div, lit: bool, t: &Parts, c: &Colors) -> Div {
+    let header = div().h(len(GROUP_HEADER)).flex().items_center();
+    let header = match t.editor {
+        // Only the name takes clicks while it is edited; the frame's body stays canvas.
+        Some(editor) => header.px(len(space::XXS)).occlude().child(title_input(
+            editor,
+            t.layout.title.style,
+            t.layout.title.weight,
+        )),
+        None => header
+            .px(len(space::M))
+            .text_color(c.neutral_8)
+            .child(title_view(&t.layout.title, t.node, c).flex_1().min_w_0()),
+    };
+    let frame = if lit {
+        placed.border_2().border_color(c.color_1)
+    } else {
+        placed.border_1().border_color(c.neutral_4)
+    };
+    frame.child(header)
 }
 
 struct Parts<'a> {

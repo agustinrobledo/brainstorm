@@ -38,6 +38,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             ("Select an area", &["Drag empty space"]),
             ("Select all", &["⌘", "A"]),
             ("Connect two nodes", &["⌘", "L"]),
+            ("Group the selection", &["⌘", "G"]),
         ],
     ),
     (

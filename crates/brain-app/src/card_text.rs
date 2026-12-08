@@ -26,6 +26,8 @@ pub const HOST_ROW_HEIGHT: f32 = 54.0;
 const PENDING_ASPECT: f32 = 1.6;
 /// An image's caption: its title, set as body text.
 const CAPTION: (TextStyle, FontWeight) = (text::S, weight::REGULAR);
+/// A group's name in its header: Body S medium, on one line.
+const GROUP_TITLE: (TextStyle, FontWeight) = (text::S, weight::MEDIUM);
 /// Fenced code: one step smaller than body text, in the monospace face.
 pub const CODE: TextStyle = text::XS;
 /// Space between a code block's fill and its text.
@@ -316,8 +318,9 @@ pub struct CardLayout {
     pub progress: Option<Progress>,
     /// Height of the picture area above the text. Zero for a note.
     pub preview: f32,
-    /// What the card needs, in world units. Zoom does not change it.
-    pub height: f32,
+    /// What the card needs, in world units. Zoom does not change it. `None`
+    /// for a node that keeps the height it was given.
+    pub height: Option<f32>,
 }
 
 /// What decides a card's size, per node kind.
@@ -329,6 +332,7 @@ pub enum CardKind {
     Image { aspect: f32 },
     /// `thumb` is the Quick Look thumbnail's aspect, once there is one.
     File { thumb: Option<f32> },
+    Group,
 }
 
 impl CardKind {
@@ -338,7 +342,8 @@ impl CardKind {
             Shot::Pending | Shot::Capturing | Shot::Failed { .. } => None,
         };
         match kind {
-            NodeKind::Note | NodeKind::Group => Self::Note,
+            NodeKind::Note => Self::Note,
+            NodeKind::Group => Self::Group,
             NodeKind::Link { shot, .. } => Self::Link { aspect: aspect(shot).unwrap_or(PENDING_ASPECT) },
             NodeKind::Image { shot, .. } => Self::Image { aspect: aspect(shot).unwrap_or(PENDING_ASPECT) },
             NodeKind::File { shot, .. } => Self::File { thumb: aspect(shot) },
@@ -349,7 +354,7 @@ impl CardKind {
     pub fn has_body(self) -> bool {
         match self {
             Self::Note | Self::Link { .. } => true,
-            Self::Image { .. } | Self::File { .. } => false,
+            Self::Image { .. } | Self::File { .. } | Self::Group => false,
         }
     }
 }
@@ -373,23 +378,24 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
         sans: style::family().into(),
         mono: cx.theme().mono_font_family.clone(),
     };
-    // The stand-in for a blank title, and the title's face.
-    let (untitled, face) = match key.kind {
+    // The stand-in for a blank title, the title's face, and its line limit.
+    let (untitled, face, title_lines) = match key.kind {
         CardKind::Note | CardKind::Link { .. } | CardKind::File { .. } => {
-            ("Untitled", key.prominence.title())
+            ("Untitled", key.prominence.title(), TITLE_LINES)
         }
-        CardKind::Image { .. } => ("", CAPTION),
+        CardKind::Image { .. } => ("", CAPTION, TITLE_LINES),
+        CardKind::Group => ("Untitled", GROUP_TITLE, 1),
     };
     let blocks = if key.kind.has_body() { parse(&key.body) } else { vec![] };
     let progress = Progress::of(&blocks);
     let badge = progress.map_or(0.0, |p| space::XS + measure.width(&p.label(), PROGRESS));
     let shown = if key.title.trim().is_empty() { untitled } else { &key.title };
-    let title = measure.title(shown, (content - badge).max(1.0), face, TITLE_LINES);
+    let title = measure.title(shown, (content - badge).max(1.0), face, title_lines);
 
     let body_room = match key.kind {
         CardKind::Note => MAX_NOTE_HEIGHT - 2.0 * space::M - title.height - space::XS,
         CardKind::Link { .. } => LINK_BODY_LINES * text::S.line,
-        CardKind::Image { .. } | CardKind::File { .. } => 0.0,
+        CardKind::Image { .. } | CardKind::File { .. } | CardKind::Group => 0.0,
     };
     let body = measure.body(&blocks, content, body_room);
     let with_body = if body.height == 0.0 { 0.0 } else { space::XS + body.height };
@@ -398,21 +404,23 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
     let footer = space::XXS + text_height + HOST_ROW_HEIGHT + space::M;
     let roomy = |height: f32, min: f32| if key.editing { height.max(min) } else { height };
     let (preview, height) = match key.kind {
-        CardKind::Note => (0.0, roomy(text_height, NOTE_SIZE.1)),
+        CardKind::Note => (0.0, Some(roomy(text_height, NOTE_SIZE.1))),
         CardKind::Link { aspect } => {
             let preview = key.width / aspect;
-            (preview, roomy(preview + footer, LINK_SIZE.1))
+            (preview, Some(roomy(preview + footer, LINK_SIZE.1)))
         }
         CardKind::Image { aspect } => {
             let preview = key.width / aspect;
             let caption = if title.lines.is_empty() { 0.0 } else { 2.0 * space::S + title.height };
-            (preview, preview + roomy(caption, 2.0 * space::S + CAPTION.0.line))
+            (preview, Some(preview + roomy(caption, 2.0 * space::S + CAPTION.0.line)))
         }
         CardKind::File { thumb } => {
             // A tall page is cut to a square so the card stays a card.
             let preview = thumb.map_or(key.width / PENDING_ASPECT, |a| (key.width / a).min(key.width));
-            (preview, preview + footer)
+            (preview, Some(preview + footer))
         }
+        // A frame is as tall as the user made it.
+        CardKind::Group => (0.0, None),
     };
     CardLayout { title, body, progress, preview, height }
 }
