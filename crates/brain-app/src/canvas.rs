@@ -1104,10 +1104,11 @@ impl Canvas {
             return;
         };
         let placed = answer.and_then(|thoughts| {
+            let sizes = thought_sizes(&thoughts, sources.len(), window, cx);
             if &board == self.store.board() {
                 let mut error = None;
                 let created = self.record(&sources, window, cx, |store| {
-                    place(store, anchor, &thoughts, &sources).inspect_err(|e| error = Some(format!("{e:#}")))
+                    place(store, anchor, &thoughts, &sizes, &sources).inspect_err(|e| error = Some(format!("{e:#}")))
                         .or(Ok(Vec::new()))
                 });
                 return match error {
@@ -1118,7 +1119,7 @@ impl Canvas {
             // The user left the board meanwhile: write there so nothing is lost.
             let mut store = Store::open(self.store.dir())?;
             store.use_board(&board)?;
-            place(&store, anchor, &thoughts, &sources)?;
+            place(&store, anchor, &thoughts, &sizes, &sources)?;
             Ok(Vec::new())
         });
         match placed {
@@ -1664,17 +1665,46 @@ pub(crate) fn image_extension(name: &str) -> Option<String> {
     IMAGE_EXTENSIONS.contains(&extension.as_str()).then_some(extension)
 }
 
-/// Writes `thoughts` as notes in free spots beside `anchor`, linked from each
-/// of `sources` that still exists when there are few enough to make sense of.
-fn place(store: &Store, anchor: Rect, thoughts: &[Thought], sources: &[NodeId]) -> Result<Vec<NodeId>> {
+/// What each thought's note measures once its text is laid out, so the notes
+/// are placed at the size `fit_cards` will give them.
+fn thought_sizes(thoughts: &[Thought], sources: usize, window: &Window, cx: &App) -> Vec<(f32, f32)> {
+    let edges = if sources <= MAX_EDGE_SOURCES { sources } else { 0 };
+    thoughts
+        .iter()
+        .map(|t| {
+            let key = LayoutKey {
+                title: t.title.clone(),
+                body: t.body.clone(),
+                width: NOTE_SIZE.0,
+                kind: CardKind::of(&NodeKind::Note),
+                prominence: Prominence::from_edge_count(edges),
+                editing: false,
+                cover: None,
+            };
+            (NOTE_SIZE.0, card_text::layout(&key, window, cx).height.unwrap_or(NOTE_SIZE.1))
+        })
+        .collect()
+}
+
+/// Writes `thoughts` as notes of the given `sizes` in free spots beside
+/// `anchor`, linked from each of `sources` that still exists when there are
+/// few enough to make sense of.
+fn place(
+    store: &Store,
+    anchor: Rect,
+    thoughts: &[Thought],
+    sizes: &[(f32, f32)],
+    sources: &[NodeId],
+) -> Result<Vec<NodeId>> {
     let mut occupied: Vec<Rect> = store.graph()?.nodes.iter().map(|n| n.rect).collect();
     let sources: Vec<&NodeId> =
         sources.iter().filter(|id| store.node(id).ok().flatten().is_some()).collect();
     let mut created = Vec::new();
-    for thought in thoughts {
-        let at = free_spot_near(&occupied, anchor, NOTE_SIZE);
+    for (thought, &(w, h)) in thoughts.iter().zip(sizes) {
+        let at = free_spot_near(&occupied, anchor, (w, h));
         let note = store.create_note(&thought.title, &thought.body, Some(at))?;
-        occupied.push(note.rect);
+        store.set_height(&note.id, h)?;
+        occupied.push(Rect { h, ..note.rect });
         if sources.len() <= MAX_EDGE_SOURCES {
             for source in &sources {
                 if let Err(e) = store.connect(source, &note.id, None) {

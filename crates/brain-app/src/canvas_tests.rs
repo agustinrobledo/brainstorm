@@ -1912,6 +1912,32 @@ fn thinking_about_two_notes_adds_linked_selected_notes_as_one_undo_step(cx: &mut
 }
 
 #[gpui::test]
+fn long_thoughts_are_placed_clear_of_each_other_once_fitted(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    let paragraph = "word ".repeat(40);
+    let body = format!("{paragraph}\n\n{paragraph}\n\n{paragraph}\n\n- [ ] one\n- [ ] two\n- [ ] three");
+    thinking_with(&mut b, move |_| {
+        Ok(["First", "Second", "Third"]
+            .map(|t| Thought { title: t.into(), body: body.clone() })
+            .to_vec())
+    });
+    b.cx.simulate_keystrokes("cmd-a cmd-j 2");
+    b.wait(50);
+
+    let rects: Vec<(String, Rect)> =
+        b.canvas.read_with(b.cx, |c, _| c.graph.nodes.iter().map(|n| (n.title.clone(), n.rect)).collect());
+    assert_eq!(rects.len(), 5);
+    assert!(rects.iter().any(|(t, r)| t == "First" && r.h > NOTE_SIZE.1), "the thoughts were fitted to their text");
+    for (i, (a, ra)) in rects.iter().enumerate() {
+        for (b, rb) in &rects[i + 1..] {
+            assert!(!crate::interaction::intersects(*ra, *rb), "{a} overlaps {b}");
+        }
+    }
+}
+
+#[gpui::test]
 fn a_failed_request_shows_its_error_and_creates_nothing(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
