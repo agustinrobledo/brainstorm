@@ -140,6 +140,9 @@ fn kind_url(n: &Node) -> (&'static str, Option<&str>) {
     match &n.kind {
         NodeKind::Note => ("note", None),
         NodeKind::Link { url, .. } => ("link", Some(url)),
+        NodeKind::Image { .. } => ("image", None),
+        NodeKind::File { .. } => ("file", None),
+        NodeKind::Group => ("group", None),
     }
 }
 

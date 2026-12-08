@@ -140,7 +140,7 @@ pub fn display_title(node: &Node) -> String {
 fn subtitle(node: &Node) -> String {
     match &node.kind {
         NodeKind::Link { url, .. } => url.clone(),
-        NodeKind::Note => node.body.lines().find(|l| !l.trim().is_empty()).unwrap_or("").into(),
+        NodeKind::Note | NodeKind::Image { .. } | NodeKind::File { .. } | NodeKind::Group => node.body.lines().find(|l| !l.trim().is_empty()).unwrap_or("").into(),
     }
 }
 
