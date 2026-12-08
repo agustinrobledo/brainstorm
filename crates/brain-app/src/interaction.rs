@@ -67,14 +67,6 @@ pub fn intersects(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
-/// Whether `inner` lies fully within `outer`.
-pub fn inside(inner: Rect, outer: Rect) -> bool {
-    inner.x >= outer.x
-        && inner.y >= outer.y
-        && inner.x + inner.w <= outer.x + outer.w
-        && inner.y + inner.h <= outer.y + outer.h
-}
-
 /// What a drag of `selection` moves: the selection, plus every node framed by
 /// a selected group. A group's children are the nodes fully inside its rect,
 /// so a group nested in a selected one brings its own children along.
@@ -87,7 +79,7 @@ pub fn drag_set(nodes: &[Node], selection: &BTreeSet<NodeId>) -> BTreeSet<NodeId
         .iter()
         .filter(|n| {
             selection.contains(&n.id)
-                || frames.iter().any(|g| g.id != n.id && inside(n.rect, g.rect))
+                || frames.iter().any(|g| g.frames(n))
         })
         .map(|n| n.id.clone())
         .collect()
@@ -111,7 +103,7 @@ pub fn marquee_hits(node: &Node, area: Rect) -> bool {
         NodeKind::Note | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
             intersects(node.rect, area)
         }
-        NodeKind::Group => inside(node.rect, area),
+        NodeKind::Group => area.encloses(node.rect),
     }
 }
 

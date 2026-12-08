@@ -1,6 +1,6 @@
 use crate::Ctx;
 use anyhow::{Context as _, Result, bail};
-use brain_core::{FILE_SIZE, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Shot, group_rect_around};
+use brain_core::{FILE_SIZE, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Shot, group_rect_around};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -181,12 +181,6 @@ fn preview(shot: &Shot) -> &'static str {
     }
 }
 
-/// Ids of the nodes whose rect lies fully inside `group`'s rect, excluding the group itself.
-fn children_of(group: &Node, all: &[Node]) -> Vec<NodeId> {
-    let inside = |r: &Rect, g: &Rect| r.x >= g.x && r.y >= g.y && r.x + r.w <= g.x + g.w && r.y + r.h <= g.y + g.h;
-    all.iter().filter(|n| n.id != group.id && inside(&n.rect, &group.rect)).map(|n| n.id.clone()).collect()
-}
-
 fn full(ctx: &Ctx, n: &Node) -> Result<Value> {
     let mut v = brief(n);
     v["body"] = json!(n.body);
@@ -194,7 +188,7 @@ fn full(ctx: &Ctx, n: &Node) -> Result<Value> {
         NodeKind::Link { shot, .. } | NodeKind::Image { shot, .. } | NodeKind::File { shot, .. } => {
             v["preview"] = json!(preview(shot));
         }
-        NodeKind::Group => v["children"] = json!(children_of(n, &ctx.store.graph()?.nodes)),
+        NodeKind::Group => v["children"] = json!(ctx.store.graph()?.nodes.iter().filter(|c| n.frames(c)).map(|c| &c.id).collect::<Vec<_>>()),
         NodeKind::Note => {}
     }
     Ok(v)
