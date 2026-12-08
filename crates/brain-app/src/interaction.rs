@@ -1,5 +1,5 @@
 use crate::camera::World;
-use brain_core::{Node, NodeId, Rect};
+use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Rect};
 use gpui::{Pixels, Point};
 use std::collections::BTreeSet;
 
@@ -67,6 +67,66 @@ pub fn intersects(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
+/// Whether `inner` lies fully within `outer`.
+pub fn inside(inner: Rect, outer: Rect) -> bool {
+    inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.x + inner.w <= outer.x + outer.w
+        && inner.y + inner.h <= outer.y + outer.h
+}
+
+/// What a drag of `selection` moves: the selection, plus every node framed by
+/// a selected group. A group's children are the nodes fully inside its rect,
+/// so a group nested in a selected one brings its own children along.
+pub fn drag_set(nodes: &[Node], selection: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    let frames: Vec<&Node> = nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Group && selection.contains(&n.id))
+        .collect();
+    nodes
+        .iter()
+        .filter(|n| {
+            selection.contains(&n.id)
+                || frames.iter().any(|g| g.id != n.id && inside(n.rect, g.rect))
+        })
+        .map(|n| n.id.clone())
+        .collect()
+}
+
+/// Where a press takes hold of the node. A group is held by its header strip
+/// only; the rest of its frame is canvas.
+fn grab_area(node: &Node) -> Rect {
+    match node.kind {
+        NodeKind::Note | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
+            node.rect
+        }
+        NodeKind::Group => Rect { h: node.rect.h.min(GROUP_HEADER), ..node.rect },
+    }
+}
+
+/// Whether a marquee over `area` selects the node: a card when touched, a
+/// group only when the whole frame is enclosed.
+pub fn marquee_hits(node: &Node, area: Rect) -> bool {
+    match node.kind {
+        NodeKind::Note | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
+            intersects(node.rect, area)
+        }
+        NodeKind::Group => inside(node.rect, area),
+    }
+}
+
+/// `origin` after its resize grip moved by (`dx`, `dy`). A card's height
+/// follows its content, so only a group takes the vertical part.
+pub fn resized(kind: &NodeKind, origin: Rect, dx: f32, dy: f32) -> Rect {
+    let w = (origin.w + dx).max(MIN_NODE_SIZE.0);
+    match kind {
+        NodeKind::Note | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
+            Rect { w, ..origin }
+        }
+        NodeKind::Group => Rect { w, h: (origin.h + dy).max(MIN_NODE_SIZE.1), ..origin },
+    }
+}
+
 pub fn rect_between(a: World, b: World) -> Rect {
     Rect { x: a.x.min(b.x), y: a.y.min(b.y), w: (a.x - b.x).abs(), h: (a.y - b.y).abs() }
 }
@@ -100,25 +160,93 @@ pub fn hit_test(
     nodes
         .iter()
         .rev()
-        .find(|n| contains(n.rect, p))
+        .find(|n| contains(grab_area(n), p))
         .map_or(Hit::Empty, |n| Hit::Node(n.id.clone()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brain_core::NodeKind;
 
     fn node(id: &str, x: f32, y: f32) -> Node {
+        sized(id, NodeKind::Note, Rect { x, y, w: 200., h: 100. })
+    }
+
+    fn sized(id: &str, kind: NodeKind, rect: Rect) -> Node {
         Node {
             id: NodeId(id.into()),
-            kind: NodeKind::Note,
+            kind,
             title: String::new(),
             body: String::new(),
-            rect: Rect { x, y, w: 200., h: 100. },
+            rect,
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    fn group(id: &str, x: f32, y: f32, w: f32, h: f32) -> Node {
+        sized(id, NodeKind::Group, Rect { x, y, w, h })
+    }
+
+    fn ids(names: &[&str]) -> BTreeSet<NodeId> {
+        names.iter().map(|n| id(n)).collect()
+    }
+
+    #[test]
+    fn dragging_a_group_takes_what_is_fully_inside_it_and_nothing_else() {
+        let nodes = [
+            group("outer", 0., 0., 1000., 800.),
+            group("inner", 50., 100., 400., 300.),
+            node("in-inner", 100., 150.),
+            node("in-outer", 600., 400.),
+            node("straddles", 900., 400.),
+            node("outside", 2000., 0.),
+        ];
+        assert_eq!(
+            drag_set(&nodes, &ids(&["outer"])),
+            ids(&["outer", "inner", "in-inner", "in-outer"])
+        );
+        assert_eq!(drag_set(&nodes, &ids(&["inner"])), ids(&["inner", "in-inner"]));
+        // A child selected along with its group is moved once, and a card
+        // selected on its own moves alone.
+        assert_eq!(
+            drag_set(&nodes, &ids(&["inner", "in-inner", "outside"])),
+            ids(&["inner", "in-inner", "outside"])
+        );
+        assert_eq!(drag_set(&nodes, &ids(&["in-outer"])), ids(&["in-outer"]));
+    }
+
+    #[test]
+    fn a_group_is_held_by_its_header_and_cards_inside_it_win() {
+        let nodes = [group("g", 0., 0., 600., 400.), node("card", 50., 100.)];
+        let hit = |x, y| hit_test(&nodes, World { x, y }, 1.0, |_| false);
+        assert_eq!(hit(300., 20.), Hit::Node(id("g")));
+        assert_eq!(hit(300., GROUP_HEADER + 1.), Hit::Empty, "the frame's body is canvas");
+        assert_eq!(hit(100., 150.), Hit::Node(id("card")));
+        let grip = hit_test(&nodes, World { x: 595., y: 395. }, 1.0, |n| *n == id("g"));
+        assert_eq!(grip, Hit::ResizeHandle(id("g")));
+    }
+
+    #[test]
+    fn a_marquee_takes_a_card_it_touches_but_a_group_only_whole() {
+        let card = node("card", 100., 100.);
+        let frame = group("g", 0., 0., 600., 400.);
+        let touching = Rect { x: 250., y: 150., w: 100., h: 100. };
+        let enclosing = Rect { x: -10., y: -10., w: 700., h: 500. };
+        assert!(marquee_hits(&card, touching));
+        assert!(!marquee_hits(&frame, touching));
+        assert!(marquee_hits(&frame, enclosing));
+    }
+
+    #[test]
+    fn a_card_resizes_in_width_and_a_group_in_both_down_to_the_minimum() {
+        let origin = Rect { x: 10., y: 20., w: 300., h: 200. };
+        assert_eq!(resized(&NodeKind::Note, origin, 40., 70.), Rect { w: 340., ..origin });
+        assert_eq!(resized(&NodeKind::Group, origin, 40., 70.), Rect { w: 340., h: 270., ..origin });
+        assert_eq!(
+            resized(&NodeKind::Group, origin, -900., -900.),
+            Rect { w: MIN_NODE_SIZE.0, h: MIN_NODE_SIZE.1, ..origin }
+        );
     }
 
     fn id(s: &str) -> NodeId {
