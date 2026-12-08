@@ -3,7 +3,11 @@
 
 use super::*;
 use crate::camera::MAX_ZOOM;
-use gpui::{AppContext as _, ClipboardItem, Entity, Modifiers, TestAppContext, VisualTestContext};
+use brain_core::Shot;
+use gpui::{
+    AppContext as _, ClipboardItem, Entity, FileDropEvent, Image, ImageFormat, Modifiers,
+    TestAppContext, VisualTestContext,
+};
 use gpui_component::Root;
 use tempfile::TempDir;
 
@@ -113,6 +117,15 @@ fn only_a_bare_http_url_pastes_as_a_link() {
     assert!(!is_url("see https://example.com"));
     assert!(!is_url("https://example.com and more"));
     assert!(!is_url("example.com"));
+}
+
+#[test]
+fn a_picture_is_known_by_its_extension_whatever_follows_the_path() {
+    assert_eq!(image_extension("https://x.dev/a/cat.PNG?size=2#top").as_deref(), Some("png"));
+    assert_eq!(image_extension("/Users/me/Photo 1.jpeg").as_deref(), Some("jpeg"));
+    assert_eq!(image_extension("https://x.dev/page"), None);
+    assert_eq!(image_extension("/docs/report.pdf"), None);
+    assert_eq!(image_extension("/photos/shot.heic"), None, "GPUI cannot draw HEIC");
 }
 
 #[gpui::test]
@@ -660,4 +673,66 @@ fn a_file_s_title_is_all_there_is_to_edit_and_enter_ends_the_edit(cx: &mut TestA
     assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
     let node = b.other.node(&id).unwrap().unwrap();
     assert_eq!((node.title.as_str(), node.body.as_str()), ("Minutes", ""), "typing replaces the name");
+}
+
+fn kinds(b: &Bench) -> Vec<NodeKind> {
+    b.other.graph().unwrap().nodes.into_iter().map(|n| n.kind).collect()
+}
+
+#[gpui::test]
+fn cmd_v_with_image_bytes_creates_a_ready_image_at_its_own_shape(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    let image = Image { format: ImageFormat::Png, bytes: png(200, 100), id: 1 };
+    b.cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    b.cx.simulate_mouse_move(at(400., 300.), None, NONE);
+    b.cx.simulate_keystrokes("cmd-v");
+
+    let node = b.other.graph().unwrap().nodes.remove(0);
+    let NodeKind::Image { url: None, shot: Shot::Ready { path, aspect } } = &node.kind else {
+        panic!("not a ready pasted image: {:?}", node.kind);
+    };
+    assert_eq!(*aspect, 2.0);
+    assert_eq!(std::fs::read(path).unwrap(), png(200, 100), "the bytes were copied into the data dir");
+    assert_eq!((node.rect.w, node.rect.h), (320., 160.));
+    assert_eq!(drawn_height(&mut b, &node.id), 160.);
+    b.assert_selected(&[&node.id]);
+}
+
+#[gpui::test]
+fn cmd_v_with_an_image_url_queues_a_download_and_any_other_url_is_a_link(cx: &mut TestAppContext) {
+    let b = open(cx, |_| {});
+    for url in ["https://example.com/cat.png?w=200", "https://example.com/cats"] {
+        b.cx.write_to_clipboard(ClipboardItem::new_string(url.into()));
+        b.cx.simulate_keystrokes("cmd-v");
+    }
+    assert_eq!(
+        kinds(&b),
+        [
+            NodeKind::Image { url: Some("https://example.com/cat.png?w=200".into()), shot: Shot::Pending },
+            NodeKind::Link { url: "https://example.com/cats".into(), shot: Shot::Pending },
+        ]
+    );
+}
+
+#[gpui::test]
+fn dropped_files_land_side_by_side_pictures_as_images_and_the_rest_as_files(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    let picture = b._dir.path().join("diagram.png");
+    let text = b._dir.path().join("notes.txt");
+    std::fs::write(&picture, png(200, 100)).unwrap();
+    std::fs::write(&text, "hello").unwrap();
+
+    let position = at(300., 200.);
+    let paths = gpui::ExternalPaths(vec![picture, text.clone()].into());
+    b.cx.simulate_event(FileDropEvent::Entered { position, paths });
+    b.cx.simulate_event(FileDropEvent::Submit { position });
+
+    let nodes = b.other.graph().unwrap().nodes;
+    let [image, file] = &nodes[..] else { panic!("expected two nodes, got {nodes:?}") };
+    assert!(matches!(image.kind, NodeKind::Image { url: None, shot: Shot::Ready { aspect: 2.0, .. } }));
+    assert_eq!(file.kind, NodeKind::File { path: text, shot: Shot::Pending });
+    assert_eq!(file.title, "notes.txt");
+    assert_eq!((image.rect.x, image.rect.y, image.rect.w), (300., 200., 320.));
+    assert_eq!((file.rect.x, file.rect.y), (300. + 320. + 40., 200.));
+    b.assert_selected(&[&image.id, &file.id]);
 }
