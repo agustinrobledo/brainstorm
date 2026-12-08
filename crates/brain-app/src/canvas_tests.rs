@@ -1030,6 +1030,34 @@ fn dropped_files_land_side_by_side_pictures_as_images_and_the_rest_as_files(cx: 
     b.assert_selected(&[&image.id, &file.id]);
 }
 
+/// The one picture a stored note body shows, checked to be the note's own file.
+fn body_picture(b: &Bench, note: &NodeId) -> PathBuf {
+    let body = stored_text(b).1;
+    let start = body.find("![](<").expect("a picture in the body") + 5;
+    let path = PathBuf::from(&body[start..body[start..].find(">)").unwrap() + start]);
+    assert!(path.starts_with(b._dir.path().join("shots")), "{path:?} is in the data dir");
+    assert!(path.file_name().unwrap().to_string_lossy().starts_with(&format!("{note}.")));
+    path
+}
+
+#[gpui::test]
+fn cmd_v_with_a_picture_in_a_note_puts_it_in_the_body_not_on_the_canvas(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "first");
+    let note = b.other.graph().unwrap().nodes[0].id.clone();
+    let image = Image { format: ImageFormat::Png, bytes: png(200, 100), id: 1 };
+    b.cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    b.cx.simulate_keystrokes("cmd-v");
+    b.cx.simulate_input("after");
+    b.cx.simulate_keystrokes("escape");
+
+    assert_eq!(b.other.graph().unwrap().nodes.len(), 1, "no image node was made");
+    let path = body_picture(&b, &note);
+    assert_eq!(stored_text(&b).1, format!("first\n\n![](<{}>)\n\nafter", path.display()));
+    assert_eq!(std::fs::read(&path).unwrap(), png(200, 100));
+    b.other.delete_node(&note).unwrap();
+    assert!(!path.exists(), "the picture goes with its note");
+}
+
 /// Two one-line notes side by side and a group framing both.
 fn framed_pair(store: &Store) -> (NodeId, NodeId, NodeId) {
     let a = store.create_note("A", "", Some((100., 300.))).unwrap();

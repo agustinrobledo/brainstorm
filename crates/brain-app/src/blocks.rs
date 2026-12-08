@@ -27,6 +27,10 @@ pub enum Kind {
     Code {
         lang: String,
     },
+    /// A picture on a line of its own. Its text is the picture's absolute path.
+    Image {
+        alt: String,
+    },
     /// Markdown the editor does not model (tables, quotes, html, complex
     /// lists). Its text is the exact source and is written back verbatim.
     Raw,
@@ -35,6 +39,11 @@ pub enum Kind {
 impl Kind {
     pub fn is_list(&self) -> bool {
         matches!(self, Kind::Bullet | Kind::Numbered | Kind::Task { .. })
+    }
+
+    /// Edited as text. An image is edited by moving or removing it.
+    pub fn is_text(&self) -> bool {
+        !matches!(self, Kind::Image { .. })
     }
 
     /// Text that is source, not prose: Enter and Tab type into it.
@@ -128,10 +137,16 @@ impl Doc {
                 }
             }
         }
-        if doc.blocks.is_empty() {
-            doc.push(Kind::Paragraph, 0, String::new());
-        }
+        doc.settle();
         doc
+    }
+
+    /// Keeps a block to type in at the end: a doc is never empty, and the
+    /// caret can always go below a picture.
+    fn settle(&mut self) {
+        if self.blocks.last().is_none_or(|last| !last.kind.is_text()) {
+            self.push(Kind::Paragraph, 0, String::new());
+        }
     }
 
     /// Blocks with no text are dropped, except code.
@@ -188,6 +203,10 @@ impl Doc {
                         out.push('\n');
                     }
                     out.push_str(&fence);
+                }
+                Kind::Image { alt } => {
+                    let alt = alt.replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]");
+                    out.push_str(&format!("![{alt}](<{}>)", block.text));
                 }
                 Kind::Raw => out.push_str(&block.text),
             }
@@ -268,6 +287,17 @@ impl Doc {
                 if kind != Kind::Paragraph {
                     self.blocks[ix].kind = Kind::Paragraph;
                     self.blocks[ix].depth = 0;
+                } else if ix > 0 && !self.blocks[ix - 1].kind.is_text() {
+                    // A picture is not joined into text. An empty line under
+                    // it goes, and the caret to the text above the picture.
+                    if !self.blocks[ix].text.is_empty() || ix + 1 == self.blocks.len() {
+                        return Some(Caret::at(id, 0));
+                    }
+                    self.blocks.remove(ix);
+                    let above = (0..ix).rev().find(|at| self.blocks[*at].kind.is_text());
+                    let to = above.unwrap_or(ix);
+                    let block = &self.blocks[to];
+                    return Some(Caret::at(block.id, if above.is_some() { block.text.len() } else { 0 }));
                 } else if ix > 0 {
                     let block = self.blocks.remove(ix);
                     let above = &mut self.blocks[ix - 1];
@@ -280,6 +310,9 @@ impl Doc {
             Command::Delete => {
                 if !cursor || end != len || ix + 1 == self.blocks.len() {
                     return None;
+                }
+                if !self.blocks[ix + 1].kind.is_text() {
+                    return Some(Caret::at(id, end));
                 }
                 let below = self.blocks.remove(ix + 1);
                 self.blocks[ix].text.push_str(&below.text);
@@ -365,6 +398,38 @@ impl Doc {
         Some(self.blocks.remove(0).text)
     }
 
+    /// Puts pictures, by absolute path, under block `at`; an empty paragraph
+    /// there gives its place to them. Returns a cursor in the text block that
+    /// follows them, made if there is none.
+    pub fn insert_images(&mut self, at: BlockId, paths: &[String]) -> Option<Caret> {
+        let mut ix = self.index(at)?;
+        if paths.is_empty() {
+            return None;
+        }
+        let block = &self.blocks[ix];
+        if block.kind == Kind::Paragraph && block.text.is_empty() {
+            self.blocks.remove(ix);
+        } else {
+            ix += 1;
+        }
+        for path in paths {
+            self.insert(ix, Kind::Image { alt: String::new() }, 0, path.clone());
+            ix += 1;
+        }
+        Some(match self.blocks.get(ix) {
+            Some(next) if next.kind.is_text() => Caret::at(next.id, 0),
+            _ => self.insert(ix, Kind::Paragraph, 0, String::new()),
+        })
+    }
+
+    /// Takes a block out on its own; what was nested under it stays.
+    pub fn remove(&mut self, id: BlockId) {
+        if let Some(ix) = self.index(id) {
+            self.blocks.remove(ix);
+            self.settle();
+        }
+    }
+
     /// The block and the items nested under it.
     pub fn subtree(&self, id: BlockId) -> Option<Range<usize>> {
         let ix = self.index(id)?;
@@ -377,6 +442,7 @@ impl Doc {
     pub fn move_block(&mut self, id: BlockId, place: Place) -> bool {
         let Some((moved, to, depth)) = self.landing(id, place) else { return false };
         self.relocate(moved, to, depth);
+        self.settle();
         true
     }
 
@@ -392,6 +458,7 @@ impl Doc {
         let Some(from) = self.index(id) else { return false };
         let Some(over) = (0..from).rev().find(|at| depths[*at] <= depths[from]) else { return false };
         self.relocate(from..subtree_end(&depths, from), over, depths[over]);
+        self.settle();
         true
     }
 
@@ -404,6 +471,7 @@ impl Doc {
         let moved = from..subtree_end(&depths, from);
         let Some(&depth) = depths.get(moved.end) else { return false };
         self.relocate(moved.clone(), subtree_end(&depths, moved.end), depth);
+        self.settle();
         true
     }
 
@@ -502,7 +570,13 @@ fn subtree_end(depths: &[usize], ix: usize) -> usize {
 /// The blocks a top-level node becomes, or `None` if it has to stay raw.
 fn modeled(node: &Node, md: &str) -> Option<Vec<(Kind, usize, String)>> {
     match node {
-        Node::Paragraph(_) => Some(vec![(Kind::Paragraph, 0, unescaped(source(node, md)?))]),
+        Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
+            // Only a picture on disk is drawn; one on the web stays text.
+            [Node::Image(image)] if image.url.starts_with('/') && !image.url.contains('>') => {
+                Some(vec![(Kind::Image { alt: image.alt.clone() }, 0, image.url.clone())])
+            }
+            _ => Some(vec![(Kind::Paragraph, 0, unescaped(source(node, md)?))]),
+        },
         Node::Heading(heading) if heading.depth <= 3 && source(node, md)?.starts_with('#') => {
             let text = match (heading.children.first(), heading.children.last()) {
                 (Some(first), Some(last)) => {
@@ -671,6 +745,7 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
     SlashItem { label: "Numbered list", hint: "1.", kind: || Kind::Numbered },
     SlashItem { label: "To-do list", hint: "[]", kind: || Kind::Task { checked: false } },
     SlashItem { label: "Code", hint: "```", kind: || Kind::Code { lang: String::new() } },
+    SlashItem { label: "Image", hint: "", kind: || Kind::Image { alt: String::new() } },
 ];
 
 /// The items whose label contains `query`, ignoring case and punctuation.
@@ -1079,7 +1154,8 @@ mod tests {
                 "Bulleted list",
                 "Numbered list",
                 "To-do list",
-                "Code"
+                "Code",
+                "Image"
             ]
         );
         assert_eq!(labels("head"), ["Heading 1", "Heading 2", "Heading 3"]);
@@ -1088,6 +1164,70 @@ mod tests {
         assert_eq!(labels("heading 2"), ["Heading 2"]);
         assert_eq!(labels("zzz"), Vec::<&str>::new());
         assert_eq!((slash_matches("code")[0].kind)(), code(""));
+    }
+
+    fn image() -> Kind {
+        Kind::Image { alt: String::new() }
+    }
+
+    #[test]
+    fn a_picture_on_disk_on_its_own_line_is_an_image_block() {
+        let md = "intro\n\n![a \\[cat\\]](</Users/me/My Pics/cat.png>)\n\n![](https://x.dev/cat.png)";
+        let doc = Doc::parse(md);
+        assert_eq!(
+            shape(&doc),
+            [
+                (Kind::Paragraph, 0, "intro"),
+                (Kind::Image { alt: "a [cat]".into() }, 0, "/Users/me/My Pics/cat.png"),
+                (Kind::Paragraph, 0, "![](https://x.dev/cat.png)"),
+            ]
+        );
+        assert_eq!(doc.to_markdown(), md);
+    }
+
+    #[test]
+    fn a_body_ending_in_a_picture_keeps_a_line_to_type_in_under_it() {
+        let doc = Doc::parse("![](</a.png>)");
+        assert_eq!(shape(&doc), [(image(), 0, "/a.png"), (Kind::Paragraph, 0, "")]);
+        assert_eq!(doc.to_markdown(), "![](</a.png>)");
+    }
+
+    #[test]
+    fn pictures_take_the_place_of_an_empty_line_or_go_under_text() {
+        let mut doc = Doc::parse("one\n\ntwo");
+        let caret = doc.insert_images(id(&doc, "one"), &["/a.png".into(), "/b.png".into()]).unwrap();
+        assert_eq!(caret, Caret::at(id(&doc, "two"), 0));
+        assert_eq!(texts(&doc), ["one", "/a.png", "/b.png", "two"]);
+
+        let mut doc = Doc::parse("");
+        let caret = doc.insert_images(doc.blocks[0].id, &["/a.png".into()]).unwrap();
+        assert_eq!(shape(&doc), [(image(), 0, "/a.png"), (Kind::Paragraph, 0, "")]);
+        assert_eq!(caret, Caret::at(doc.blocks[1].id, 0));
+    }
+
+    #[test]
+    fn keys_beside_a_picture_never_merge_its_path_into_text() {
+        let mut doc = Doc::parse("above\n\n![](</a.png>)\n\nbelow");
+        assert_eq!(run(&mut doc, 2, 0, Command::Backspace), Some((2, 0..0)), "text under it stays put");
+        assert_eq!(run(&mut doc, 0, 5, Command::Delete), Some((0, 5..5)));
+        assert_eq!(doc.to_markdown(), "above\n\n![](</a.png>)\n\nbelow");
+        doc.set_text(doc.blocks[2].id, "");
+        assert_eq!(run(&mut doc, 2, 0, Command::Backspace), Some((2, 0..0)), "the last line stays");
+        run(&mut doc, 0, 5, Command::Enter);
+        doc.move_block(doc.blocks[1].id, Place::After(doc.blocks[2].id));
+        assert_eq!(texts(&doc), ["above", "/a.png", "", ""]);
+        assert_eq!(run(&mut doc, 2, 0, Command::Backspace), Some((0, 5..5)), "an empty line under it goes");
+        assert_eq!(texts(&doc), ["above", "/a.png", ""]);
+    }
+
+    #[test]
+    fn removing_or_moving_the_last_text_away_leaves_a_line_under_the_pictures() {
+        let mut doc = Doc::parse("![](</a.png>)\n\nx");
+        doc.remove(id(&doc, "x"));
+        assert_eq!(shape(&doc), [(image(), 0, "/a.png"), (Kind::Paragraph, 0, "")]);
+        let mut doc = Doc::parse("x\n\n![](</a.png>)\n\ny");
+        assert!(doc.move_down(id(&doc, "/a.png")));
+        assert_eq!(texts(&doc), ["x", "y", "/a.png", ""]);
     }
 
     /// The id of the block whose text is `text`.

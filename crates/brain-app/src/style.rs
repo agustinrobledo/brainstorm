@@ -393,6 +393,7 @@ pub const ICON_CIRCLE_HALF: &str = "icons/circle-half.svg";
 pub const ICON_CHECK: &str = "icons/check.svg";
 pub const ICON_FILE: &str = "icons/file.svg";
 pub const ICON_DOTS_SIX_VERTICAL: &str = "icons/dots-six-vertical.svg";
+pub const ICON_X: &str = "icons/x.svg";
 
 const ICONS: &[(&str, &[u8])] = &[
     (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
@@ -407,6 +408,7 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_CHECK, include_bytes!("../assets/icons/check.svg")),
     (ICON_FILE, include_bytes!("../assets/icons/file.svg")),
     (ICON_DOTS_SIX_VERTICAL, include_bytes!("../assets/icons/dots-six-vertical.svg")),
+    (ICON_X, include_bytes!("../assets/icons/x.svg")),
 ];
 
 impl AssetSource for Assets {
