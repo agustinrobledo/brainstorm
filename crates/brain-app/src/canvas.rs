@@ -3,6 +3,7 @@ use crate::blocks::BlockId;
 use crate::camera::{Camera, World};
 use crate::card_text::{self, CardKind, CardLayout, LayoutKey, Prominence};
 use crate::edges::{self, Curve};
+use crate::history::{History, Step};
 use crate::editor::{Editor, Field};
 use crate::interaction::{
     Hit, Interaction, drag_set, hit_test, marquee_hits, rect_between, resized,
@@ -10,6 +11,7 @@ use crate::interaction::{
 use crate::kind;
 use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
+use crate::boards::Menu;
 use crate::bottom_bar;
 use crate::top_bar;
 use crate::zen::{self, Exit, Zen};
@@ -17,16 +19,16 @@ use crate::style::{self, Typography as _, len, radius, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
-    Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Store,
-    group_rect_around, run_capture_worker,
+    Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect,
+    Store, group_rect_around, run_capture_worker,
 };
 use gpui::{
-    App, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, PinchEvent, Pixels, PlatformInput, Point, Render, ScrollEvent, Styled as _,
     Task, Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
-use gpui_component::input::{Escape, MoveDown, MoveUp};
+use gpui_component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -45,7 +47,9 @@ actions!(
         PasteClipboard,
         FitAll,
         TogglePalette,
-        SelectAll
+        SelectAll,
+        Undo,
+        Redo
     ]
 );
 
@@ -69,6 +73,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
         KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
+        KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
     ]);
 }
 
@@ -84,7 +90,14 @@ pub struct Canvas {
     /// Laid-out card text per node; recomputed only when its key changes.
     layouts: HashMap<NodeId, (LayoutKey, Rc<CardLayout>)>,
     camera: Camera,
+    pub boards: Vec<Board>,
+    cameras: HashMap<BoardId, Camera>,
+    pub board_menu: Menu,
+    history: History,
+    edit_session: u64,
     selection: BTreeSet<NodeId>,
+    selected_edge: Option<(NodeId, NodeId)>,
+    label_editor: Option<LabelEditor>,
     interaction: Interaction,
     hovered: Option<NodeId>,
     space_held: bool,
@@ -97,9 +110,22 @@ pub struct Canvas {
     focus: FocusHandle,
 }
 
+struct LabelEditor {
+    from: NodeId,
+    to: NodeId,
+    input: gpui::Entity<InputState>,
+    _subscription: gpui::Subscription,
+}
+
+const EDGE_HIT: f32 = 6.0;
+
 impl Canvas {
     pub fn new(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
+        if let Err(e) = store.purge_orphan_shots() {
+            eprintln!("brain: cleaning up shots: {e:#}");
+        }
         let graph = store.graph()?;
+        let boards = store.boards()?;
         let mut camera = Camera::default();
         camera.fit(graph.nodes.iter().map(|n| n.rect), window.viewport_size());
         let focus = cx.focus_handle();
@@ -122,7 +148,14 @@ impl Canvas {
             raised: Vec::new(),
             layouts: HashMap::new(),
             camera,
+            boards,
+            cameras: HashMap::new(),
+            board_menu: Menu::Closed,
+            history: History::default(),
+            edit_session: 0,
             selection: BTreeSet::new(),
+            selected_edge: None,
+            label_editor: None,
             interaction: Interaction::Idle,
             hovered: None,
             space_held: false,
@@ -258,6 +291,15 @@ impl Canvas {
             .into_iter()
             .filter_map(|id| Some((id.clone(), self.node(id)?.rect)))
             .collect();
+        match self.store.boards() {
+            Ok(boards) => self.boards = boards,
+            Err(e) => eprintln!("brain: loading boards: {e:#}"),
+        }
+        if !self.boards.iter().any(|b| &b.id == self.store.board())
+            && let Err(e) = self.store.active_board().and_then(|b| self.store.use_board(&b))
+        {
+            eprintln!("brain: finding a board: {e:#}");
+        }
         match self.store.graph() {
             Ok(graph) => self.graph = graph,
             Err(e) => {
@@ -273,6 +315,13 @@ impl Canvas {
         let alive: BTreeSet<&NodeId> = self.graph.nodes.iter().map(|n| &n.id).collect();
         self.selection.retain(|id| alive.contains(id));
         self.hovered = self.hovered.take().filter(|id| alive.contains(id));
+        let edge_alive = |(from, to): &(NodeId, NodeId)| {
+            self.graph.edges.iter().any(|e| (&e.from, &e.to) == (from, to))
+        };
+        self.selected_edge = self.selected_edge.take().filter(edge_alive);
+        if self.label_editor.as_ref().is_some_and(|l| !edge_alive(&(l.from.clone(), l.to.clone()))) {
+            self.label_editor = None;
+        }
         if let Some(mut editor) = self.editing.take() {
             match self.graph.nodes.iter().find(|n| n.id == editor.id) {
                 Some(node) => {
@@ -286,12 +335,15 @@ impl Canvas {
                 }
             }
         }
+        if let Some(palette) = &mut self.palette {
+            palette.refresh(&self.store, &self.graph, &self.boards, cx);
+        }
         self.ensure_capture();
         cx.notify();
     }
 
     /// Runs a store write, then reloads so the view shows exactly what was stored.
-    fn commit(
+    fn write_untracked(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -301,6 +353,166 @@ impl Canvas {
             eprintln!("brain: {e:#}");
         }
         self.reload(window, cx);
+    }
+
+    fn record(
+        &mut self,
+        ids: &[NodeId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&Store) -> Result<Vec<NodeId>>,
+    ) -> Vec<NodeId> {
+        self.record_typing(ids, None, window, cx, write)
+    }
+
+    fn record_typing(
+        &mut self,
+        ids: &[NodeId],
+        typing: Option<(NodeId, u64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&Store) -> Result<Vec<NodeId>>,
+    ) -> Vec<NodeId> {
+        let before = self.store.snapshot(ids);
+        let created = write(&self.store).unwrap_or_else(|e| {
+            eprintln!("brain: {e:#}");
+            Vec::new()
+        });
+        match before {
+            Ok(before) => {
+                let before = before.with_absent(created.iter().cloned());
+                match self.store.snapshot(before.ids()) {
+                    Ok(after) if after != before => {
+                        let board = self.store.board().clone();
+                        self.history.push(Step { before, after, board, typing });
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("brain: reading what changed: {e:#}"),
+                }
+            }
+            Err(e) => eprintln!("brain: reading what will change: {e:#}"),
+        }
+        self.reload(window, cx);
+        created
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.travel(true, window, cx);
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.travel(false, window, cx);
+    }
+
+    fn travel(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_editing(window, cx);
+        self.label_editor = None;
+        let step = if back { self.history.undo() } else { self.history.redo() };
+        let Some(step) = step else { return };
+        let snapshot = if back { step.before.clone() } else { step.after.clone() };
+        let board = step.board.clone();
+        if &board != self.store.board() && self.boards.iter().any(|b| b.id == board) {
+            self.switch_board(&board, window, cx);
+        }
+        if let Err(e) = self.store.restore(&snapshot) {
+            eprintln!("brain: {}: {e:#}", if back { "undo" } else { "redo" });
+        }
+        self.reload(window, cx);
+        let alive: BTreeSet<NodeId> = self.graph.nodes.iter().map(|n| n.id.clone()).collect();
+        self.selection = snapshot.present().into_iter().filter(|id| alive.contains(id)).collect();
+        self.selected_edge = None;
+        cx.notify();
+    }
+
+    pub fn switch_board(&mut self, board: &BoardId, window: &mut Window, cx: &mut Context<Self>) {
+        if board == self.store.board() {
+            return;
+        }
+        self.stop_editing(window, cx);
+        self.label_editor = None;
+        self.cameras.insert(self.store.board().clone(), self.camera);
+        if let Err(e) = self.store.set_active_board(board) {
+            return eprintln!("brain: opening board: {e:#}");
+        }
+        self.selection.clear();
+        self.selected_edge = None;
+        self.raised.clear();
+        self.hovered = None;
+        self.reload(window, cx);
+        self.camera = match self.cameras.get(board) {
+            Some(camera) => *camera,
+            None => {
+                let mut camera = Camera::default();
+                camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size());
+                camera
+            }
+        };
+        cx.notify();
+    }
+
+    pub fn board_id(&self) -> &BoardId {
+        self.store.board()
+    }
+
+    pub fn board_size(&self, board: &BoardId) -> usize {
+        self.store.board_size(board).unwrap_or(0)
+    }
+
+    pub fn new_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.store.create_board("Untitled board") {
+            Ok(board) => {
+                self.reload(window, cx);
+                self.switch_board(&board.id, window, cx);
+                self.start_renaming_board(window, cx);
+            }
+            Err(e) => eprintln!("brain: creating board: {e:#}"),
+        }
+    }
+
+    pub fn start_renaming_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.boards.iter().find(|b| &b.id == self.store.board()).map(|b| b.name.clone()).unwrap_or_default();
+        self.board_menu = Menu::renaming(name, window, cx);
+        cx.notify();
+    }
+
+    pub fn finish_renaming_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Menu::Renaming { input, .. } = &self.board_menu else { return };
+        let name = input.read(cx).value().trim().to_owned();
+        self.board_menu = Menu::Closed;
+        let board = self.store.board().clone();
+        if !name.is_empty() {
+            self.write_untracked(window, cx, |store| store.rename_board(&board, &name));
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn delete_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.board_menu = Menu::Closed;
+        self.stop_editing(window, cx);
+        let doomed = self.store.board().clone();
+        if let Err(e) = self.store.delete_board(&doomed) {
+            eprintln!("brain: deleting board: {e:#}");
+        }
+        self.cameras.remove(&doomed);
+        self.selection.clear();
+        self.selected_edge = None;
+        self.raised.clear();
+        self.reload(window, cx);
+        let mut camera = Camera::default();
+        camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size());
+        self.camera = self.cameras.get(self.store.board()).copied().unwrap_or(camera);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn set_board_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        let closing = matches!(menu, Menu::Closed);
+        self.board_menu = menu;
+        if closing {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
     /// Starts the capture worker if a picture is waiting and none is running here.
@@ -325,7 +537,7 @@ impl Canvas {
     }
 
     pub fn retry_capture(&mut self, id: &NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit(window, cx, |store| store.recapture(id));
+        self.write_untracked(window, cx, |store| store.recapture(id));
     }
 
 
@@ -336,6 +548,8 @@ impl Canvas {
         let has_body = CardKind::of(&node.kind).has_body();
         let field = if node.title.is_empty() || !has_body { Field::Title } else { Field::Body };
         let editor = Editor::new(node, window, cx);
+        self.edit_session += 1;
+        self.selected_edge = None;
         editor.focus(field, window, cx);
         // A title with no body under it is a name: typing renames it.
         if !has_body {
@@ -424,7 +638,11 @@ impl Canvas {
         let Some(editor) = self.editing.take() else { return };
         self.focus.focus(window, cx);
         if stray {
-            self.commit(window, cx, |store| store.delete_node(&editor.id));
+            if self.history.forget_if_new(&editor.id) {
+                self.write_untracked(window, cx, |store| store.delete_node(&editor.id));
+            } else {
+                self.record(std::slice::from_ref(&editor.id), window, cx, |store| store.delete_node(&editor.id).map(|_| vec![]));
+            }
         }
         cx.notify();
     }
@@ -445,7 +663,10 @@ impl Canvas {
             return;
         }
         let id = editor.id.clone();
-        self.commit(window, cx, |store| store.update_text(&id, title.as_deref(), body.as_deref()));
+        let typing = Some((id.clone(), self.edit_session));
+        self.record_typing(std::slice::from_ref(&id), typing, window, cx, |store| {
+            store.update_text(&id, title.as_deref(), body.as_deref()).map(|_| vec![])
+        });
     }
 
     /// Copies pictures into the data dir as the edited node's own, then has
@@ -487,7 +708,7 @@ impl Canvas {
         let Some(body) = self.node(id).and_then(|n| card_text::toggle_task(&n.body, index)) else {
             return;
         };
-        self.commit(window, cx, |store| store.update_text(id, None, Some(&body)));
+        self.record(std::slice::from_ref(id), window, cx, |store| store.update_text(id, None, Some(&body)).map(|_| vec![]));
     }
 
     /// Enter in a title that has its own input moves on to the body, or ends
@@ -509,7 +730,9 @@ impl Canvas {
             return self.close_palette(window, cx);
         }
         self.stop_editing(window, cx);
-        self.palette = Some(Palette::new(window, cx));
+        let mut palette = Palette::new(window, cx);
+        palette.refresh(&self.store, &self.graph, &self.boards, cx);
+        self.palette = Some(palette);
         cx.notify();
     }
 
@@ -528,13 +751,14 @@ impl Canvas {
     pub fn palette_query_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(palette) = &mut self.palette {
             palette.highlighted = 0;
+            palette.refresh(&self.store, &self.graph, &self.boards, cx);
             cx.notify();
         }
     }
 
     fn palette_move(&mut self, down: bool, cx: &mut Context<Self>) {
         let Some(palette) = &mut self.palette else { return };
-        let last = palette.matches(&self.graph, cx).len().saturating_sub(1);
+        let last = palette.rows.len().saturating_sub(1);
         palette.highlighted = if down {
             (palette.highlighted + 1).min(last)
         } else {
@@ -545,15 +769,20 @@ impl Canvas {
 
     pub fn palette_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = &self.palette else { return };
-        let matches = palette.matches(&self.graph, cx);
-        let Some(id) = matches.get(palette.highlighted.min(matches.len().saturating_sub(1))) else {
+        let rows = &palette.rows;
+        let Some(row) = rows.get(palette.highlighted.min(rows.len().saturating_sub(1))) else {
             return;
         };
-        let id = id.id.clone();
+        let id = row.node.id.clone();
         self.jump_to(&id, window, cx);
     }
 
     pub fn jump_to(&mut self, id: &NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.node(id).is_none()
+            && let Ok(Some(node)) = self.store.node(id)
+        {
+            self.switch_board(&node.board, window, cx);
+        }
         if let Some(node) = self.node(id) {
             self.camera.center_on(node.rect, window.viewport_size());
             self.selection = BTreeSet::from([id.clone()]);
@@ -564,7 +793,12 @@ impl Canvas {
 
 
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
+        if self.label_editor.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else if !matches!(self.board_menu, Menu::Closed) {
+            self.set_board_menu(Menu::Closed, window, cx);
+        } else if self.palette.is_some() {
             self.close_palette(window, cx);
         } else if self.shortcuts_open {
             self.toggle_shortcuts(cx);
@@ -573,17 +807,35 @@ impl Canvas {
         } else {
             self.interaction = Interaction::Idle;
             self.selection.clear();
+            self.selected_edge = None;
             cx.notify();
         }
     }
 
     fn delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
-        let doomed = std::mem::take(&mut self.selection);
-        self.commit(window, cx, |store| doomed.iter().try_for_each(|id| store.delete_node(id)));
+        if let Some((from, to)) = self.selected_edge.take() {
+            self.record(&[from.clone(), to.clone()], window, cx, |store| store.disconnect(&from, &to).map(|_| vec![]));
+            return;
+        }
+        let doomed: Vec<NodeId> = std::mem::take(&mut self.selection).into_iter().collect();
+        self.record(&doomed, window, cx, |store| doomed.iter().try_for_each(|id| store.delete_node(id)).map(|_| vec![]));
+    }
+
+    /// The palette, a label or a board name has the keyboard. Keys an input
+    /// passes on still reach the canvas bindings, which must leave them alone.
+    fn typing_in_field(&self) -> bool {
+        self.palette.is_some() || self.label_editor.is_some() || matches!(self.board_menu, Menu::Renaming { .. })
     }
 
     fn edit_selected(&mut self, _: &EditSelected, window: &mut Window, cx: &mut Context<Self>) {
-        // Enter typed into the open editor also arrives here; it belongs to the editor.
+        if self.typing_in_field() {
+            return;
+        }
+        if let Some((from, to)) = self.selected_edge.clone()
+            && self.editing.is_none()
+        {
+            return self.edit_label(from, to, window, cx);
+        }
         if self.editing.is_none() && self.selection.len() == 1 {
             let id = self.selection.first().expect("len is 1").clone();
             self.start_editing(&id, window, cx);
@@ -600,8 +852,8 @@ impl Canvas {
             .edges
             .iter()
             .any(|e| (e.from == a && e.to == b) || (e.from == b && e.to == a));
-        self.commit(window, cx, |store| {
-            if linked { store.disconnect(&a, &b) } else { store.connect(&a, &b, None) }
+        self.record(&[a.clone(), b.clone()], window, cx, |store| {
+            if linked { store.disconnect(&a, &b) } else { store.connect(&a, &b, None) }.map(|_| vec![])
         });
     }
 
@@ -615,12 +867,10 @@ impl Canvas {
             .map(|n| n.rect)
             .collect();
         let Some(rect) = group_rect_around(&rects) else { return };
-        match self.store.create_group("Group", rect) {
-            Ok(group) => {
-                self.adopt(vec![group.id.clone()], window, cx);
-                self.start_editing(&group.id, window, cx);
-            }
-            Err(e) => eprintln!("brain: grouping: {e:#}"),
+        let created = self.record(&[], window, cx, |store| Ok(vec![store.create_group("Group", rect)?.id]));
+        if let Some(group) = created.first().cloned() {
+            self.adopt(created, window, cx);
+            self.start_editing(&group, window, cx);
         }
     }
 
@@ -644,25 +894,28 @@ impl Canvas {
             _ => None,
         });
         let text = item.text().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
-        let created = if let Some(image) = image {
-            self.store.create_image(&image.bytes, image.format.extension(), top_left(IMAGE_SIZE))
-        } else if let Some(files) = files {
+        if let Some(files) = files.filter(|_| image.is_none()) {
             return self.add_files(files.paths(), center, window, cx);
-        } else if let Some(text) = text {
-            if is_url(&text) && image_extension(&text).is_some() {
-                self.store.create_image_url(&text, top_left(IMAGE_SIZE))
-            } else if is_url(&text) {
-                self.store.create_link(&text, None, "", top_left(LINK_SIZE))
-            } else {
-                self.store.create_note("", &text, top_left(NOTE_SIZE))
-            }
-        } else {
-            return;
-        };
-        match created {
-            Ok(node) => self.adopt(vec![node.id], window, cx),
-            Err(e) => eprintln!("brain: paste: {e:#}"),
         }
+        if image.is_none() && text.is_none() {
+            return;
+        }
+        let created = self.record(&[], window, cx, |store| {
+            let node = if let Some(image) = image {
+                store.create_image(&image.bytes, image.format.extension(), top_left(IMAGE_SIZE))
+            } else {
+                let text = text.expect("checked above");
+                if is_url(&text) && image_extension(&text).is_some() {
+                    store.create_image_url(&text, top_left(IMAGE_SIZE))
+                } else if is_url(&text) {
+                    store.create_link(&text, None, "", top_left(LINK_SIZE))
+                } else {
+                    store.create_note("", &text, top_left(NOTE_SIZE))
+                }
+            };
+            Ok(vec![node?.id])
+        });
+        self.adopt(created, window, cx);
     }
 
     /// Adds files from disk in a row whose top-left is `at`: pictures as
@@ -674,23 +927,27 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut x = at.x;
-        let mut created = Vec::new();
-        for path in paths {
-            match create_from_file(&self.store, path, (x, at.y)) {
-                Ok(node) => {
-                    x += node.rect.w + FILE_ROW_GAP;
-                    created.push(node.id);
+        let created = self.record(&[], window, cx, |store| {
+            let mut x = at.x;
+            let mut created = Vec::new();
+            for path in paths {
+                match create_from_file(store, path, (x, at.y)) {
+                    Ok(node) => {
+                        x += node.rect.w + FILE_ROW_GAP;
+                        created.push(node.id);
+                    }
+                    Err(e) => eprintln!("brain: adding {}: {e:#}", path.display()),
                 }
-                Err(e) => eprintln!("brain: adding {}: {e:#}", path.display()),
             }
-        }
+            Ok(created)
+        });
         self.adopt(created, window, cx);
     }
 
     /// Shows nodes this view just created: loaded, selected and on top.
     fn adopt(&mut self, created: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
         self.reload(window, cx);
+        self.selected_edge = None;
         self.raise(&created);
         self.selection = created.into_iter().collect();
     }
@@ -747,6 +1004,11 @@ impl Canvas {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcuts_open = false;
         self.stop_editing(window, cx);
+        self.finish_label(window, cx);
+        if !matches!(self.board_menu, Menu::Closed) {
+            self.finish_renaming_board(window, cx);
+            self.board_menu = Menu::Closed;
+        }
         self.focus.focus(window, cx);
         // GPUI focuses a focus-tracking element after its mouse-down listeners
         // run, which would steal focus back from an editor opened by this press.
@@ -767,19 +1029,27 @@ impl Canvas {
                     self.interaction = Interaction::Resizing { id, start: p, origin };
                 }
             }
-            Hit::Node(id) => self.press_node(id, p, event, window, cx),
+            Hit::Node(id) => {
+                self.selected_edge = None;
+                self.press_node(id, p, event, window, cx)
+            }
+            Hit::Empty if let Some((from, to)) = self.edge_at(p) => {
+                self.selection.clear();
+                self.selected_edge = Some((from.clone(), to.clone()));
+                if event.click_count == 2 {
+                    self.edit_label(from, to, window, cx);
+                }
+            }
             Hit::Empty if event.click_count == 2 => {
                 let at = (p.x - 20.0, p.y - 20.0);
-                match self.store.create_note("", "", Some(at)) {
-                    Ok(node) => {
-                        self.reload(window, cx);
-                        self.raise(std::slice::from_ref(&node.id));
-                        self.start_editing(&node.id, window, cx);
-                    }
-                    Err(e) => eprintln!("brain: creating note: {e:#}"),
+                let created = self.record(&[], window, cx, |store| Ok(vec![store.create_note("", "", Some(at))?.id]));
+                if let Some(id) = created.first() {
+                    self.raise(std::slice::from_ref(id));
+                    self.start_editing(id, window, cx);
                 }
             }
             Hit::Empty => {
+                self.selected_edge = None;
                 let base =
                     if event.modifiers.shift { self.selection.clone() } else { BTreeSet::new() };
                 self.selection = base.clone();
@@ -907,8 +1177,9 @@ impl Canvas {
                         Some((id, rect))
                     })
                     .collect();
-                self.commit(window, cx, |store| {
-                    moved.iter().try_for_each(|(id, rect)| store.set_rect(id, *rect))
+                let ids: Vec<NodeId> = moved.iter().map(|(id, _)| id.clone()).collect();
+                self.record(&ids, window, cx, |store| {
+                    moved.iter().try_for_each(|(id, rect)| store.set_rect(id, *rect)).map(|_| vec![])
                 });
             }
             Interaction::DraggingNodes { pressed, moved: false, .. } => {
@@ -916,12 +1187,12 @@ impl Canvas {
             }
             Interaction::Resizing { id, .. } => {
                 if let Some(rect) = self.node(&id).map(|n| n.rect) {
-                    self.commit(window, cx, |store| store.set_rect(&id, rect));
+                    self.record(std::slice::from_ref(&id), window, cx, |store| store.set_rect(&id, rect).map(|_| vec![]));
                 }
             }
             Interaction::Connecting { from, .. } => {
                 if let Some(to) = self.node_at(p).filter(|to| *to != from) {
-                    self.commit(window, cx, |store| store.connect(&from, &to, None));
+                    self.record(&[from.clone(), to.clone()], window, cx, |store| store.connect(&from, &to, None).map(|_| vec![]));
                 }
             }
         }
@@ -943,8 +1214,16 @@ impl Canvas {
         cx.notify();
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let typing = self.editing.is_some() || self.palette.is_some();
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = self.editing.is_some() || self.typing_in_field();
+        let keys = &event.keystroke;
+        if keys.modifiers.platform && !keys.modifiers.shift && !keys.modifiers.alt && !keys.modifiers.control
+            && let Ok(n @ 1..=9) = keys.key.parse::<usize>()
+            && let Some(board) = self.boards.get(n - 1).map(|b| b.id.clone())
+        {
+            self.switch_board(&board, window, cx);
+            return;
+        }
         if event.keystroke.key == "space" && !typing && !self.space_held {
             self.space_held = true;
             cx.notify();
@@ -970,8 +1249,10 @@ impl Canvas {
             .iter()
             .filter_map(|e| {
                 let curve = edges::route(*rects.get(&e.from)?, *rects.get(&e.to)?);
-                let lit = self.selection.contains(&e.from) || self.selection.contains(&e.to);
-                let label = e.label.clone().filter(|_| lit || !self.repeated_label(e));
+                let picked = self.selected_edge.as_ref() == Some(&(e.from.clone(), e.to.clone()));
+                let lit = picked || self.selection.contains(&e.from) || self.selection.contains(&e.to);
+                let typing = self.label_editor.as_ref().is_some_and(|l| l.from == e.from && l.to == e.to);
+                let label = e.label.clone().filter(|_| !typing && (lit || !self.repeated_label(e)));
                 Some((curve, lit, label))
             })
             .collect();
@@ -993,6 +1274,53 @@ impl Canvas {
                 && o.label == edge.label
                 && [&o.from, &o.to].iter().any(|end| **end == edge.from || **end == edge.to)
         })
+    }
+
+    fn edge_at(&self, p: World) -> Option<(NodeId, NodeId)> {
+        let rects: HashMap<&NodeId, Rect> = self.graph.nodes.iter().map(|n| (&n.id, n.rect)).collect();
+        let reach = EDGE_HIT / self.camera.zoom;
+        self.graph
+            .edges
+            .iter()
+            .filter_map(|e| {
+                let distance = edges::route(*rects.get(&e.from)?, *rects.get(&e.to)?).distance_to(p);
+                (distance <= reach).then(|| (distance, (e.from.clone(), e.to.clone())))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, edge)| edge)
+    }
+
+    fn edit_label(&mut self, from: NodeId, to: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let label = self.graph.edges.iter().find(|e| e.from == from && e.to == to).and_then(|e| e.label.clone());
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Label").default_value(label.unwrap_or_default())
+        });
+        let _subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.finish_label(window, cx),
+            _ => {}
+        });
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            let all = 0..s.value().len();
+            s.set_selections(vec![(all, false)], cx);
+        });
+        self.selected_edge = Some((from.clone(), to.clone()));
+        self.label_editor = Some(LabelEditor { from, to, input, _subscription });
+        cx.notify();
+    }
+
+    fn finish_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.label_editor.take() else { return };
+        let label = editor.input.read(cx).value().trim().to_owned();
+        let (from, to) = (editor.from, editor.to);
+        let current = self.graph.edges.iter().find(|e| e.from == from && e.to == to).and_then(|e| e.label.clone());
+        if current.unwrap_or_default() != label {
+            self.record(&[from.clone(), to.clone()], window, cx, |store| {
+                store.connect(&from, &to, Some(&label)).map(|_| vec![])
+            });
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     fn cursor(&self) -> CursorStyle {
@@ -1138,6 +1466,26 @@ impl Render for Canvas {
         }
         self.editing = editing;
 
+        let label_field = self.label_editor.as_ref().and_then(|editor| {
+            let rect = |id: &NodeId| self.node(id).map(|n| n.rect);
+            let at = camera.to_screen(edges::route(rect(&editor.from)?, rect(&editor.to)?).midpoint());
+            Some(
+                div().absolute().left(at.x).top(at.y).size_0().flex().items_center().justify_center().child(
+                    div()
+                        .flex_none()
+                        .w(px(180.))
+                        .px(len(space::XS))
+                        .py(len(space::XXS))
+                        .rounded(len(radius::XS))
+                        .bg(c.neutral_1)
+                        .border_1()
+                        .border_color(c.color_1)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(gpui_component::input::Input::new(&editor.input).appearance(false).text_style(text::XS)),
+                ),
+            )
+        });
+
         let marquee = match &self.interaction {
             Interaction::Marquee { start, current, .. } => {
                 let area = camera.rect_to_screen(rect_between(*start, *current));
@@ -1174,6 +1522,8 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::fit_all))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::toggle_palette))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.palette_move(false, cx)))
             .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.palette_move(true, cx)))
             .on_key_down(cx.listener(Self::key_down))
@@ -1240,10 +1590,12 @@ impl Render for Canvas {
                             cx,
                         ))
                         .child(top_bar::fade(cx))
-                        .child(top_bar::render(cx)),
+                        .child(top_bar::render(self, cx)),
                 )
             })
-            .children(self.palette.as_ref().map(|p| palette::render(p, &self.graph, cx)))
+            .children(label_field)
+            .children(self.palette.as_ref().map(|p| palette::render(p, cx)))
+            .children(crate::boards::overlay(self, cx))
     }
 }
 

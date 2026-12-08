@@ -53,7 +53,7 @@ fn handle(ctx: &mut Ctx, registry: &Registry, msg: &Value) -> Option<Value> {
                 return Some(rpc_error(id, INVALID_PARAMS, "missing tool name"));
             };
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match registry.call(ctx, name, args) {
+            match follow_open_board(ctx).map_err(ToolError::Failed).and_then(|()| registry.call(ctx, name, args)) {
                 Ok(v) => rpc_result(id, text_content(&v, false)),
                 Err(ToolError::Unknown) => rpc_error(id, INVALID_PARAMS, format!("unknown tool {name:?}")),
                 Err(ToolError::Failed(e)) => rpc_result(id, text_content(&json!(format!("{e:#}")), true)),
@@ -61,6 +61,11 @@ fn handle(ctx: &mut Ctx, registry: &Registry, msg: &Value) -> Option<Value> {
         }
         _ => rpc_error(id, METHOD_NOT_FOUND, format!("method not found: {method}")),
     })
+}
+
+fn follow_open_board(ctx: &mut Ctx) -> Result<()> {
+    let board = ctx.store.active_board()?;
+    ctx.store.use_board(&board)
 }
 
 fn text_content(v: &Value, is_error: bool) -> Value {

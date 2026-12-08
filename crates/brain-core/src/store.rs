@@ -1,26 +1,34 @@
 use crate::{
-    CLAIM_TIMEOUT_SECS, Edge, FILE_SIZE, Graph, IMAGE_SIZE, Job, LINK_SIZE, NOTE_SIZE, Node, NodeId,
-    NodeKind, Rect, Shot,
+    Board, BoardId, CLAIM_TIMEOUT_SECS, Edge, FILE_SIZE, Graph, IMAGE_SIZE, Job, LINK_SIZE,
+    NOTE_SIZE, Node, NodeId, NodeKind, Rect, Shot, mentions,
 };
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::types::Value;
+use serde::Serialize;
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// One SQLite file is the single source of truth shared by the app and the MCP
 /// server. SQLite serializes the writers; readers notice foreign commits through
 /// `data_version`.
+///
+/// A store looks at one board at a time: `graph` and the `create_*` calls work
+/// on it. Reads by id, search and edits work across boards.
 pub struct Store {
     conn: Connection,
     dir: PathBuf,
+    board: BoardId,
 }
 
 /// Bumped with every schema change; `migrate` walks a database up to it.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
-/// `source` is the link url, the image url, or the file path. `aspect` is the
-/// width / height of the picture at `shot_detail`.
-fn nodes_ddl(name: &str) -> String {
+/// The name of the board that takes the nodes of a database from before boards.
+pub const FIRST_BOARD: &str = "Brainstorm";
+
+fn nodes_v1_ddl(name: &str) -> String {
     format!(
         "CREATE TABLE {name} (
     id TEXT PRIMARY KEY,
@@ -40,6 +48,32 @@ fn nodes_ddl(name: &str) -> String {
     )
 }
 
+fn nodes_ddl(name: &str) -> String {
+    format!(
+        "CREATE TABLE {name} (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('note','link','image','file','group')),
+    board TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    title_is_placeholder INTEGER NOT NULL DEFAULT 0,
+    body TEXT NOT NULL DEFAULT '',
+    source TEXT,
+    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+    shot_state TEXT CHECK (shot_state IN ('pending','capturing','ready','failed')),
+    shot_detail TEXT,
+    shot_claimed_at INTEGER,
+    aspect REAL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);"
+    )
+}
+
+const NODE_COLUMNS: [&str; 17] = [
+    "id", "kind", "board", "title", "title_is_placeholder", "body", "source", "x", "y", "w", "h",
+    "shot_state", "shot_detail", "shot_claimed_at", "aspect", "created_at", "updated_at",
+];
+
 const EDGES_DDL: &str = "
 CREATE TABLE IF NOT EXISTS edges (
     src TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -49,12 +83,33 @@ CREATE TABLE IF NOT EXISTS edges (
 );
 ";
 
+const FTS_DDL: &str = "
+CREATE VIRTUAL TABLE nodes_fts USING fts5(
+    id UNINDEXED, title, body, source,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER nodes_fts_insert AFTER INSERT ON nodes BEGIN
+    INSERT INTO nodes_fts (id, title, body, source)
+        VALUES (new.id, new.title, new.body, COALESCE(new.source, ''));
+END;
+CREATE TRIGGER nodes_fts_delete AFTER DELETE ON nodes BEGIN
+    DELETE FROM nodes_fts WHERE id = old.id;
+END;
+CREATE TRIGGER nodes_fts_update AFTER UPDATE OF title, body, source ON nodes BEGIN
+    DELETE FROM nodes_fts WHERE id = old.id;
+    INSERT INTO nodes_fts (id, title, body, source)
+        VALUES (new.id, new.title, new.body, COALESCE(new.source, ''));
+END;
+";
+
 /// Link screenshots are always 1280x800.
 const LEGACY_SHOT_ASPECT: f32 = 1.6;
 
-/// Brings the database to `SCHEMA_VERSION`. SQLite cannot alter a CHECK, so v0
-/// rebuilds `nodes`. Runs in one IMMEDIATE transaction that re-reads the version,
-/// so two processes opening an old database at once migrate it exactly once.
+/// Brings the database to `SCHEMA_VERSION`, one version at a time. SQLite
+/// cannot alter a CHECK or add a column that references another table with a
+/// default, so those steps rebuild `nodes`. Runs in one IMMEDIATE transaction
+/// that re-reads the version, so two processes opening an old database at once
+/// migrate it exactly once.
 fn migrate(conn: &Connection) -> Result<()> {
     let version = |conn: &Connection| conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
     if version(conn)? >= SCHEMA_VERSION {
@@ -64,36 +119,129 @@ fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys=OFF")?;
     let migrated = (|| -> Result<()> {
         let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-        if version(&tx)? < SCHEMA_VERSION {
-            let had_nodes = tx
-                .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'nodes'", [], |_| Ok(()))
-                .optional()?
-                .is_some();
-            if had_nodes {
-                tx.execute_batch(&nodes_ddl("nodes_new"))?;
-                tx.execute(
-                    "INSERT INTO nodes_new (id, kind, title, title_is_placeholder, body, source, x, y, w, h, \
-                     shot_state, shot_detail, shot_claimed_at, aspect, created_at, updated_at) \
-                     SELECT id, kind, title, title_is_placeholder, body, url, x, y, w, h, \
-                     shot_state, shot_detail, shot_claimed_at, \
-                     CASE WHEN shot_state = 'ready' THEN ?1 END, created_at, updated_at FROM nodes",
-                    [LEGACY_SHOT_ASPECT],
-                )?;
-                tx.execute_batch("DROP TABLE nodes; ALTER TABLE nodes_new RENAME TO nodes;")?;
-            } else {
-                tx.execute_batch(&nodes_ddl("nodes"))?;
-            }
-            tx.execute_batch(EDGES_DDL)?;
-            tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        let at = version(&tx)?;
+        if at < 1 {
+            migrate_to_v1(&tx)?;
         }
+        if at < 2 {
+            migrate_to_v2(&tx)?;
+        }
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(tx.commit()?)
     })();
     conn.execute_batch("PRAGMA foreign_keys=ON")?;
     migrated
 }
 
+fn migrate_to_v1(tx: &Transaction) -> Result<()> {
+    let had_nodes = tx
+        .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'nodes'", [], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if had_nodes {
+        tx.execute_batch(&nodes_v1_ddl("nodes_new"))?;
+        tx.execute(
+            "INSERT INTO nodes_new (id, kind, title, title_is_placeholder, body, source, x, y, w, h, \
+             shot_state, shot_detail, shot_claimed_at, aspect, created_at, updated_at) \
+             SELECT id, kind, title, title_is_placeholder, body, url, x, y, w, h, \
+             shot_state, shot_detail, shot_claimed_at, \
+             CASE WHEN shot_state = 'ready' THEN ?1 END, created_at, updated_at FROM nodes",
+            [LEGACY_SHOT_ASPECT],
+        )?;
+        tx.execute_batch("DROP TABLE nodes; ALTER TABLE nodes_new RENAME TO nodes;")?;
+    } else {
+        tx.execute_batch(&nodes_v1_ddl("nodes"))?;
+    }
+    tx.execute_batch(EDGES_DDL)?;
+    Ok(())
+}
+
+fn migrate_to_v2(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE boards (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )?;
+    let first = BoardId::new();
+    tx.execute("INSERT INTO boards (id, name, created_at) VALUES (?1, ?2, ?3)", params![first.0, FIRST_BOARD, now()])?;
+    tx.execute("INSERT INTO meta (key, value) VALUES ('active_board', ?1)", [&first.0])?;
+
+    let columns = NODE_COLUMNS.iter().filter(|c| **c != "board").copied().collect::<Vec<_>>().join(", ");
+    tx.execute_batch(&nodes_ddl("nodes_new"))?;
+    tx.execute(&format!("INSERT INTO nodes_new (board, {columns}) SELECT ?1, {columns} FROM nodes"), [&first.0])?;
+    tx.execute_batch(
+        "DROP TABLE nodes; ALTER TABLE nodes_new RENAME TO nodes;
+         CREATE INDEX nodes_by_board ON nodes (board);
+         ALTER TABLE edges ADD COLUMN mention INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    tx.execute_batch(FTS_DDL)?;
+    tx.execute_batch("INSERT INTO nodes_fts (id, title, body, source) SELECT id, title, body, COALESCE(source, '') FROM nodes")?;
+    Ok(())
+}
+
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+/// A node found by `Store::search`, with the words that matched marked.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Hit {
+    pub node: Node,
+    /// A short stretch of the text that matched, with each match between
+    /// `MATCH_START` and `MATCH_END`. Empty when only the title matched.
+    pub snippet: String,
+}
+
+pub const MATCH_START: char = '\u{2}';
+pub const MATCH_END: char = '\u{3}';
+
+/// What some nodes and the edges at them were at one moment. Restoring it
+/// puts them back as they were: a node it lists as absent is deleted, a
+/// present one is written back whole, and the edges at them are replaced by
+/// the ones it kept. Undo is a restore of the moment before, redo of the one
+/// after.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    ids: Vec<NodeId>,
+    rows: Vec<Vec<Value>>,
+    edges: Vec<(String, String, Option<String>, bool)>,
+}
+
+impl Snapshot {
+    /// Adds nodes that did not exist at that moment, so restoring it removes them.
+    pub fn with_absent(mut self, ids: impl IntoIterator<Item = NodeId>) -> Self {
+        for id in ids {
+            if !self.ids.contains(&id) {
+                self.ids.push(id);
+            }
+        }
+        self
+    }
+
+    pub fn ids(&self) -> &[NodeId] {
+        &self.ids
+    }
+
+    /// Whether `id` existed at that moment.
+    pub fn has(&self, id: &NodeId) -> bool {
+        self.rows.iter().any(|r| matches!(&r[0], Value::Text(t) if *t == id.0))
+    }
+
+    /// The ids that existed at that moment.
+    pub fn present(&self) -> Vec<NodeId> {
+        self.ids.iter().filter(|id| self.has(id)).cloned().collect()
+    }
+
+    /// The board the first present node was on.
+    pub fn board(&self) -> Option<BoardId> {
+        self.rows.first().and_then(|row| match &row[2] {
+            Value::Text(board) => Some(BoardId(board.clone())),
+            _ => None,
+        })
+    }
 }
 
 impl Store {
@@ -101,6 +249,7 @@ impl Store {
         Self::open(&crate::data_dir())
     }
 
+    /// Opens the store on the active board.
     pub fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir.join("shots"))?;
         let conn = Connection::open(dir.join("brain.db"))
@@ -108,7 +257,9 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         migrate(&conn)?;
-        Ok(Self { conn, dir: dir.to_path_buf() })
+        let mut store = Self { conn, dir: dir.to_path_buf(), board: BoardId(String::new()) };
+        store.board = store.active_board()?;
+        Ok(store)
     }
 
     pub fn dir(&self) -> &Path {
@@ -125,15 +276,114 @@ impl Store {
         Ok(self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
 
-    pub fn graph(&self) -> Result<Graph> {
-        let mut stmt = self.conn.prepare(&format!("{SELECT_NODE} ORDER BY created_at, id"))?;
-        let nodes = stmt.query_map([], row_to_node)?.collect::<Result<_, _>>()?;
-        let mut stmt = self.conn.prepare("SELECT src, dst, label FROM edges")?;
-        let edges = stmt
-            .query_map([], |r| {
-                Ok(Edge { from: NodeId(r.get(0)?), to: NodeId(r.get(1)?), label: r.get(2)? })
-            })?
+    /// The board this store looks at.
+    pub fn board(&self) -> &BoardId {
+        &self.board
+    }
+
+    /// Looks at `board` from now on. The app's choice of board is `set_active_board`.
+    pub fn use_board(&mut self, board: &BoardId) -> Result<()> {
+        if !self.board_exists(board)? {
+            bail!("board {board} not found");
+        }
+        self.board = board.clone();
+        Ok(())
+    }
+
+    fn board_exists(&self, board: &BoardId) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT 1 FROM boards WHERE id = ?1", [&board.0], |_| Ok(())).optional()?.is_some())
+    }
+
+    /// The board the user has open in the app, so Claude adds to what they
+    /// are looking at. Falls back to the oldest board if that one is gone,
+    /// and makes a board if there is none.
+    pub fn active_board(&self) -> Result<BoardId> {
+        let saved: Option<String> =
+            self.conn.query_row("SELECT value FROM meta WHERE key = 'active_board'", [], |r| r.get(0)).optional()?;
+        if let Some(saved) = saved.map(BoardId)
+            && self.board_exists(&saved)?
+        {
+            return Ok(saved);
+        }
+        match self.boards()?.into_iter().next() {
+            Some(board) => Ok(board.id),
+            None => Ok(self.create_board(FIRST_BOARD)?.id),
+        }
+    }
+
+    /// Looks at `board` and records it as the one the user has open.
+    pub fn set_active_board(&mut self, board: &BoardId) -> Result<()> {
+        self.use_board(board)?;
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('active_board', ?1) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [&board.0],
+        )?;
+        Ok(())
+    }
+
+    /// Every board, oldest first.
+    pub fn boards(&self) -> Result<Vec<Board>> {
+        let mut stmt = self.conn.prepare("SELECT id, name FROM boards ORDER BY created_at, id")?;
+        let boards = stmt
+            .query_map([], |r| Ok(Board { id: BoardId(r.get(0)?), name: r.get(1)? }))?
             .collect::<Result<_, _>>()?;
+        Ok(boards)
+    }
+
+    pub fn create_board(&self, name: &str) -> Result<Board> {
+        let board = Board { id: BoardId::new(), name: name.trim().to_owned() };
+        self.conn.execute(
+            "INSERT INTO boards (id, name, created_at) VALUES (?1, ?2, ?3)",
+            params![board.id.0, board.name, now()],
+        )?;
+        Ok(board)
+    }
+
+    pub fn rename_board(&self, board: &BoardId, name: &str) -> Result<()> {
+        let n = self.conn.execute("UPDATE boards SET name = ?2 WHERE id = ?1", params![board.0, name.trim()])?;
+        if n == 0 {
+            bail!("board {board} not found");
+        }
+        Ok(())
+    }
+
+    /// How many nodes `board` holds.
+    pub fn board_size(&self, board: &BoardId) -> Result<usize> {
+        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM nodes WHERE board = ?1", [&board.0], |r| r.get(0))?;
+        Ok(n as usize)
+    }
+
+    /// Deletes `board` and every node on it. The last board cannot go. A
+    /// store looking at it, or a deleted active board, moves to the oldest
+    /// board left.
+    pub fn delete_board(&mut self, board: &BoardId) -> Result<()> {
+        if self.boards()?.len() <= 1 {
+            bail!("the last board cannot be deleted");
+        }
+        let n = self.conn.execute("DELETE FROM boards WHERE id = ?1", [&board.0])?;
+        if n == 0 {
+            bail!("board {board} not found");
+        }
+        let active = self.active_board()?;
+        let looking = if &self.board == board { active.clone() } else { self.board.clone() };
+        self.set_active_board(&active)?;
+        self.board = looking;
+        Ok(())
+    }
+
+    /// The nodes and edges of the board this store looks at.
+    pub fn graph(&self) -> Result<Graph> {
+        self.graph_of(&self.board)
+    }
+
+    pub fn graph_of(&self, board: &BoardId) -> Result<Graph> {
+        let mut stmt = self.conn.prepare(&format!("{SELECT_NODE} WHERE board = ?1 ORDER BY created_at, id"))?;
+        let nodes = stmt.query_map([&board.0], row_to_node)?.collect::<Result<_, _>>()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT src, dst, label, mention FROM edges JOIN nodes ON nodes.id = edges.src WHERE nodes.board = ?1",
+        )?;
+        let edges = stmt.query_map([&board.0], row_to_edge)?.collect::<Result<_, _>>()?;
         Ok(Graph { nodes, edges })
     }
 
@@ -144,15 +394,130 @@ impl Store {
             .optional()?)
     }
 
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Node>> {
-        let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
-        let mut stmt = self.conn.prepare(&format!(
-            "{SELECT_NODE} WHERE title LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' \
-             OR source LIKE ?1 ESCAPE '\\' ORDER BY updated_at DESC LIMIT ?2"
-        ))?;
-        Ok(stmt
-            .query_map(params![pattern, limit as i64], row_to_node)?
-            .collect::<Result<_, _>>()?)
+    /// Nodes on every board whose title, body, url or path holds every word of
+    /// `query`, the best first. A word matches the start of a word in the text,
+    /// accents aside. Text that only holds a word inside a longer one ("brain"
+    /// in "secondbrain") comes after the word matches.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .filter(|t| t.chars().any(char::is_alphanumeric))
+            .map(|t| format!("\"{}\"*", t.replace('"', "\"\"")))
+            .collect();
+        if terms.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id, snippet(nodes_fts, -1, char(2), char(3), '…', 12) FROM nodes_fts \
+             WHERE nodes_fts MATCH ?1 ORDER BY bm25(nodes_fts, 0.0, 10.0, 1.0, 2.0) LIMIT ?2",
+        )?;
+        let ranked: Vec<(String, String)> = stmt
+            .query_map(params![terms.join(" "), limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut hits = Vec::new();
+        for (id, snippet) in ranked {
+            let Some(node) = self.node(&NodeId(id))? else { continue };
+            let title_only = snippet.replace([MATCH_START, MATCH_END], "") == node.title;
+            hits.push(Hit { snippet: if title_only { String::new() } else { snippet }, node });
+        }
+
+        if hits.len() < limit {
+            let pattern = format!("%{}%", query.trim().replace('%', "\\%").replace('_', "\\_"));
+            let mut stmt = self.conn.prepare(&format!(
+                "{SELECT_NODE} WHERE title LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' \
+                 OR source LIKE ?1 ESCAPE '\\' ORDER BY updated_at DESC LIMIT ?2"
+            ))?;
+            let found: Vec<Node> =
+                stmt.query_map(params![pattern, limit as i64], row_to_node)?.collect::<Result<_, _>>()?;
+            for node in found {
+                if hits.len() < limit && !hits.iter().any(|h| h.node.id == node.id) {
+                    hits.push(Hit { node, snippet: String::new() });
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    /// The nodes `ids` and every edge at them, as they are now. Ids that name
+    /// no node are kept as absent.
+    pub fn snapshot(&self, ids: &[NodeId]) -> Result<Snapshot> {
+        let mut rows = Vec::new();
+        let select = format!("SELECT {} FROM nodes WHERE id = ?1", NODE_COLUMNS.join(", "));
+        let mut stmt = self.conn.prepare(&select)?;
+        for id in ids {
+            let row = stmt
+                .query_row([&id.0], |r| (0..NODE_COLUMNS.len()).map(|i| r.get::<_, Value>(i)).collect::<rusqlite::Result<Vec<_>>>())
+                .optional()?;
+            rows.extend(row);
+        }
+        let mut edges = Vec::new();
+        let mut stmt = self.conn.prepare("SELECT src, dst, label, mention FROM edges WHERE src = ?1 OR dst = ?1")?;
+        for id in ids {
+            for edge in stmt.query_map([&id.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
+                let edge = edge?;
+                if !edges.contains(&edge) {
+                    edges.push(edge);
+                }
+            }
+        }
+        let mut unique = Vec::new();
+        for id in ids {
+            if !unique.contains(id) {
+                unique.push(id.clone());
+            }
+        }
+        Ok(Snapshot { ids: unique, rows, edges })
+    }
+
+    /// Puts the nodes and edges of `snapshot` back as they were, in one
+    /// transaction. A node whose board has since been deleted stays gone, and
+    /// so does an edge to a node that no longer exists.
+    pub fn restore(&self, snapshot: &Snapshot) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        for id in &snapshot.ids {
+            if !snapshot.has(id) {
+                tx.execute("DELETE FROM nodes WHERE id = ?1", [&id.0])?;
+            }
+        }
+        let columns = NODE_COLUMNS.join(", ");
+        let marks = (1..=NODE_COLUMNS.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+        let updates = NODE_COLUMNS[1..].iter().map(|c| format!("{c} = excluded.{c}")).collect::<Vec<_>>().join(", ");
+        let upsert = format!(
+            "INSERT INTO nodes ({columns}) SELECT {marks} WHERE EXISTS (SELECT 1 FROM boards WHERE id = ?3) \
+             ON CONFLICT (id) DO UPDATE SET {updates}"
+        );
+        for row in &snapshot.rows {
+            tx.execute(&upsert, params_from_iter(row.iter()))?;
+        }
+        for id in &snapshot.ids {
+            tx.execute("DELETE FROM edges WHERE src = ?1 OR dst = ?1", [&id.0])?;
+        }
+        for (src, dst, label, mention) in &snapshot.edges {
+            tx.execute(
+                "INSERT INTO edges (src, dst, label, mention) SELECT ?1, ?2, ?3, ?4 \
+                 WHERE EXISTS (SELECT 1 FROM nodes WHERE id = ?1) AND EXISTS (SELECT 1 FROM nodes WHERE id = ?2) \
+                 ON CONFLICT (src, dst) DO UPDATE SET label = excluded.label, mention = excluded.mention",
+                params![src, dst, label, mention],
+            )?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Deletes the files in `shots/` whose node is gone. Deleting a node keeps
+    /// its files so an undo can bring it back whole; the app calls this when it
+    /// starts, before there is anything to undo.
+    pub fn purge_orphan_shots(&self) -> Result<usize> {
+        let mut stmt = self.conn.prepare("SELECT id FROM nodes")?;
+        let alive: HashSet<String> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let mut purged = 0;
+        for entry in std::fs::read_dir(self.dir.join("shots"))?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((owner, _)) = name.split_once('.') else { continue };
+            if !alive.contains(owner) && std::fs::remove_file(entry.path()).is_ok() {
+                purged += 1;
+            }
+        }
+        Ok(purged)
     }
 
     /// `at` is the top-left corner; `None` places the node in free space.
@@ -164,10 +529,11 @@ impl Store {
         };
         let t = now();
         self.conn.execute(
-            "INSERT INTO nodes (id, kind, title, body, x, y, w, h, created_at, updated_at) \
-             VALUES (?1, 'note', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-            params![id.0, title, body, x, y, NOTE_SIZE.0, NOTE_SIZE.1, t],
+            "INSERT INTO nodes (id, kind, board, title, body, x, y, w, h, created_at, updated_at) \
+             VALUES (?1, 'note', ?9, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![id.0, title, body, x, y, NOTE_SIZE.0, NOTE_SIZE.1, t, self.board.0],
         )?;
+        self.sync_mentions(&id)?;
         Ok(self.node(&id)?.expect("just inserted"))
     }
 
@@ -189,9 +555,9 @@ impl Store {
         let placeholder = title.is_none();
         let title = title.map(str::to_owned).unwrap_or_else(|| host_of(&url));
         self.conn.execute(
-            "INSERT INTO nodes (id, kind, title, title_is_placeholder, body, source, x, y, w, h, shot_state, created_at, updated_at) \
-             VALUES (?1, 'link', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10, ?10)",
-            params![id.0, title, placeholder, body, url, x, y, LINK_SIZE.0, LINK_SIZE.1, t],
+            "INSERT INTO nodes (id, kind, board, title, title_is_placeholder, body, source, x, y, w, h, shot_state, created_at, updated_at) \
+             VALUES (?1, 'link', ?11, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10, ?10)",
+            params![id.0, title, placeholder, body, url, x, y, LINK_SIZE.0, LINK_SIZE.1, t, self.board.0],
         )?;
         Ok(self.node(&id)?.expect("just inserted"))
     }
@@ -210,15 +576,15 @@ impl Store {
         };
         let t = now();
         self.conn.execute(
-            "INSERT INTO nodes (id, kind, x, y, w, h, shot_state, shot_detail, aspect, created_at, updated_at) \
-             VALUES (?1, 'image', ?2, ?3, ?4, ?5, 'ready', ?6, ?7, ?8, ?8)",
-            params![id.0, x, y, IMAGE_SIZE.0, IMAGE_SIZE.0 / aspect, path.to_string_lossy(), aspect, t],
+            "INSERT INTO nodes (id, kind, board, x, y, w, h, shot_state, shot_detail, aspect, created_at, updated_at) \
+             VALUES (?1, 'image', ?9, ?2, ?3, ?4, ?5, 'ready', ?6, ?7, ?8, ?8)",
+            params![id.0, x, y, IMAGE_SIZE.0, IMAGE_SIZE.0 / aspect, path.to_string_lossy(), aspect, t, self.board.0],
         )?;
         Ok(self.node(&id)?.expect("just inserted"))
     }
 
     /// Copies a picture placed inside `owner`'s body into the data dir and
-    /// returns where it now lives. The file is deleted with its owner.
+    /// returns where it now lives. `purge_orphan_shots` removes it once its owner is gone.
     pub fn save_attachment(&self, owner: &NodeId, bytes: &[u8], ext: &str) -> Result<PathBuf> {
         let ext = clean_ext(ext)?;
         imagesize::blob_size(bytes).ok().and_then(aspect_of).context("not a readable image")?;
@@ -238,9 +604,9 @@ impl Store {
         };
         let t = now();
         self.conn.execute(
-            "INSERT INTO nodes (id, kind, source, x, y, w, h, shot_state, created_at, updated_at) \
-             VALUES (?1, 'image', ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?7)",
-            params![id.0, url, x, y, IMAGE_SIZE.0, IMAGE_SIZE.1, t],
+            "INSERT INTO nodes (id, kind, board, source, x, y, w, h, shot_state, created_at, updated_at) \
+             VALUES (?1, 'image', ?8, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?7)",
+            params![id.0, url, x, y, IMAGE_SIZE.0, IMAGE_SIZE.1, t, self.board.0],
         )?;
         Ok(self.node(&id)?.expect("just inserted"))
     }
@@ -260,9 +626,9 @@ impl Store {
         };
         let t = now();
         self.conn.execute(
-            "INSERT INTO nodes (id, kind, title, source, x, y, w, h, shot_state, created_at, updated_at) \
-             VALUES (?1, 'file', ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?8)",
-            params![id.0, title, path.to_string_lossy(), x, y, FILE_SIZE.0, FILE_SIZE.1, t],
+            "INSERT INTO nodes (id, kind, board, title, source, x, y, w, h, shot_state, created_at, updated_at) \
+             VALUES (?1, 'file', ?9, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?8)",
+            params![id.0, title, path.to_string_lossy(), x, y, FILE_SIZE.0, FILE_SIZE.1, t, self.board.0],
         )?;
         Ok(self.node(&id)?.expect("just inserted"))
     }
@@ -271,9 +637,9 @@ impl Store {
         let id = NodeId::new();
         let t = now();
         self.conn.execute(
-            "INSERT INTO nodes (id, kind, title, x, y, w, h, created_at, updated_at) \
-             VALUES (?1, 'group', ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-            params![id.0, title, rect.x, rect.y, rect.w, rect.h, t],
+            "INSERT INTO nodes (id, kind, board, title, x, y, w, h, created_at, updated_at) \
+             VALUES (?1, 'group', ?8, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![id.0, title, rect.x, rect.y, rect.w, rect.h, t, self.board.0],
         )?;
         Ok(self.node(&id)?.expect("just inserted"))
     }
@@ -285,7 +651,51 @@ impl Store {
              updated_at = ?4 WHERE id = ?1",
             params![id.0, title, body, now()],
         )?;
-        ensure_found(n, id)
+        ensure_found(n, id)?;
+        if body.is_some() {
+            self.sync_mentions(id)?;
+        }
+        if title.is_some() {
+            self.sync_mentions_on_board(&self.node(id)?.expect("just updated").board)?;
+        }
+        Ok(())
+    }
+
+    fn sync_mentions_on_board(&self, board: &BoardId) -> Result<()> {
+        let mut stmt = self.conn.prepare("SELECT id FROM nodes WHERE board = ?1 AND body LIKE '%[[%'")?;
+        let linking: Vec<String> = stmt.query_map([&board.0], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        linking.into_iter().try_for_each(|id| self.sync_mentions(&NodeId(id)))
+    }
+
+    fn sync_mentions(&self, id: &NodeId) -> Result<()> {
+        let Some(node) = self.node(id)? else { return Ok(()) };
+        let titles = mentions(&node.body);
+        let mut targets: Vec<String> = Vec::new();
+        if !titles.is_empty() {
+            let mut stmt = self.conn.prepare("SELECT id, title FROM nodes WHERE board = ?1 AND id != ?2 ORDER BY created_at, id")?;
+            let named: Vec<(String, String)> =
+                stmt.query_map(params![node.board.0, id.0], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            for title in &titles {
+                let key = title.to_lowercase();
+                if let Some((target, _)) = named.iter().find(|(_, t)| t.trim().to_lowercase() == key)
+                    && !targets.contains(target)
+                {
+                    targets.push(target.clone());
+                }
+            }
+        }
+        let mut stmt = self.conn.prepare("SELECT dst FROM edges WHERE src = ?1 AND mention = 1")?;
+        let current: Vec<String> = stmt.query_map([&id.0], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        for gone in current.iter().filter(|d| !targets.contains(d)) {
+            self.conn.execute("DELETE FROM edges WHERE src = ?1 AND dst = ?2 AND mention = 1", params![id.0, gone])?;
+        }
+        for target in targets.iter().filter(|t| !current.contains(t)) {
+            self.conn.execute(
+                "INSERT INTO edges (src, dst, label, mention) SELECT ?1, ?2, NULL, 1                  WHERE NOT EXISTS (SELECT 1 FROM edges WHERE (src = ?1 AND dst = ?2) OR (src = ?2 AND dst = ?1))",
+                params![id.0, target],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn set_rect(&self, id: &NodeId, rect: Rect) -> Result<()> {
@@ -302,28 +712,33 @@ impl Store {
         ensure_found(n, id)
     }
 
+    /// Deletes the node and its edges. The files it owns in `shots/` stay
+    /// until `purge_orphan_shots`, so an undo finds them; a file node's own
+    /// file lives elsewhere and is never touched.
     pub fn delete_node(&self, id: &NodeId) -> Result<()> {
         let n = self.conn.execute("DELETE FROM nodes WHERE id = ?1", [&id.0])?;
-        ensure_found(n, id)?;
-        // Every file the node owns in `shots/`, whatever its extension. A file node's
-        // own file lives elsewhere and is never touched.
-        let prefix = format!("{id}.");
-        for entry in std::fs::read_dir(self.dir.join("shots"))?.flatten() {
-            if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-        Ok(())
+        ensure_found(n, id)
     }
 
-    /// Idempotent: connecting twice updates the label.
+    /// Idempotent: connecting twice updates the label. Both nodes must be on
+    /// the same board. A mention edge between them becomes an ordinary one.
     pub fn connect(&self, from: &NodeId, to: &NodeId, label: Option<&str>) -> Result<()> {
         if from == to {
             bail!("cannot connect a node to itself");
         }
+        let boards: Vec<String> = {
+            let mut stmt = self.conn.prepare("SELECT board FROM nodes WHERE id IN (?1, ?2)")?;
+            stmt.query_map(params![from.0, to.0], |r| r.get(0))?.collect::<Result<_, _>>()?
+        };
+        match boards.as_slice() {
+            [a, b] if a == b => {}
+            [_, _] => bail!("cannot connect nodes on different boards"),
+            _ => bail!("node not found"),
+        }
+        let label = label.map(str::trim).filter(|l| !l.is_empty());
         self.conn.execute(
-            "INSERT INTO edges (src, dst, label) VALUES (?1, ?2, ?3) \
-             ON CONFLICT (src, dst) DO UPDATE SET label = excluded.label",
+            "INSERT INTO edges (src, dst, label, mention) VALUES (?1, ?2, ?3, 0) \
+             ON CONFLICT (src, dst) DO UPDATE SET label = excluded.label, mention = 0",
             params![from.0, to.0, label],
         )?;
         Ok(())
@@ -404,15 +819,18 @@ impl Store {
 
     /// Top-left for a new node of `size` beside `anchor`, clear of every stored node.
     pub fn free_spot_near(&self, anchor: &NodeId, size: (f32, f32)) -> Result<(f32, f32)> {
-        let anchor = self.node(anchor)?.with_context(|| format!("node {anchor} not found"))?.rect;
-        let occupied: Vec<Rect> = self.graph()?.nodes.iter().map(|n| n.rect).collect();
-        Ok(crate::free_spot_near(&occupied, anchor, size))
+        let anchor = self.node(anchor)?.with_context(|| format!("node {anchor} not found"))?;
+        let mut stmt = self.conn.prepare("SELECT x, y, w, h FROM nodes WHERE board = ?1")?;
+        let occupied: Vec<Rect> = stmt
+            .query_map([&anchor.board.0], |r| Ok(Rect { x: r.get(0)?, y: r.get(1)?, w: r.get(2)?, h: r.get(3)? }))?
+            .collect::<Result<_, _>>()?;
+        Ok(crate::free_spot_near(&occupied, anchor.rect, size))
     }
 
     /// Below the lowest node, aligned with the leftmost one: new nodes never cover old ones.
     fn free_spot(&self) -> Result<(f32, f32)> {
         let (min_x, max_y): (Option<f64>, Option<f64>) =
-            self.conn.query_row("SELECT MIN(x), MAX(y + h) FROM nodes", [], |r| {
+            self.conn.query_row("SELECT MIN(x), MAX(y + h) FROM nodes WHERE board = ?1", [&self.board.0], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
         Ok(match (min_x, max_y) {
@@ -423,7 +841,11 @@ impl Store {
 }
 
 const SELECT_NODE: &str = "SELECT id, kind, title, body, source, x, y, w, h, shot_state, shot_detail, \
-                           aspect, created_at, updated_at FROM nodes";
+                           aspect, created_at, updated_at, board FROM nodes";
+
+fn row_to_edge(r: &Row) -> rusqlite::Result<Edge> {
+    Ok(Edge { from: NodeId(r.get(0)?), to: NodeId(r.get(1)?), label: r.get(2)?, mention: r.get(3)? })
+}
 
 fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
     let kind: String = r.get(1)?;
@@ -440,6 +862,7 @@ fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
     };
     Ok(Node {
         id: NodeId(r.get(0)?),
+        board: BoardId(r.get(14)?),
         kind,
         title: r.get(2)?,
         body: r.get(3)?,
@@ -524,10 +947,10 @@ mod tests {
         s.connect(&a.id, &b.id, Some("uses")).unwrap();
         s.connect(&a.id, &b.id, Some("built with")).unwrap();
         let g = s.graph().unwrap();
-        assert_eq!(g.edges, vec![Edge { from: a.id.clone(), to: b.id.clone(), label: Some("built with".into()) }]);
+        assert_eq!(g.edges, vec![Edge { from: a.id.clone(), to: b.id.clone(), label: Some("built with".into()), mention: false }]);
         s.delete_node(&b.id).unwrap();
         assert!(s.graph().unwrap().edges.is_empty());
-        assert_eq!(s.search("owner", 10).unwrap()[0].title, "Rust");
+        assert_eq!(s.search("owner", 10).unwrap()[0].node.title, "Rust");
     }
 
     #[test]
@@ -592,7 +1015,7 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
 
         let version = |s: &Store| s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
         let s = Store::open(dir.path()).unwrap();
-        assert_eq!(version(&s), 1);
+        assert_eq!(version(&s), 2);
         let g = s.graph().unwrap();
         assert_eq!(g.nodes.len(), 2);
         assert_eq!(g.nodes[0].kind, NodeKind::Note);
@@ -604,21 +1027,24 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
                 shot: Shot::Ready { path: "/shots/l1.png".into(), aspect: 1.6 }
             }
         );
-        assert_eq!(g.edges, vec![Edge { from: NodeId("n1".into()), to: NodeId("l1".into()), label: Some("reads".into()) }]);
+        assert_eq!(g.edges, vec![Edge { from: NodeId("n1".into()), to: NodeId("l1".into()), label: Some("reads".into()), mention: false }]);
+        assert_eq!(s.boards().unwrap().iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), [FIRST_BOARD]);
+        assert_eq!(s.search("ownership", 5).unwrap()[0].node.id, NodeId("n1".into()), "the old text is searchable");
 
         // The foreign key still points at the rebuilt table.
         s.delete_node(&NodeId("l1".into())).unwrap();
         assert!(s.graph().unwrap().edges.is_empty());
 
         let again = Store::open(dir.path()).unwrap();
-        assert_eq!(version(&again), 1);
+        assert_eq!(version(&again), 2);
         assert_eq!(again.graph().unwrap().nodes.len(), 1);
     }
 
     #[test]
-    fn a_fresh_database_starts_at_v1() {
+    fn a_fresh_database_starts_at_v2_with_one_board() {
         let (_d, s) = store();
-        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        assert_eq!(s.boards().unwrap().len(), 1);
     }
 
     #[test]
@@ -632,6 +1058,8 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         assert_eq!(s.claim_capture().unwrap(), None);
 
         s.delete_node(&n.id).unwrap();
+        assert!(path.exists(), "kept for an undo");
+        assert_eq!(s.purge_orphan_shots().unwrap(), 1);
         assert!(!path.exists());
     }
 
@@ -673,6 +1101,7 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         assert_eq!(s.node(&file.id).unwrap().unwrap().kind, NodeKind::File { path: doc.clone(), shot: Shot::Ready { path: thumb.clone(), aspect: 4.0 / 3.0 } });
 
         s.delete_node(&file.id).unwrap();
+        s.purge_orphan_shots().unwrap();
         assert_eq!(std::fs::read_to_string(&doc).unwrap(), "mine");
         assert!(!thumb.exists());
     }
@@ -704,19 +1133,144 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         let doc = d.path().join("budget.xlsx");
         std::fs::write(&doc, "x").unwrap();
         let file = s.create_file(&doc, None).unwrap();
-        assert_eq!(s.search("budget", 10).unwrap()[0].id, file.id);
+        assert_eq!(s.search("budget", 10).unwrap()[0].node.id, file.id);
     }
 
     #[test]
     fn an_unknown_kind_in_a_row_is_an_error_not_a_note() {
         let (d, s) = store();
         let raw = Connection::open(d.path().join("brain.db")).unwrap();
-        raw.execute_batch(
-            "PRAGMA ignore_check_constraints = ON;
-             INSERT INTO nodes (id, kind, x, y, w, h, created_at, updated_at) VALUES ('z', 'hologram', 0, 0, 1, 1, 1, 1);",
+        raw.execute(
+            "PRAGMA ignore_check_constraints = ON;",
+            [],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO nodes (id, kind, board, x, y, w, h, created_at, updated_at) VALUES ('z', 'hologram', ?1, 0, 0, 1, 1, 1, 1)",
+            [&s.board().0],
         )
         .unwrap();
         let err = s.graph().unwrap_err().to_string();
         assert!(err.contains("unknown node kind \"hologram\""), "{err}");
+    }
+
+    #[test]
+    fn a_board_sees_only_its_own_nodes_and_edges_and_new_nodes_land_on_it() {
+        let (d, mut s) = store();
+        let first = s.board().clone();
+        let a = s.create_note("A", "", None).unwrap();
+        let b = s.create_note("B", "", None).unwrap();
+        s.connect(&a.id, &b.id, None).unwrap();
+
+        let second = s.create_board("Trips").unwrap();
+        s.set_active_board(&second.id).unwrap();
+        assert!(s.graph().unwrap().nodes.is_empty());
+        let c = s.create_note("C", "", None).unwrap();
+        assert_eq!((c.board.clone(), c.rect.y), (second.id.clone(), 0.0), "free space is per board");
+        assert!(s.connect(&a.id, &c.id, None).unwrap_err().to_string().contains("different boards"));
+        assert_eq!(s.search("A", 5).unwrap()[0].node.board, first, "search spans every board");
+
+        assert_eq!(Store::open(d.path()).unwrap().board(), &second.id);
+
+        s.use_board(&first).unwrap();
+        let g = s.graph().unwrap();
+        assert_eq!((g.nodes.len(), g.edges.len()), (2, 1));
+    }
+
+    #[test]
+    fn deleting_a_board_takes_its_nodes_and_never_the_last_board() {
+        let (d, mut s) = store();
+        let first = s.board().clone();
+        let doomed = s.create_board("Scratch").unwrap();
+        s.set_active_board(&doomed.id).unwrap();
+        let n = s.create_note("gone", "", None).unwrap();
+        assert_eq!(s.board_size(&doomed.id).unwrap(), 1);
+
+        s.delete_board(&doomed.id).unwrap();
+        assert_eq!(s.board(), &first);
+        assert_eq!(Store::open(d.path()).unwrap().board(), &first, "the active board moved too");
+        assert_eq!(s.node(&n.id).unwrap(), None);
+        assert!(s.search("gone", 5).unwrap().is_empty());
+        assert!(s.delete_board(&first).is_err());
+        s.rename_board(&first, "  Home ").unwrap();
+        assert_eq!(s.boards().unwrap()[0].name, "Home");
+    }
+
+    #[test]
+    fn restoring_a_snapshot_undoes_a_delete_with_its_edges_and_redoes_it() {
+        let (d, s) = store();
+        let a = s.create_note("A", "one", None).unwrap();
+        let b = s.create_image(&crate::test_support::png(2, 1), "png", None).unwrap();
+        s.connect(&a.id, &b.id, Some("shows")).unwrap();
+        let ids = [a.id.clone(), b.id.clone()];
+
+        let before = s.snapshot(&ids).unwrap();
+        s.delete_node(&a.id).unwrap();
+        s.delete_node(&b.id).unwrap();
+        let after = s.snapshot(&ids).unwrap();
+
+        s.restore(&before).unwrap();
+        let g = s.graph().unwrap();
+        assert_eq!(g.nodes, vec![a.clone(), b.clone()]);
+        assert_eq!(g.edges[0].label.as_deref(), Some("shows"));
+        assert!(d.path().join("shots").join(format!("{}.png", b.id)).exists());
+        assert_eq!(s.search("one", 5).unwrap()[0].node.id, a.id, "the search index followed");
+
+        s.restore(&after).unwrap();
+        assert!(s.graph().unwrap().nodes.is_empty());
+    }
+
+    #[test]
+    fn restoring_before_a_create_removes_what_was_created() {
+        let (_d, s) = store();
+        let a = s.create_note("A", "", None).unwrap();
+        let before = s.snapshot(std::slice::from_ref(&a.id)).unwrap();
+        let b = s.create_note("B", "", None).unwrap();
+        s.connect(&a.id, &b.id, None).unwrap();
+        s.update_text(&a.id, Some("A2"), None).unwrap();
+        let before = before.with_absent([b.id.clone()]);
+
+        s.restore(&before).unwrap();
+        let g = s.graph().unwrap();
+        assert_eq!(g.nodes.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["A"]);
+        assert!(g.edges.is_empty());
+    }
+
+    #[test]
+    fn bracketed_titles_become_edges_that_follow_the_body_and_the_titles() {
+        let (_d, s) = store();
+        let rust = s.create_note("Rust", "", None).unwrap();
+        let note = s.create_note("Plan", "Learn [[rust]] and [[GPUI]]", None).unwrap();
+        let mention = |s: &Store| s.graph().unwrap().edges.iter().filter(|e| e.mention).map(|e| e.to.clone()).collect::<Vec<_>>();
+        assert_eq!(mention(&s), std::slice::from_ref(&rust.id));
+
+        let gpui = s.create_note("Draft", "", None).unwrap();
+        s.update_text(&gpui.id, Some("GPUI"), None).unwrap();
+        assert_eq!(mention(&s), [rust.id.clone(), gpui.id.clone()]);
+
+        s.update_text(&note.id, None, Some("Only [[GPUI]] now")).unwrap();
+        assert_eq!(mention(&s), std::slice::from_ref(&gpui.id));
+
+        s.connect(&note.id, &gpui.id, Some("uses")).unwrap();
+        s.update_text(&note.id, None, Some("nothing")).unwrap();
+        let edges = s.graph().unwrap().edges;
+        assert_eq!((edges.len(), edges[0].mention, edges[0].label.as_deref()), (1, false, Some("uses")));
+    }
+
+    #[test]
+    fn search_folds_accents_matches_word_starts_ranks_titles_and_marks_matches() {
+        let (_d, s) = store();
+        let body = s.create_note("Breakfast", "a strong café before work", None).unwrap();
+        let title = s.create_note("Cafe notes", "", None).unwrap();
+        let inside = s.create_note("secondbrain", "", None).unwrap();
+
+        let hits = s.search("cafe", 10).unwrap();
+        assert_eq!(hits.iter().map(|h| &h.node.id).collect::<Vec<_>>(), [&title.id, &body.id]);
+        assert_eq!(hits[0].snippet, "", "a title match needs no snippet");
+        assert!(hits[1].snippet.contains("\u{2}café\u{3}"), "{:?}", hits[1].snippet);
+
+        assert_eq!(s.search("str caf", 10).unwrap()[0].node.id, body.id, "every word, each a prefix");
+        assert_eq!(s.search("brain", 10).unwrap()[0].node.id, inside.id, "inside a word, as a fallback");
+        assert!(s.search("\" * (", 10).unwrap().is_empty());
     }
 }

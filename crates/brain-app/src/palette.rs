@@ -1,26 +1,33 @@
 use crate::canvas::Canvas;
-use crate::style::{self, Typography as _, len, radius, space, text};
-use brain_core::{Graph, Node, NodeKind};
+use crate::style::{self, Typography as _, len, radius, space, text, weight};
+use brain_core::{Board, Graph, Hit, MATCH_END, MATCH_START, Node, NodeKind, Store};
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
+use std::ops::Range;
 
 const MAX_MATCHES: usize = 8;
 
-/// The quick-jump palette: a query and the highlighted row. Matches are
-/// derived from the graph on every render, so they can never go stale.
 pub struct Palette {
     pub input: Entity<InputState>,
     pub highlighted: usize,
+    pub rows: Vec<Row>,
     _subscription: Subscription,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub node: Node,
+    pub snippet: String,
+    pub elsewhere: Option<String>,
 }
 
 impl Palette {
     pub fn new(window: &mut Window, cx: &mut Context<Canvas>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a note or link…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search every board…"));
         let _subscription =
             cx.subscribe_in(&input, window, |canvas, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => canvas.palette_query_changed(cx),
@@ -28,36 +35,54 @@ impl Palette {
                 _ => {}
             });
         input.update(cx, |s, cx| s.focus(window, cx));
-        Self { input, highlighted: 0, _subscription }
+        Self { input, highlighted: 0, rows: Vec::new(), _subscription }
     }
 
-    pub fn matches<'a>(&self, graph: &'a Graph, cx: &Context<Canvas>) -> Vec<&'a Node> {
-        matches(graph, &self.input.read(cx).value())
+    pub fn refresh(&mut self, store: &Store, graph: &Graph, boards: &[Board], cx: &Context<Canvas>) {
+        let query = self.input.read(cx).value().to_string();
+        self.rows = rows(store, graph, boards, &query);
     }
 }
 
-/// Case-insensitive substring match; title hits rank above body and url hits.
-pub fn matches<'a>(graph: &'a Graph, query: &str) -> Vec<&'a Node> {
-    let query = query.trim().to_lowercase();
-    let has = |s: &str| s.to_lowercase().contains(&query);
-    let (mut by_title, mut by_rest) = (vec![], vec![]);
-    for node in &graph.nodes {
-        if has(&node.title) {
-            by_title.push(node);
-        } else if has(&node.body) || source(node).is_some_and(|s| has(&s)) {
-            by_rest.push(node);
+pub fn rows(store: &Store, graph: &Graph, boards: &[Board], query: &str) -> Vec<Row> {
+    if query.trim().is_empty() {
+        return graph
+            .nodes
+            .iter()
+            .take(MAX_MATCHES)
+            .map(|node| Row { node: node.clone(), snippet: String::new(), elsewhere: None })
+            .collect();
+    }
+    let hits = store.search(query, MAX_MATCHES).unwrap_or_else(|e| {
+        eprintln!("brain: searching: {e:#}");
+        Vec::new()
+    });
+    hits.into_iter()
+        .map(|Hit { node, snippet }| {
+            let elsewhere = (&node.board != store.board())
+                .then(|| boards.iter().find(|b| b.id == node.board).map(|b| b.name.clone()).unwrap_or_default());
+            Row { node, snippet, elsewhere }
+        })
+        .collect()
+}
+
+pub fn marked(snippet: &str) -> (String, Vec<Range<usize>>) {
+    let (mut text, mut ranges, mut start) = (String::new(), Vec::new(), None);
+    for ch in snippet.chars() {
+        match ch {
+            MATCH_START => start = Some(text.len()),
+            MATCH_END => ranges.extend(start.take().map(|s| s..text.len())),
+            ch => text.push(ch),
         }
     }
-    by_title.extend(by_rest);
-    by_title.truncate(MAX_MATCHES);
-    by_title
+    (text.replace('\n', " "), ranges)
 }
 
 /// A modal Autocomplete: the theme's Dialog backdrop under an Autocomplete
 /// popover that holds the input part, the option rows, and the empty message.
-pub fn render(palette: &Palette, graph: &Graph, cx: &mut Context<Canvas>) -> impl IntoElement {
+pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
-    let rows = palette.matches(graph, cx);
+    let rows = &palette.rows;
     let highlighted = palette.highlighted.min(rows.len().saturating_sub(1));
     let nothing = rows.is_empty();
 
@@ -104,9 +129,16 @@ pub fn render(palette: &Palette, graph: &Graph, cx: &mut Context<Canvas>) -> imp
                             .child("No matches"),
                     )
                 })
-                .children(rows.into_iter().enumerate().map(|(ix, node)| {
-                    let id = node.id.clone();
+                .children(rows.iter().enumerate().map(|(ix, row)| {
+                    let id = row.node.id.clone();
                     let fill = c.neutral_3;
+                    let (detail, matches) = if row.snippet.is_empty() {
+                        (subtitle(&row.node), Vec::new())
+                    } else {
+                        marked(&row.snippet)
+                    };
+                    let strong = HighlightStyle { color: Some(c.neutral_10), font_weight: Some(weight::MEDIUM), ..Default::default() };
+                    let detail = StyledText::new(detail).with_highlights(matches.into_iter().map(|r| (r, strong)));
                     div()
                         .id(("palette-row", ix))
                         .p(len(space::XS))
@@ -119,13 +151,21 @@ pub fn render(palette: &Palette, graph: &Graph, cx: &mut Context<Canvas>) -> imp
                         .on_click(cx.listener(move |canvas, _, window, cx| {
                             canvas.jump_to(&id, window, cx)
                         }))
-                        .child(div().truncate().child(display_title(node)))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(len(space::S))
+                                .child(div().flex_1().min_w_0().truncate().child(display_title(&row.node)))
+                                .children(row.elsewhere.as_ref().map(|board| {
+                                    div().flex_none().max_w(px(160.)).truncate().text_style(text::XS).text_color(c.neutral_6).child(board.clone())
+                                })),
+                        )
                         .child(
                             div()
                                 .text_style(text::XS)
                                 .truncate()
                                 .text_color(c.neutral_7)
-                                .child(subtitle(node)),
+                                .child(detail),
                         )
                 })),
         )
@@ -153,36 +193,29 @@ fn subtitle(node: &Node) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brain_core::{NodeId, Rect, Shot};
 
-    fn node(title: &str, body: &str, kind: NodeKind) -> Node {
-        Node {
-            id: NodeId(title.into()),
-            kind,
-            title: title.into(),
-            body: body.into(),
-            rect: Rect { x: 0., y: 0., w: 1., h: 1. },
-            created_at: 0,
-            updated_at: 0,
-        }
+    #[test]
+    fn a_snippet_loses_its_markers_and_keeps_where_they_were() {
+        assert_eq!(marked("a \u{2}café\u{3} and\n\u{2}tea\u{3}…"), ("a café and tea…".to_owned(), vec![2..7, 12..15]));
+        assert_eq!(marked("plain"), ("plain".to_owned(), vec![]));
     }
 
     #[test]
-    fn title_hits_rank_first_then_body_and_url() {
-        let link = NodeKind::Link { url: "https://docs.rs/gpui".into(), shot: Shot::Pending };
-        let graph = Graph {
-            nodes: vec![
-                node("Cooking", "nothing about rust", NodeKind::Note),
-                node("Docs", "", link),
-                node("Rust notes", "", NodeKind::Note),
-                node("Unrelated", "", NodeKind::Note),
-            ],
-            edges: vec![],
-        };
-        let titles = |q| matches(&graph, q).iter().map(|n| n.title.as_str()).collect::<Vec<_>>();
-        assert_eq!(titles("RUST"), ["Rust notes", "Cooking"]);
-        assert_eq!(titles("gpui"), ["Docs"]);
-        assert_eq!(titles(""), ["Cooking", "Docs", "Rust notes", "Unrelated"]);
-        assert_eq!(titles("zzz"), Vec::<&str>::new());
+    fn no_query_lists_the_board_and_a_query_searches_every_board_naming_the_other_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let home = store.board().clone();
+        store.create_note("Rust notes", "", None).unwrap();
+        let trips = store.create_board("Trips").unwrap();
+        store.use_board(&trips.id).unwrap();
+        store.create_note("Rust belt road trip", "", None).unwrap();
+        store.use_board(&home).unwrap();
+        let (graph, boards) = (store.graph().unwrap(), store.boards().unwrap());
+
+        let empty = rows(&store, &graph, &boards, " ");
+        assert_eq!(empty.iter().map(|r| r.node.title.as_str()).collect::<Vec<_>>(), ["Rust notes"]);
+        let found = rows(&store, &graph, &boards, "rust");
+        let shown: Vec<_> = found.iter().map(|r| (r.node.title.as_str(), r.elsewhere.as_deref())).collect();
+        assert_eq!(shown, [("Rust notes", None), ("Rust belt road trip", Some("Trips"))]);
     }
 }
