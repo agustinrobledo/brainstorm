@@ -1,4 +1,5 @@
 use crate::camera::{Camera, World};
+use crate::card_text::{self, CardKind, CardLayout, LayoutKey, Prominence};
 use crate::edges::{self, Curve};
 use crate::editor::{Editor, Field};
 use crate::interaction::{
@@ -12,7 +13,8 @@ use crate::style::{self, Typography as _, len, radius, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
-    Graph, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Shot, Store, run_capture_worker,
+    Edge, Graph, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect, Shot, Store,
+    run_capture_worker,
 };
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
@@ -22,6 +24,7 @@ use gpui::{
 };
 use gpui_component::input::{Escape, MoveDown, MoveUp};
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -57,6 +60,11 @@ pub struct Canvas {
     /// process committed.
     seen_version: i64,
     graph: Graph,
+    /// Nodes the user has clicked, oldest raise first. `restack` puts them above
+    /// the rest of `graph.nodes`, so the order survives every reload.
+    raised: Vec<NodeId>,
+    /// Laid-out card text per node; recomputed only when its key changes.
+    layouts: HashMap<NodeId, (LayoutKey, Rc<CardLayout>)>,
     camera: Camera,
     selection: BTreeSet<NodeId>,
     interaction: Interaction,
@@ -91,6 +99,8 @@ impl Canvas {
             seen_version: store.data_version()?,
             store,
             graph,
+            raised: Vec::new(),
+            layouts: HashMap::new(),
             camera,
             selection: BTreeSet::new(),
             interaction: Interaction::Idle,
@@ -108,6 +118,73 @@ impl Canvas {
 
     fn node(&self, id: &NodeId) -> Option<&Node> {
         self.graph.nodes.iter().find(|n| &n.id == id)
+    }
+
+    /// Lays out every card and sets each node's height to what its text needs.
+    /// Heights live in memory only, so hit testing, edge routing and fit-all
+    /// agree with what is drawn.
+    fn fit_cards(&mut self, window: &Window) {
+        let mut degree: HashMap<NodeId, usize> = HashMap::new();
+        for e in &self.graph.edges {
+            *degree.entry(e.from.clone()).or_default() += 1;
+            *degree.entry(e.to.clone()).or_default() += 1;
+        }
+        let editing = self.editing.as_ref().map(|e| e.id.clone());
+        let held: Vec<NodeId> = self.interaction.held_nodes().into_iter().cloned().collect();
+        for node in &mut self.graph.nodes {
+            let (kind, min_edit) = match node.kind {
+                NodeKind::Note => (CardKind::Note, NOTE_SIZE.1),
+                NodeKind::Link { .. } => (CardKind::Link, LINK_SIZE.1),
+            };
+            let key = LayoutKey {
+                title: palette::display_title(node),
+                body: node.body.clone(),
+                width: node.rect.w,
+                kind,
+                prominence: Prominence::from_edge_count(
+                    degree.get(&node.id).copied().unwrap_or(0),
+                ),
+            };
+            let fresh = self.layouts.get(&node.id).is_some_and(|(k, _)| *k == key);
+            if !fresh {
+                let layout = Rc::new(card_text::layout(&key, window));
+                self.layouts.insert(node.id.clone(), (key, layout));
+            }
+            let height = self.layouts[&node.id].1.height;
+            let editing_this = editing.as_ref() == Some(&node.id);
+            let previous = node.rect.h;
+            node.rect.h = if editing_this { height.max(min_edit) } else { height };
+            // The store keeps the fitted height so other processes (the MCP
+            // placing nodes) see the card as drawn. `previous` is the stored
+            // height right after a reload, so unchanged nodes never write.
+            if !editing_this
+                && !held.contains(&node.id)
+                && (node.rect.h - previous).abs() > 0.5
+                && let Err(e) = self.store.set_height(&node.id, node.rect.h)
+            {
+                eprintln!("brain: saving card height: {e:#}");
+            }
+        }
+        let alive: BTreeSet<&NodeId> = self.graph.nodes.iter().map(|n| &n.id).collect();
+        self.layouts.retain(|id, _| alive.contains(id));
+    }
+
+    /// Puts `ids` on top, the last one topmost. Paint order and hit testing both
+    /// follow `graph.nodes`, so this is all a raise needs to change.
+    fn raise(&mut self, ids: &[NodeId]) {
+        self.raised.retain(|id| !ids.contains(id));
+        self.raised.extend_from_slice(ids);
+        self.restack();
+    }
+
+    /// Never-raised nodes keep created order at the bottom; raised ones follow
+    /// in raise order. The store always returns created order, so this runs
+    /// after every reload.
+    fn restack(&mut self) {
+        let alive: BTreeSet<&NodeId> = self.graph.nodes.iter().map(|n| &n.id).collect();
+        self.raised.retain(|id| alive.contains(id));
+        let raised = &self.raised;
+        self.graph.nodes.sort_by_key(|n| raised.iter().position(|id| *id == n.id).map_or(0, |i| i + 1));
     }
 
     fn set_rect(&mut self, id: &NodeId, rect: Rect) {
@@ -150,6 +227,7 @@ impl Canvas {
         for (id, rect) in held {
             self.set_rect(&id, rect);
         }
+        self.restack();
 
         let alive: BTreeSet<&NodeId> = self.graph.nodes.iter().map(|n| &n.id).collect();
         self.selection.retain(|id| alive.contains(id));
@@ -310,6 +388,7 @@ impl Canvas {
         if let Some(node) = self.node(id) {
             self.camera.center_on(node.rect, window.viewport_size());
             self.selection = BTreeSet::from([id.clone()]);
+            self.raise(std::slice::from_ref(id));
         }
         self.close_palette(window, cx);
     }
@@ -377,6 +456,9 @@ impl Canvas {
             Err(e) => eprintln!("brain: paste: {e:#}"),
         }
         self.reload(window, cx);
+        if let Some(id) = self.selection.first().cloned() {
+            self.raise(&[id]);
+        }
     }
 
     fn fit_all(&mut self, _: &FitAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -457,6 +539,7 @@ impl Canvas {
                 match self.store.create_note("", "", Some(at)) {
                     Ok(node) => {
                         self.reload(window, cx);
+                        self.raise(std::slice::from_ref(&node.id));
                         self.start_editing(&node.id, window, cx);
                     }
                     Err(e) => eprintln!("brain: creating note: {e:#}"),
@@ -485,6 +568,7 @@ impl Canvas {
             }
             return;
         }
+        self.raise(std::slice::from_ref(&id));
         if event.click_count == 2 {
             return self.start_editing(&id, window, cx);
         }
@@ -496,6 +580,13 @@ impl Canvas {
         }
         if !self.selection.contains(&id) {
             self.selection = BTreeSet::from([id.clone()]);
+        }
+        // Dragging a group lifts all of it, with the pressed node on top.
+        let mut group: Vec<NodeId> =
+            self.selection.iter().filter(|n| **n != id).cloned().collect();
+        if !group.is_empty() {
+            group.push(id.clone());
+            self.raise(&group);
         }
         let origins = self
             .graph
@@ -558,7 +649,6 @@ impl Canvas {
             Interaction::Resizing { id, start, origin } => {
                 let rect = Rect {
                     w: (origin.w + p.x - start.x).max(MIN_NODE_SIZE.0),
-                    h: (origin.h + p.y - start.y).max(MIN_NODE_SIZE.1),
                     ..*origin
                 };
                 if let Some(node) = self.graph.nodes.iter_mut().find(|n| &n.id == id) {
@@ -650,7 +740,8 @@ impl Canvas {
             .filter_map(|e| {
                 let curve = edges::route(*rects.get(&e.from)?, *rects.get(&e.to)?);
                 let lit = self.selection.contains(&e.from) || self.selection.contains(&e.to);
-                Some((curve, lit, e.label.clone()))
+                let label = e.label.clone().filter(|_| lit || !self.repeated_label(e));
+                Some((curve, lit, label))
             })
             .collect();
         if let Interaction::Connecting { from, cursor } = &self.interaction
@@ -661,6 +752,16 @@ impl Canvas {
             curves.push((edges::route(*from, to), true, None));
         }
         curves
+    }
+
+    /// Whether another edge at either end of `edge` carries the same label.
+    /// Repeated labels are noise: five "feature de" into one hub say nothing.
+    fn repeated_label(&self, edge: &Edge) -> bool {
+        self.graph.edges.iter().any(|o| {
+            !std::ptr::eq(o, edge)
+                && o.label == edge.label
+                && [&o.from, &o.to].iter().any(|end| **end == edge.from || **end == edge.to)
+        })
     }
 
     fn cursor(&self) -> CursorStyle {
@@ -701,6 +802,7 @@ fn paint_grid(camera: &Camera, bounds: Bounds<Pixels>, color: Hsla, window: &mut
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit_cards(window);
         let camera = self.camera;
         let c = style::colors(cx);
         let viewport = Bounds::new(Point::default(), window.viewport_size());
@@ -751,12 +853,14 @@ impl Render for Canvas {
         let mut handles = Vec::new();
         let editing = self.editing.take();
         for (node, bounds) in &visible {
+            let (key, layout) = &self.layouts[&node.id];
             let chrome = Chrome {
                 selected: self.selection.contains(&node.id),
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
+                prominence: key.prominence,
             };
             let editor = editing.as_ref().filter(|e| e.id == node.id);
-            cards.push(node_view::render(node, *bounds, chrome, editor, cx));
+            cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));
             if editor.is_none() && !connecting && self.shows_handles(&node.id) {
                 handles.push(node_view::handles(*bounds, &c));
             }

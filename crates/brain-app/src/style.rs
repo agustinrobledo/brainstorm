@@ -47,12 +47,14 @@ pub mod text {
     pub const XS: TextStyle = TextStyle { size: 13.0, line: 17.0 };
     pub const S: TextStyle = TextStyle { size: 15.0, line: 22.0 };
     pub const M: TextStyle = TextStyle { size: 17.0, line: 26.0 };
+    pub const L: TextStyle = TextStyle { size: 26.0, line: 35.0 };
 }
 
 pub mod weight {
     use gpui::FontWeight;
     pub const REGULAR: FontWeight = FontWeight(400.0);
     pub const MEDIUM: FontWeight = FontWeight(500.0);
+    pub const HEAVY: FontWeight = FontWeight(600.0);
 }
 
 pub trait Typography: Styled + Sized {
@@ -73,6 +75,7 @@ pub struct Colors {
     pub neutral_5: Hsla,
     pub neutral_6: Hsla,
     pub neutral_7: Hsla,
+    pub neutral_8: Hsla,
     pub neutral_10: Hsla,
     pub color_1: Hsla,
     pub error: Hsla,
@@ -103,6 +106,7 @@ fn dark() -> Colors {
         neutral_5: hex(0x52575d),
         neutral_6: hex(0x7e848a),
         neutral_7: hex(0xa6acb3),
+        neutral_8: hex(0xcad0d7),
         neutral_10: hex(0xffffff),
         color_1: hex(0xff6fff),
         error: hex(0xfc032d),
@@ -122,6 +126,7 @@ fn light() -> Colors {
         neutral_5: hex(0xc8ced5),
         neutral_6: hex(0x9ca2a9),
         neutral_7: hex(0x787e84),
+        neutral_8: hex(0x51565c),
         neutral_10,
         color_1: hex(0xff6fff),
         error: hex(0xfc032d),
@@ -170,6 +175,11 @@ pub fn install(cx: &mut App) {
     let family = if load_fonts(cx) { FAMILY } else { FALLBACK_FAMILY };
     let _ = CHOSEN_FAMILY.set(family);
     apply(cx);
+}
+
+/// The family `install` settled on, for text the canvas shapes itself.
+pub fn family() -> &'static str {
+    CHOSEN_FAMILY.get().copied().unwrap_or(FALLBACK_FAMILY)
 }
 
 /// The family `install` settled on, reapplied on every mode change.

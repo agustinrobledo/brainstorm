@@ -1,16 +1,19 @@
 use crate::canvas::Canvas;
+use crate::card_text::{CardLayout, Line, Marks, Prominence, Title};
 use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
-use crate::palette::display_title;
-use crate::style::{self, Colors, ICON_ARROW_UP_RIGHT, Typography as _, len, radius, space, text, weight};
+use crate::style::{
+    self, Colors, ICON_ARROW_UP_RIGHT, TextStyle, Typography as _, len, radius, space, text, weight,
+};
 use brain_core::{Node, NodeKind, Shot};
 use gpui::{
-    AnyElement, Bounds, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    img, prelude::FluentBuilder as _, px, relative, svg,
+    AnyElement, Bounds, Context, Div, FontStyle, HighlightStyle, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, StatefulInteractiveElement as _,
+    StyledText, Styled as _, div, img, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px, relative, svg,
 };
 use gpui_component::input::{Input, Textarea};
-use gpui_component::text::TextView;
+use std::ops::Range;
 
 /// Width over height of a capture (1280x800).
 const SHOT_ASPECT: f32 = 1.6;
@@ -18,6 +21,7 @@ const SHOT_ASPECT: f32 = 1.6;
 pub struct Chrome {
     pub selected: bool,
     pub connect_target: bool,
+    pub prominence: Prominence,
 }
 
 /// Renders a node into `bounds` (screen pixels). Must be placed inside a
@@ -26,11 +30,14 @@ pub struct Chrome {
 /// The card is the theme's Preview card surface: popup fill, radius M,
 /// elevation M, and no visible edge (the theme's border widths are zero).
 /// Selection keeps its own ring in the focus color.
+///
+/// Text comes pre-broken from `layout`, so it never rewraps while zooming.
 pub fn render(
     node: &Node,
     bounds: Bounds<Pixels>,
     chrome: Chrome,
     editor: Option<&Editor>,
+    layout: &CardLayout,
     cx: &mut Context<Canvas>,
 ) -> AnyElement {
     let c = style::colors(cx);
@@ -55,31 +62,36 @@ pub fn render(
         // Clicks inside the editor belong to its inputs, not to the canvas gestures.
         .when(editor.is_some(), |el| el.occlude());
 
+    let text = TextParts { node, editor, layout, prominence: chrome.prominence };
     let card = match &node.kind {
-        NodeKind::Note => card.child(text_section(node, editor, &c).flex_1()),
-        NodeKind::Link { url, shot } => card
-            .child(shot_view(shot, bounds, &c))
-            .child(link_footer(node, url, matches!(shot, Shot::Failed { .. }), editor, &c, cx)),
+        NodeKind::Note => card.child(text_section(&text, &c).flex_1()),
+        NodeKind::Link { url, shot } => card.child(shot_view(shot, bounds, &c)).child(link_footer(
+            &text,
+            url,
+            matches!(shot, Shot::Failed { .. }),
+            &c,
+            cx,
+        )),
     };
     card.into_any_element()
 }
 
-fn text_section(node: &Node, editor: Option<&Editor>, c: &Colors) -> Div {
+struct TextParts<'a> {
+    node: &'a Node,
+    editor: Option<&'a Editor>,
+    layout: &'a CardLayout,
+    prominence: Prominence,
+}
+
+fn text_section(t: &TextParts, c: &Colors) -> Div {
     let section = div().min_h_0().flex().flex_col();
-    let Some(editor) = editor else {
+    let Some(editor) = t.editor else {
+        let (style, face) = t.prominence.title();
         return section
             .p(len(space::M))
             .gap(len(space::XS))
-            .child(title_line(node, c))
-            .when(!node.body.is_empty(), |el| {
-                el.child(
-                    div().flex_1().min_h_0().overflow_hidden().text_color(c.neutral_7).child(
-                        // Not selectable: a drag over the text must move the node.
-                        TextView::markdown(SharedString::from(node.id.0.clone()), node.body.clone())
-                            .selectable(false),
-                    ),
-                )
-            });
+            .child(title_view(&t.layout.title, style, face, t.node, c))
+            .when(!t.layout.body.lines.is_empty(), |el| el.child(body_view(t.layout, c)));
     };
     // The inline editor keeps its inputs chrome-less so the card does not
     // change shape when editing starts; only its typography follows the theme.
@@ -102,14 +114,92 @@ fn text_section(node: &Node, editor: Option<&Editor>, c: &Colors) -> Div {
         )
 }
 
-fn title_line(node: &Node, c: &Colors) -> Div {
+fn title_view(
+    title: &Title,
+    style: TextStyle,
+    face: gpui::FontWeight,
+    node: &Node,
+    c: &Colors,
+) -> Div {
+    let last = title.lines.len().saturating_sub(1);
     div()
         .flex_none()
-        .truncate()
-        .text_style(text::M)
-        .font_weight(weight::MEDIUM)
+        .text_style(style)
+        .font_weight(face)
         .when(node.title.trim().is_empty(), |el| el.text_color(c.neutral_7))
-        .child(display_title(node))
+        .children(title.lines.iter().enumerate().map(|(i, line)| {
+            visual_line(line, style, c).when(title.clamped && i == last, |el| el.truncate())
+        }))
+}
+
+fn body_view(layout: &CardLayout, c: &Colors) -> Div {
+    let body = &layout.body;
+    div()
+        .relative()
+        .flex_none()
+        .h(len(body.height))
+        .text_style(text::S)
+        .text_color(c.neutral_8)
+        .children(body.lines.iter().map(|l| {
+            visual_line(&l.line, text::S, c).absolute().left_0().right_0().top(len(l.top))
+        }))
+        .when_some(body.lines.last().filter(|_| body.clipped), |el, last| {
+            el.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(len(last.top))
+                    .h(len(text::S.line))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(c.popup.opacity(0.), 0.),
+                        linear_color_stop(c.popup, 1.),
+                    )),
+            )
+        })
+}
+
+/// One pre-broken line. It never wraps; the size is inherited from the zoomed
+/// parent, so only the glyphs scale.
+fn visual_line(line: &Line, style: TextStyle, c: &Colors) -> Div {
+    div()
+        .relative()
+        .flex_none()
+        .h(len(style.line))
+        .whitespace_nowrap()
+        .pl(len(line.indent))
+        .when_some(line.marker.clone(), |el, marker| {
+            el.child(div().absolute().left(len(line.indent - space::S)).child(marker))
+        })
+        .child(StyledText::new(line.text.clone()).with_highlights(highlights(line, c)))
+}
+
+fn highlights(line: &Line, c: &Colors) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for (len, marks) in &line.runs {
+        let range = at..at + len;
+        at += len;
+        if *marks == Marks::default() {
+            continue;
+        }
+        let mut h = HighlightStyle::default();
+        if marks.strong {
+            h.font_weight = Some(weight::HEAVY);
+        }
+        if marks.emphasis {
+            h.font_style = Some(FontStyle::Italic);
+        }
+        if marks.code {
+            h.background_color = Some(c.neutral_3);
+        }
+        if marks.link {
+            h.color = Some(c.color_1);
+        }
+        out.push((range, h));
+    }
+    out
 }
 
 fn shot_view(shot: &Shot, bounds: Bounds<Pixels>, c: &Colors) -> Div {
@@ -153,15 +243,14 @@ fn shot_view(shot: &Shot, bounds: Bounds<Pixels>, c: &Colors) -> Div {
 }
 
 fn link_footer(
-    node: &Node,
+    t: &TextParts,
     url: &str,
     failed: bool,
-    editor: Option<&Editor>,
     c: &Colors,
     cx: &mut Context<Canvas>,
 ) -> Div {
     let open_url = url.to_owned();
-    let id = node.id.clone();
+    let id = t.node.id.clone();
     let host_row = div()
         .flex()
         .items_center()
@@ -182,7 +271,7 @@ fn link_footer(
         .flex()
         .flex_col()
         .child(separator(c))
-        .child(text_section(node, editor, c).when(editor.is_some(), |el| el.h(len(128.))))
+        .child(text_section(t, c).when(t.editor.is_some(), |el| el.h(len(128.))))
         .child(host_row.px(len(space::M)).pb(len(space::M)))
 }
 
