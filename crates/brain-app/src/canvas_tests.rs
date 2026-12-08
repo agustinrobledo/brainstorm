@@ -511,3 +511,45 @@ fn a_label_repeated_around_a_node_is_hidden_unless_selected(cx: &mut TestAppCont
         [Some("feature de".into()), None, None, Some("resume".into())]
     );
 }
+
+#[gpui::test]
+fn clicking_a_checkbox_toggles_its_task_without_selecting_or_editing(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        id = Some(s.create_note("Todo", "- [ ] milk\n- [x] eggs", Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    let body = |b: &Bench| b.other.node(&id).unwrap().unwrap().body;
+    let progress = |b: &mut Bench| {
+        b.canvas.read_with(b.cx, |c, _| c.layouts[&id].1.progress.map(|p| p.label()))
+    };
+    assert_eq!(progress(&mut b).as_deref(), Some("1/2"));
+
+    // The first item's box: card padding in, under the one-line title.
+    b.click(at(129., 168.), NONE);
+    assert_eq!(body(&b), "- [x] milk\n- [x] eggs");
+    assert_eq!(progress(&mut b).as_deref(), Some("2/2"));
+    b.click(at(129., 200.), NONE);
+    assert_eq!(body(&b), "- [x] milk\n- [ ] eggs");
+
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
+    b.assert_selected(&[]);
+
+    // Beside the box is ordinary card: the press selects, the body is untouched.
+    b.click(at(200., 168.), NONE);
+    b.assert_selected(&[&id]);
+    assert_eq!(body(&b), "- [x] milk\n- [ ] eggs");
+}
+
+#[gpui::test]
+fn a_fenced_block_adds_its_padding_and_language_row_to_the_card(cx: &mut TestAppContext) {
+    let b = open(cx, |s| {
+        s.create_note("Plain", "let a = 1;", Some((0., 0.))).unwrap();
+        s.create_note("Bare", "```\nlet a = 1;\n```", Some((400., 0.))).unwrap();
+        s.create_note("Rust", "```rust\nlet a = 1;\n```", Some((800., 0.))).unwrap();
+    });
+    let heights: Vec<f32> =
+        b.canvas.read_with(b.cx, |c, _| c.graph.nodes.iter().map(|n| n.rect.h).collect());
+    // Title 26 and card padding 2 x 21, then a gap of 10 and the body.
+    assert_eq!(heights, [68. + 10. + 22., 68. + 10. + 10. + 17. + 10., 68. + 10. + 10. + 17. + 17. + 10.]);
+}

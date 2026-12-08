@@ -36,7 +36,7 @@ pub mod radius {
 
 /// A body text style: size and its paired line height. Letter spacing is
 /// part of the theme but GPUI has no tracking control.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextStyle {
     pub size: f32,
     pub line: f32,
@@ -357,6 +357,7 @@ pub const ICON_MAGNIFYING_GLASS: &str = "icons/magnifying-glass.svg";
 pub const ICON_SUN: &str = "icons/sun.svg";
 pub const ICON_MOON: &str = "icons/moon.svg";
 pub const ICON_CIRCLE_HALF: &str = "icons/circle-half.svg";
+pub const ICON_CHECK: &str = "icons/check.svg";
 
 const ICONS: &[(&str, &[u8])] = &[
     (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
@@ -368,6 +369,7 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_SUN, include_bytes!("../assets/icons/sun.svg")),
     (ICON_MOON, include_bytes!("../assets/icons/moon.svg")),
     (ICON_CIRCLE_HALF, include_bytes!("../assets/icons/circle-half.svg")),
+    (ICON_CHECK, include_bytes!("../assets/icons/check.svg")),
 ];
 
 impl AssetSource for Assets {

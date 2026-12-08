@@ -1,17 +1,21 @@
 use crate::canvas::Canvas;
-use crate::card_text::{CardLayout, Line, Marks, Prominence, Title};
+use crate::card_text::{
+    self, CHECKBOX, CODE_PAD, CardLayout, Line, Marker, Marks, PROGRESS, Progress, Prominence, Title,
+};
 use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
 use crate::style::{
-    self, Colors, ICON_ARROW_UP_RIGHT, TextStyle, Typography as _, len, radius, space, text, weight,
+    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, TextStyle, Typography as _, len, radius, space,
+    text, weight,
 };
-use brain_core::{Node, NodeKind, Shot};
+use brain_core::{Node, NodeId, NodeKind, Shot};
 use gpui::{
     AnyElement, Bounds, Context, Div, FontStyle, HighlightStyle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, StatefulInteractiveElement as _,
-    StyledText, Styled as _, div, img, linear_color_stop, linear_gradient,
+    IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, StyledText, Styled as _, div, img, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px, relative, svg,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, Textarea};
 use std::ops::Range;
 
@@ -64,7 +68,7 @@ pub fn render(
 
     let text = TextParts { node, editor, layout, prominence: chrome.prominence };
     let card = match &node.kind {
-        NodeKind::Note | NodeKind::Image { .. } | NodeKind::File { .. } | NodeKind::Group => card.child(text_section(&text, &c).flex_1()),
+        NodeKind::Note | NodeKind::Image { .. } | NodeKind::File { .. } | NodeKind::Group => card.child(text_section(&text, &c, cx).flex_1()),
         NodeKind::Link { url, shot } => card.child(shot_view(shot, bounds, &c)).child(link_footer(
             &text,
             url,
@@ -83,15 +87,15 @@ struct TextParts<'a> {
     prominence: Prominence,
 }
 
-fn text_section(t: &TextParts, c: &Colors) -> Div {
+fn text_section(t: &TextParts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let section = div().min_h_0().flex().flex_col();
     let Some(editor) = t.editor else {
         let (style, face) = t.prominence.title();
         return section
             .p(len(space::M))
             .gap(len(space::XS))
-            .child(title_view(&t.layout.title, style, face, t.node, c))
-            .when(!t.layout.body.lines.is_empty(), |el| el.child(body_view(t.layout, c)));
+            .child(title_row(t, style, face, c))
+            .when(t.layout.body.height > 0.0, |el| el.child(body_view(t, c, cx)));
     };
     // The inline editor keeps its inputs chrome-less so the card does not
     // change shape when editing starts; only its typography follows the theme.
@@ -114,6 +118,32 @@ fn text_section(t: &TextParts, c: &Colors) -> Div {
         )
 }
 
+/// The title, with the body's task progress on its first line.
+fn title_row(t: &TextParts, style: TextStyle, face: gpui::FontWeight, c: &Colors) -> Div {
+    let title = title_view(&t.layout.title, style, face, t.node, c);
+    let Some(progress) = t.layout.progress else { return title };
+    div()
+        .flex_none()
+        .flex()
+        .items_start()
+        .gap(len(space::XS))
+        .child(title.flex_1().min_w_0())
+        .child(progress_view(progress, style, c))
+}
+
+fn progress_view(progress: Progress, beside: TextStyle, c: &Colors) -> Div {
+    div()
+        .flex_none()
+        .h(len(beside.line))
+        .flex()
+        .items_center()
+        .whitespace_nowrap()
+        .text_style(PROGRESS)
+        .font_weight(weight::REGULAR)
+        .text_color(c.neutral_7)
+        .child(progress.label())
+}
+
 fn title_view(
     title: &Title,
     style: TextStyle,
@@ -132,17 +162,52 @@ fn title_view(
         }))
 }
 
-fn body_view(layout: &CardLayout, c: &Colors) -> Div {
-    let body = &layout.body;
+fn body_view(t: &TextParts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+    let body = &t.layout.body;
+    let mono = cx.theme().mono_font_family.clone();
+    let fills = body.code_boxes.iter().map(|code| {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(len(code.top))
+            .h(len(code.height))
+            .rounded(len(radius::S))
+            .bg(c.neutral_3)
+            .when_some(code.lang.clone(), |el, lang| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(len(CODE_PAD))
+                        .right(len(CODE_PAD))
+                        .text_style(card_text::CODE)
+                        .text_color(c.neutral_7)
+                        .child(lang),
+                )
+            })
+    });
+    let lines: Vec<Div> = body
+        .lines
+        .iter()
+        .map(|l| {
+            let marker = l.line.marker.map(|m| marker_view(m, l.line.indent, &t.node.id, c, cx));
+            visual_line(&l.line, l.style(), c)
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(len(l.top))
+                .when(l.code, |el| el.text_style(card_text::CODE).font_family(mono.clone()))
+                .children(marker)
+        })
+        .collect();
     div()
         .relative()
         .flex_none()
         .h(len(body.height))
         .text_style(text::S)
         .text_color(c.neutral_8)
-        .children(body.lines.iter().map(|l| {
-            visual_line(&l.line, text::S, c).absolute().left_0().right_0().top(len(l.top))
-        }))
+        .children(fills)
+        .children(lines)
         .when_some(body.lines.last().filter(|_| body.clipped), |el, last| {
             el.child(
                 div()
@@ -150,7 +215,7 @@ fn body_view(layout: &CardLayout, c: &Colors) -> Div {
                     .left_0()
                     .right_0()
                     .top(len(last.top))
-                    .h(len(text::S.line))
+                    .h(len(last.style().line))
                     .bg(linear_gradient(
                         180.,
                         linear_color_stop(c.popup.opacity(0.), 0.),
@@ -169,10 +234,57 @@ fn visual_line(line: &Line, style: TextStyle, c: &Colors) -> Div {
         .h(len(style.line))
         .whitespace_nowrap()
         .pl(len(line.indent))
-        .when_some(line.marker.clone(), |el, marker| {
-            el.child(div().absolute().left(len(line.indent - space::S)).child(marker))
-        })
         .child(StyledText::new(line.text.clone()).with_highlights(highlights(line, c)))
+}
+
+/// What hangs in the gutter left of a list item's first line.
+fn marker_view(
+    marker: Marker,
+    indent: f32,
+    node: &NodeId,
+    c: &Colors,
+    cx: &mut Context<Canvas>,
+) -> AnyElement {
+    let gutter = div().absolute().left(len(indent - card_text::marker_gutter(marker)));
+    match marker {
+        Marker::Bullet => gutter.child("•").into_any_element(),
+        Marker::Number(n) => gutter.child(format!("{n}.")).into_any_element(),
+        Marker::Task { index, checked } => {
+            let id = node.clone();
+            gutter
+                .top(len((text::S.line - CHECKBOX) / 2.0))
+                .child(checkbox(node, index, checked, c).on_click(cx.listener(
+                    move |canvas, _, window, cx| canvas.toggle_task(&id, index, window, cx),
+                )))
+                .into_any_element()
+        }
+    }
+}
+
+/// The theme's Checkbox control, sized to a line of body text: neutral-3 box
+/// (neutral-4 on hover), radius XS; checked fills with color-1 and shows the
+/// mark at 70% in neutral-1.
+fn checkbox(node: &NodeId, index: usize, checked: bool, c: &Colors) -> gpui::Stateful<Div> {
+    let hover = c.neutral_4;
+    div()
+        .id((SharedString::from(node.0.clone()), index))
+        .size(len(CHECKBOX))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(len(radius::XS))
+        .cursor_pointer()
+        // A press on the box must not select or drag the card.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .map(|el| {
+            if checked {
+                el.bg(c.color_1).child(
+                    svg().path(ICON_CHECK).size(len(CHECKBOX * 0.7)).text_color(c.neutral_1),
+                )
+            } else {
+                el.bg(c.neutral_3).hover(move |el| el.bg(hover))
+            }
+        })
 }
 
 fn highlights(line: &Line, c: &Colors) -> Vec<(Range<usize>, HighlightStyle)> {
@@ -271,7 +383,7 @@ fn link_footer(
         .flex()
         .flex_col()
         .child(separator(c))
-        .child(text_section(t, c).when(t.editor.is_some(), |el| el.h(len(128.))))
+        .child(text_section(t, c, cx).when(t.editor.is_some(), |el| el.h(len(128.))))
         .child(host_row.px(len(space::M)).pb(len(space::M)))
 }
 

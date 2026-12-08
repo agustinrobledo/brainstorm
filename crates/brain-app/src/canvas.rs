@@ -123,7 +123,7 @@ impl Canvas {
     /// Lays out every card and sets each node's height to what its text needs.
     /// Heights live in memory only, so hit testing, edge routing and fit-all
     /// agree with what is drawn.
-    fn fit_cards(&mut self, window: &Window) {
+    fn fit_cards(&mut self, window: &Window, cx: &App) {
         let mut degree: HashMap<NodeId, usize> = HashMap::new();
         for e in &self.graph.edges {
             *degree.entry(e.from.clone()).or_default() += 1;
@@ -149,7 +149,7 @@ impl Canvas {
             };
             let fresh = self.layouts.get(&node.id).is_some_and(|(k, _)| *k == key);
             if !fresh {
-                let layout = Rc::new(card_text::layout(&key, window));
+                let layout = Rc::new(card_text::layout(&key, window, cx));
                 self.layouts.insert(node.id.clone(), (key, layout));
             }
             let height = self.layouts[&node.id].1.height;
@@ -328,6 +328,20 @@ impl Canvas {
         }
         let id = editor.id.clone();
         self.commit(window, cx, |store| store.update_text(&id, title.as_deref(), body.as_deref()));
+    }
+
+    /// Flips one task item of a note's body, from a click on its checkbox.
+    pub fn toggle_task(
+        &mut self,
+        id: &NodeId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(body) = self.node(id).and_then(|n| card_text::toggle_task(&n.body, index)) else {
+            return;
+        };
+        self.commit(window, cx, |store| store.update_text(id, None, Some(&body)));
     }
 
     pub fn focus_editor(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
@@ -804,7 +818,7 @@ fn paint_grid(camera: &Camera, bounds: Bounds<Pixels>, color: Hsla, window: &mut
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.fit_cards(window);
+        self.fit_cards(window, cx);
         let camera = self.camera;
         let c = style::colors(cx);
         let viewport = Bounds::new(Point::default(), window.viewport_size());
