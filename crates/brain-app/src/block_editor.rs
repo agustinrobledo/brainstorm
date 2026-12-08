@@ -4,7 +4,7 @@
 //! input per block in step with it, and hands the doc the keys that mean
 //! something between blocks before the focused input sees them.
 
-use crate::blocks::{Block, BlockId, Caret, Command, Doc, Kind, Place, Row, SlashItem, slash_matches};
+use crate::blocks::{Block, BlockId, Caret, Command, Doc, Kind, Place, Row, SlashItem, Turn, link_matches, link_start, slash_matches};
 use crate::card_text::{self, CHECKBOX, CODE_PAD, Marker};
 use crate::node_view;
 use crate::style::{
@@ -20,8 +20,8 @@ use gpui::{
     svg,
 };
 use gpui_component::input::{
-    Backspace, Delete, Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveLeft,
-    MoveRight, MoveUp, OutdentInline, Paste, Textarea, TextareaState,
+    Backspace, Delete, Enter, Escape, IndentInline, InlineToken, Input, InputContent, InputEvent, InputState,
+    MoveDown, MoveLeft, MoveRight, MoveUp, OutdentInline, Paste, Textarea, TextareaState,
 };
 use gpui_component::{ActiveTheme as _, Sizable as _};
 use std::collections::HashMap;
@@ -35,6 +35,8 @@ const PLACEHOLDER: &str = "Type '/' for commands";
 const GRIP_W: f32 = space::S;
 /// Left of every row, where its grip shows, and the gap that keeps it off the text.
 pub const GUTTER: f32 = GRIP_W + space::XXS;
+/// gpui-component pads an xsmall input's text this far from its left edge.
+pub const TITLE_INSET: f32 = 4.0;
 /// Rows the "/" menu shows before it scrolls.
 const MENU_ROWS: f32 = 6.0;
 /// One of the menu's rows: its padding around a line of text.
@@ -61,6 +63,9 @@ pub enum BlockEditorEvent {
     /// Pictures pasted, dropped or picked, to be stored and then placed under
     /// block `after` with `insert_images`.
     AddImages { after: BlockId, images: Vec<ImageSource> },
+    /// A `[[Title]]` link was clicked; `title` is lowercased, and the link
+    /// showed `label` at `bounds` in the window.
+    OpenLink { title: String, label: SharedString, bounds: Bounds<Pixels> },
 }
 
 pub enum ImageSource {
@@ -107,19 +112,64 @@ struct BlockInput {
     _subscription: Subscription,
 }
 
-/// The "/" menu of one paragraph.
+/// What typed a menu open in a block.
 #[derive(Clone, Copy, PartialEq)]
-enum Slash {
+enum Trigger {
+    /// A paragraph whose text starts with "/": the kinds of block.
+    Slash,
+    /// A `[[` at byte `start` with no `]]` yet: the notes to link.
+    Link { start: usize },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Popup {
     Closed,
-    Open { block: BlockId, highlighted: usize },
-    /// Escaped: stays shut until the block's text stops being a command.
-    Dismissed(BlockId),
+    Open { block: BlockId, trigger: Trigger, highlighted: usize },
+    /// Escaped: stays shut until the text stops being this trigger.
+    Dismissed { block: BlockId, trigger: Trigger },
+}
+
+/// One row of the open menu.
+#[derive(Clone)]
+enum Choice {
+    Slash(&'static SlashItem),
+    Link(SharedString),
+}
+
+impl Choice {
+    fn label(&self) -> SharedString {
+        match self {
+            Self::Slash(item) => item.label.into(),
+            Self::Link(title) => title.clone(),
+        }
+    }
+
+    fn hint(&self) -> &'static str {
+        match self {
+            Self::Slash(item) => item.hint,
+            Self::Link(_) => "",
+        }
+    }
+}
+
+/// The open menu: its block, what opened it, the highlighted row and the rows on offer.
+struct Menu {
+    block: BlockId,
+    trigger: Trigger,
+    highlighted: usize,
+    choices: Vec<Choice>,
 }
 
 pub struct BlockEditor {
     doc: Doc,
     inputs: HashMap<BlockId, BlockInput>,
-    slash: Slash,
+    popup: Popup,
+    /// The titles a `[[` link can name: the other nodes on the note's board.
+    link_targets: Vec<String>,
+    /// The link that was clicked, hidden while its text travels to the linked note.
+    departed: Option<(BlockId, std::ops::Range<usize>)>,
+    /// Hidden while a link's text arrives to take its place.
+    title_hidden: bool,
     scroll: ScrollHandle,
     /// The "/" menu's own scrolling, to keep its highlighted row in view.
     menu_scroll: ScrollHandle,
@@ -141,7 +191,10 @@ impl BlockEditor {
         let mut this = Self {
             doc: Doc::parse(markdown),
             inputs: HashMap::new(),
-            slash: Slash::Closed,
+            popup: Popup::Closed,
+            link_targets: Vec::new(),
+            departed: None,
+            title_hidden: false,
             scroll: ScrollHandle::new(),
             menu_scroll: ScrollHandle::new(),
             title,
@@ -161,12 +214,21 @@ impl BlockEditor {
         self.doc = Doc::parse(markdown);
         // Ids restart with the new doc, so no input can be carried over.
         self.inputs.clear();
-        self.slash = Slash::Closed;
+        self.popup = Popup::Closed;
         let caret = focused.map(|ix| {
             let block = &self.doc.blocks[ix.min(self.doc.blocks.len() - 1)];
             Caret::at(block.id, block.text.len())
         });
         self.reconcile(caret, window, cx);
+    }
+
+    pub fn set_link_targets(&mut self, titles: Vec<String>) {
+        self.link_targets = titles;
+    }
+
+    pub fn set_title_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.title_hidden = hidden;
+        cx.notify();
     }
 
     /// Puts the keyboard in the first block.
@@ -299,6 +361,7 @@ impl BlockEditor {
             if let Some(input) = inputs.get(&block.id) {
                 if input.state.read(cx).value() != block.text {
                     input.state.update(cx, |state, cx| state.set_value(block.text.clone(), window, cx));
+                    link_tokens(&input.state, cx);
                 }
                 continue;
             }
@@ -317,6 +380,7 @@ impl BlockEditor {
                         InputEvent::PressEnter { .. } => {}
                     }
                 });
+            link_tokens(&state, cx);
             inputs.insert(id, BlockInput { state, _subscription });
         }
         if let Some(caret) = caret {
@@ -362,17 +426,20 @@ impl BlockEditor {
             (state.value(), state.selected_range())
         };
         self.doc.set_text(id, &text);
+        link_tokens(&input.state.clone(), cx);
         if let Some(caret) = self.doc.apply(Caret { block: id, range }, Command::TextChanged) {
             self.reconcile(Some(caret), window, cx);
         }
-        let command = self
-            .doc
-            .block(id)
-            .is_some_and(|block| block.kind == Kind::Paragraph && block.text.starts_with('/'));
-        self.slash = match self.slash {
-            _ if !command => Slash::Closed,
-            Slash::Dismissed(block) if block == id => self.slash,
-            _ => Slash::Open { block: id, highlighted: 0 },
+        let caret = self.caret(window, cx).filter(|c| c.block == id).map_or(0, |c| c.range.end);
+        let trigger = self.doc.block(id).and_then(|block| match &block.kind {
+            Kind::Paragraph if block.text.starts_with('/') => Some(Trigger::Slash),
+            Kind::Code { .. } | Kind::Raw | Kind::Image { .. } => None,
+            _ => link_start(&block.text, caret).map(|start| Trigger::Link { start }),
+        });
+        self.popup = match (trigger, self.popup) {
+            (None, _) => Popup::Closed,
+            (Some(t), Popup::Dismissed { block, trigger }) if block == id && trigger == t => self.popup,
+            (Some(trigger), _) => Popup::Open { block: id, trigger, highlighted: 0 },
         };
         self.menu_scroll.scroll_to_item(0);
         // Follows a block that grows past the bottom of the card. One taller
@@ -402,30 +469,57 @@ impl BlockEditor {
         }
     }
 
-    /// The open menu: its block, the highlighted row and the rows on offer.
-    fn menu(&self, window: &Window, cx: &App) -> Option<(BlockId, usize, Vec<&'static SlashItem>)> {
-        let Slash::Open { block, highlighted } = self.slash else { return None };
+    fn menu(&self, window: &Window, cx: &App) -> Option<Menu> {
+        let Popup::Open { block, trigger, highlighted } = self.popup else { return None };
         if self.focused(window, cx) != Some(block) {
             return None;
         }
-        let items = slash_matches(self.doc.block(block)?.text.strip_prefix('/')?);
-        let last = items.len().checked_sub(1)?;
-        Some((block, highlighted.min(last), items))
+        let text = &self.doc.block(block)?.text;
+        let choices: Vec<Choice> = match trigger {
+            Trigger::Slash => slash_matches(text.strip_prefix('/')?).into_iter().map(Choice::Slash).collect(),
+            Trigger::Link { start } => {
+                let caret = self.caret(window, cx)?.range.end;
+                let typed = text.get(start + 2..caret)?;
+                link_matches(&self.link_targets, typed).into_iter().map(|t| Choice::Link(t.to_owned().into())).collect()
+            }
+        };
+        let last = choices.len().checked_sub(1)?;
+        Some(Menu { block, trigger, highlighted: highlighted.min(last), choices })
     }
 
-    fn pick(&mut self, block: BlockId, item: &SlashItem, window: &mut Window, cx: &mut Context<Self>) {
-        self.doc.set_text(block, "");
-        let kind = (item.kind)();
-        let image = !kind.is_text();
-        if !image {
-            self.doc.set_kind(block, kind);
+    fn pick(&mut self, block: BlockId, trigger: Trigger, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = Popup::Closed;
+        match (trigger, choice) {
+            (_, Choice::Slash(SlashItem { turn: Turn::Link, .. })) => {
+                self.doc.set_text(block, "[[");
+                self.popup = Popup::Open { block, trigger: Trigger::Link { start: 0 }, highlighted: 0 };
+                self.reconcile(Some(Caret::at(block, 2)), window, cx);
+            }
+            (_, Choice::Slash(SlashItem { turn: Turn::Into(kind), .. })) => {
+                self.doc.set_text(block, "");
+                let kind = kind();
+                let image = !kind.is_text();
+                if !image {
+                    self.doc.set_kind(block, kind);
+                }
+                self.reconcile(Some(Caret::at(block, 0)), window, cx);
+                if image {
+                    self.prompt_for_images(block, window, cx);
+                }
+            }
+            (Trigger::Link { start }, Choice::Link(title)) => {
+                let Some(text) = self.doc.block(block).map(|b| b.text.clone()) else { return };
+                let caret = self.caret(window, cx).map_or(text.len(), |c| c.range.end);
+                let rest = &text[caret..];
+                let rest = rest.strip_prefix("]]").unwrap_or(rest);
+                let link = format!("[[{title}]]");
+                self.doc.set_text(block, &format!("{}{link}{rest}", &text[..start]));
+                self.reconcile(Some(Caret::at(block, start + link.len())), window, cx);
+            }
+            (Trigger::Slash, Choice::Link(_)) => return,
         }
-        self.slash = Slash::Closed;
-        self.reconcile(Some(Caret::at(block, 0)), window, cx);
         cx.emit(BlockEditorEvent::Changed);
-        if image {
-            self.prompt_for_images(block, window, cx);
-        }
+        cx.notify();
     }
 
     fn enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
@@ -436,8 +530,9 @@ impl BlockEditor {
             self.split_title(&title, window, cx);
             return cx.stop_propagation();
         }
-        if let Some((block, highlighted, items)) = self.menu(window, cx) {
-            self.pick(block, items[highlighted], window, cx);
+        if let Some(menu) = self.menu(window, cx) {
+            let choice = menu.choices[menu.highlighted].clone();
+            self.pick(menu.block, menu.trigger, choice, window, cx);
             return cx.stop_propagation();
         }
         self.command(if action.shift { Command::ShiftEnter } else { Command::Enter }, window, cx);
@@ -486,8 +581,8 @@ impl BlockEditor {
     }
 
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((block, ..)) = self.menu(window, cx) {
-            self.slash = Slash::Dismissed(block);
+        if let Some(Menu { block, trigger, .. }) = self.menu(window, cx) {
+            self.popup = Popup::Dismissed { block, trigger };
             cx.notify();
             cx.stop_propagation();
         }
@@ -496,13 +591,13 @@ impl BlockEditor {
     /// Up and Down drive the menu while it is open; otherwise they cross to
     /// the neighboring block from the first or last visual row, keeping the column.
     fn vertical(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((block, highlighted, items)) = self.menu(window, cx) {
+        if let Some(Menu { block, trigger, highlighted, choices }) = self.menu(window, cx) {
             let highlighted = if down {
-                (highlighted + 1).min(items.len() - 1)
+                (highlighted + 1).min(choices.len() - 1)
             } else {
                 highlighted.saturating_sub(1)
             };
-            self.slash = Slash::Open { block, highlighted };
+            self.popup = Popup::Open { block, trigger, highlighted };
             self.menu_scroll.scroll_to_item(highlighted);
             cx.notify();
             return cx.stop_propagation();
@@ -656,6 +751,25 @@ impl BlockEditor {
         self.scroll.bounds_for_item(0).expect("the title was drawn")
     }
 
+    #[cfg(test)]
+    pub fn link_tokens(&self, cx: &App) -> Vec<(String, String)> {
+        self.inputs
+            .values()
+            .flat_map(|input| input.state.read(cx).tokens().to_vec())
+            .map(|span| (span.token().id().to_string(), span.token().label().to_string()))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn title_hidden(&self) -> bool {
+        self.title_hidden
+    }
+
+    #[cfg(test)]
+    pub fn menu_labels(&self, window: &Window, cx: &App) -> Vec<String> {
+        self.menu(window, cx).map_or(Vec::new(), |m| m.choices.iter().map(|c| c.label().to_string()).collect())
+    }
+
     /// The window rectangle of the open "/" menu.
     #[cfg(test)]
     pub fn menu_bounds(&self) -> gpui::Bounds<Pixels> {
@@ -741,7 +855,38 @@ impl BlockEditor {
             _ => (text::S, weight::REGULAR),
         };
         let source = matches!(block.kind, Kind::Code { .. } | Kind::Raw);
+        let known: Vec<String> = self.link_targets.iter().map(|t| t.to_lowercase()).collect();
+        let (link, dangling) = (c.color_1, c.neutral_7);
+        let editor = cx.entity().downgrade();
+        let departed = self.departed.clone().filter(|(at, _)| *at == id).map(|(_, range)| range);
         let input = Textarea::new(&self.inputs[&id].state)
+            .token(move |token, _, _| {
+                let title = token.token().id();
+                let color = if known.iter().any(|k| k == title.as_ref()) { link } else { dangling };
+                div()
+                    .when(departed.as_ref() == Some(&token.range()), |el| el.opacity(0.))
+                    .h(token.line_height())
+                    .flex()
+                    .items_center()
+                    .text_color(color)
+                    .cursor_pointer()
+                    .when(token.is_selected(), |el| el.bg(style::transparent(link)))
+                    .child(token.token().label().clone())
+            })
+            .on_token_click(move |click, _, cx| {
+                let event = BlockEditorEvent::OpenLink {
+                    title: click.token().id().to_string(),
+                    label: click.token().label().clone(),
+                    bounds: click.bounds(),
+                };
+                let range = click.range();
+                editor
+                    .update(cx, |this, cx| {
+                        this.departed = Some((id, range));
+                        cx.emit(event)
+                    })
+                    .ok();
+            })
             .appearance(false)
             .xsmall()
             .text_style(style)
@@ -852,15 +997,15 @@ impl BlockEditor {
     /// the card's clipping and the rows below do not hide it.
     fn menu_view(
         &self,
-        (block, highlighted, items): &(BlockId, usize, Vec<&'static SlashItem>),
+        menu: &Menu,
         row: Bounds<Pixels>,
         c: &Colors,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let fill = c.neutral_3;
-        let (block, highlighted) = (*block, *highlighted);
-        let rows = items.iter().copied().enumerate().map(|(ix, item)| {
+        let (block, trigger, highlighted) = (menu.block, menu.trigger, menu.highlighted);
+        let rows = menu.choices.iter().cloned().enumerate().map(|(ix, choice)| {
             div()
                 .id(("slash-row", ix))
                 .flex_none()
@@ -873,9 +1018,9 @@ impl BlockEditor {
                 .cursor_pointer()
                 .when(ix == highlighted, |el| el.bg(fill))
                 .hover(move |el| el.bg(fill))
-                .on_click(cx.listener(move |this, _, window, cx| this.pick(block, item, window, cx)))
-                .child(item.label)
-                .child(div().text_style(text::XS).text_color(c.neutral_7).child(item.hint))
+                .child(div().min_w_0().truncate().child(choice.label()))
+                .child(div().flex_none().text_style(text::XS).text_color(c.neutral_7).child(choice.hint()))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick(block, trigger, choice.clone(), window, cx)))
         });
         let menu = div()
             .id("slash-menu")
@@ -910,7 +1055,7 @@ impl Render for BlockEditor {
         let menu = self.menu(window, cx);
         let mut rows = Vec::with_capacity(self.doc.blocks.len());
         for (ix, (block, row)) in self.doc.blocks.iter().zip(self.doc.rows()).enumerate() {
-            let menu = menu.as_ref().filter(|(at, ..)| *at == block.id).and_then(|open| {
+            let menu = menu.as_ref().filter(|open| open.block == block.id).and_then(|open| {
                 // The row's bounds are last frame's. A row drawn for the first
                 // time has none yet, so the menu waits one frame for them.
                 let Some(bounds) = self.scroll.bounds_for_item(self.item(ix)) else {
@@ -931,7 +1076,7 @@ impl Render for BlockEditor {
                 .text_style(text::M)
                 .font_weight(weight::MEDIUM)
                 .min_h(len(text::M.line));
-            div().flex_none().pl(len(GUTTER)).child(input)
+            div().flex_none().pl(len(GUTTER)).when(self.title_hidden, |el| el.opacity(0.)).child(input)
         });
         div()
             .id("blocks")
@@ -988,4 +1133,23 @@ fn pictures(paths: &[PathBuf]) -> Vec<ImageSource> {
         .filter(|path| crate::canvas::image_extension(&path.to_string_lossy()).is_some())
         .map(|path| ImageSource::File(path.clone()))
         .collect()
+}
+
+/// Makes each `[[Title]]` in the input one atomic piece that shows its title.
+/// The text keeps the brackets, so the stored markdown does not change.
+fn link_tokens(state: &Entity<TextareaState>, cx: &mut App) {
+    state.update(cx, |state, cx| {
+        let text = state.value();
+        let caret = state.selected_range();
+        let inside = |r: &std::ops::Range<usize>| [caret.start, caret.end].iter().any(|&at| r.start < at && at < r.end);
+        let mut content = InputContent::new(text.clone());
+        for link in brain_core::wiki_links(&text).into_iter().filter(|l| !inside(&l.range)) {
+            let token = InlineToken::new(link.title.to_lowercase(), text[link.range.clone()].to_owned())
+                .with_label(link.shown.to_owned());
+            if let Ok(with) = content.clone().with_token(link.range, token) {
+                content = with;
+            }
+        }
+        let _ = state.set_tokens(content, cx);
+    });
 }

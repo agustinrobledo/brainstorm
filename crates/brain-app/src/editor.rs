@@ -58,6 +58,10 @@ impl Editor {
                     BlockEditorEvent::AddImages { after, images } => {
                         return canvas.add_body_images(*after, images, window, cx);
                     }
+                    BlockEditorEvent::OpenLink { title, label, bounds } => {
+                        let ghost = crate::trip::Ghost { label: label.clone(), from: *bounds };
+                        return canvas.open_link(title, Some(ghost), window, cx);
+                    }
                 };
                 canvas.editor_changed(field, window, cx)
             }),

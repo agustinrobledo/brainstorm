@@ -127,6 +127,11 @@ pub fn page(viewport: Size<Pixels>) -> Bounds<Pixels> {
     Bounds::new(point(((viewport.width - width) / 2.0).floor(), top), size(width, height))
 }
 
+/// The sheet `openness` of the way from `card` to the page.
+pub fn sheet(card: Bounds<Pixels>, viewport: Size<Pixels>, openness: f32) -> Bounds<Pixels> {
+    between(card, page(viewport), openness)
+}
+
 fn between(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
     let mix = |a: Pixels, b: Pixels| a + (b - a) * t;
     Bounds::new(
