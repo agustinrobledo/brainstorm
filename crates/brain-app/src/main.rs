@@ -10,7 +10,7 @@ mod editor;
 mod history;
 mod interaction;
 mod kind;
-mod lens_menu;
+mod ask_field;
 mod node_view;
 mod palette;
 mod style;

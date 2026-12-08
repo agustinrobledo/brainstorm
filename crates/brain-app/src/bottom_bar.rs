@@ -1,6 +1,6 @@
 //! The bottom bar: three toolbar groups floating over the canvas. On the left,
 //! Shortcuts opens a popover listing every shortcut; in the center, Ask Claude
-//! opens the lens menu; on the right, the zoom controls. Presses on the bar never reach the canvas.
+//! opens the ask field; on the right, the zoom controls. Presses on the bar never reach the canvas.
 
 use crate::canvas::{Canvas, Thinking};
 use crate::style::{
@@ -70,7 +70,7 @@ const ENTER_RISE: f32 = 6.;
 /// `viewport_height` bounds the shortcuts popover to the room between the bars.
 /// `ask` is the appearance of the Ask Claude button, or `None` while it is
 /// not on the bar: it plays its entrance once per appearance. `thinking`
-/// pairs the button with its open lens menu, shows it running, and floats a failure above it.
+/// pairs the button with its open ask field, shows it running, and floats a failure above it.
 pub fn render(
     open: bool,
     thinking: &Thinking,
@@ -86,7 +86,7 @@ pub fn render(
         .child("Shortcuts");
 
     let running = matches!(thinking, Thinking::Running { .. });
-    let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_lens_menu(window, cx);
+    let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_ask_field(window, cx);
     // Inert while running: no hover fill, no pointer.
     let ask_button = if running { pressable("ask-claude", &c, cx, on_click).cursor_default() } else { control("ask-claude", &c, cx, on_click) };
     let mark = div().flex_none().child(icon(ICON_SPARKLE, c.neutral_10));
@@ -169,7 +169,7 @@ pub fn render(
             el.child(popover(&c, viewport_height - px(reserved), cx))
         })))
         // The side wrappers share the leftover room equally, so this group sits
-        // at the bar's center, right under the lens menu.
+        // at the bar's center, right under the ask field.
         .children(center)
         // No listeners and no occlusion: presses pass through to the canvas.
         .children(failure.map(|message| {

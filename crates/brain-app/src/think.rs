@@ -16,96 +16,25 @@ const SCHEMA: &str = r#"{"type":"object","properties":{"notes":{"type":"array","
 /// A finder-launched app has a minimal PATH, so the usual install spots come first.
 const CANDIDATES: &[&str] = &["/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Lens {
-    Summary,
-    Counterpoints,
-    Questions,
-    NextSteps,
-}
-
-impl Lens {
-    pub const ALL: [Lens; 4] = [Lens::Summary, Lens::Counterpoints, Lens::Questions, Lens::NextSteps];
-
-    /// The menu label and the instruction that steers the answer.
-    const fn spec(self) -> (&'static str, &'static str) {
-        match self {
-            Lens::Summary => (
-                "Summary",
-                "Summarize what these notes say together: the core idea and how the pieces connect. \
-                 Prefer one note; use more only for clearly distinct themes.",
-            ),
-            Lens::Counterpoints => (
-                "Counterarguments",
-                "Give the strongest counterarguments, objections and weak points of what these notes claim. \
-                 Each note is one distinct objection with the reason behind it.",
-            ),
-            Lens::Questions => (
-                "Open questions",
-                "Raise the open questions these notes leave unanswered, and the gaps worth investigating. \
-                 Each note is one question and why it matters.",
-            ),
-            Lens::NextSteps => (
-                "Next steps",
-                "Propose concrete next steps that follow from these notes. \
-                 Each note is one step and the reason for it; a short `- [ ]` checklist is welcome.",
-            ),
-        }
+/// The text an edge carries to say what was asked: the question, cut on a word
+/// boundary when it runs past `LABEL_CHARS`.
+pub fn edge_label(question: &str) -> String {
+    let text = question.trim();
+    if text.chars().count() <= LABEL_CHARS {
+        return text.to_owned();
     }
-
-    pub const fn label(self) -> &'static str {
-        self.spec().0
-    }
-
-    const fn instruction(self) -> &'static str {
-        self.spec().1
-    }
-
-    /// The lens a menu digit picks.
-    pub fn for_digit(key: &str) -> Option<Lens> {
-        let n: usize = key.parse().ok()?;
-        Self::ALL.get(n.checked_sub(1)?).copied()
-    }
-}
-
-/// What the user asks about the selection: one of the suggested lenses or their own words.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Question {
-    Lens(Lens),
-    Free(String),
-}
-
-impl Question {
-    fn instruction(&self) -> String {
-        match self {
-            Question::Lens(lens) => lens.instruction().to_owned(),
-            Question::Free(text) => format!(
-                "Answer the user's question about these notes: \"{text}\". \
-                 Prefer one note; use more only when the answer naturally has distinct parts."
-            ),
-        }
-    }
-
-    /// The text an edge carries to say what was asked.
-    pub fn label(&self) -> String {
-        match self {
-            Question::Lens(lens) => lens.label().to_owned(),
-            Question::Free(text) => {
-                let text = text.trim();
-                if text.chars().count() <= LABEL_CHARS {
-                    return text.to_owned();
-                }
-                let cut: String = text.chars().take(LABEL_CHARS).collect();
-                format!("{}…", cut.trim_end())
-            }
-        }
-    }
+    let cut: Vec<char> = text.chars().take(LABEL_CHARS).collect();
+    let boundary = (LABEL_CHARS - LABEL_WORD_REACH..LABEL_CHARS).rev().find(|&i| cut[i].is_whitespace());
+    let kept: String = cut[..boundary.unwrap_or(LABEL_CHARS)].iter().collect();
+    format!("{}…", kept.trim_end())
 }
 
 /// Context notes beyond this many are left out of the prompt.
 pub const MAX_CONTEXT: usize = 6;
 const CONTEXT_BODY_CHARS: usize = 600;
-const LABEL_CHARS: usize = 60;
+const LABEL_CHARS: usize = 32;
+/// How far back from the cut a word boundary is worth taking.
+const LABEL_WORD_REACH: usize = 10;
 
 pub struct Source {
     pub title: String,
@@ -115,7 +44,7 @@ pub struct Source {
 }
 
 pub struct Ask {
-    pub question: Question,
+    pub question: String,
     pub sources: Vec<Source>,
     /// Notes linked to the sources, so asking about an answer continues its thread.
     pub context: Vec<Source>,
@@ -136,8 +65,9 @@ pub fn prompt(ask: &Ask) -> String {
          Write atomic, short notes: a title of at most 8 words and a body of at most about 120 words. \
          Bodies are markdown; `- [ ]` checklists are allowed.\n\
          Do not restate the notes below.\n\n\
-         Task: {}\n",
-        ask.question.instruction()
+         Task: Answer the user's question about these notes: \"{}\". \
+         Prefer one note; use more only when the answer naturally has distinct parts.\n",
+        ask.question
     );
     for (i, source) in ask.sources.iter().enumerate() {
         text.push_str(&format!("\n--- Note {}: {}\n", i + 1, source.title));
@@ -265,7 +195,7 @@ mod tests {
 
     fn ask() -> Ask {
         Ask {
-            question: Question::Lens(Lens::Counterpoints),
+            question: "What are the weak points?".into(),
             context: Vec::new(),
             sources: vec![
                 Source { title: "Remote work".into(), body: "Teams ship faster apart.".into(), link: None },
@@ -303,26 +233,17 @@ mod tests {
     }
 
     #[test]
-    fn prompt_carries_every_source_and_the_lens() {
+    fn prompt_carries_every_source_and_quotes_the_question() {
         let text = prompt(&ask());
         for part in ["Remote work", "Teams ship faster apart.", "Study", "n=40", "https://example.com/study"] {
             assert!(text.contains(part), "missing {part:?} in {text}");
         }
-        assert!(text.contains("counterarguments"));
+        assert!(text.contains("\"What are the weak points?\""), "{text}");
         assert!(text.contains("same language"));
     }
 
     fn context_note(title: &str, body: &str) -> Source {
         Source { title: title.into(), body: body.into(), link: None }
-    }
-
-    #[test]
-    fn prompt_for_a_free_question_quotes_it() {
-        let mut free = ask();
-        free.question = Question::Free("What is missing?".into());
-        let text = prompt(&free);
-        assert!(text.contains("\"What is missing?\""), "{text}");
-        assert!(!text.contains("counterarguments"));
     }
 
     #[test]
@@ -347,21 +268,12 @@ mod tests {
     }
 
     #[test]
-    fn edge_labels_name_the_lens_or_trim_a_long_question() {
-        assert_eq!(Question::Lens(Lens::Questions).label(), "Open questions");
-        assert_eq!(Question::Free("  What is missing?  ".into()).label(), "What is missing?");
+    fn edge_labels_keep_a_short_question_and_cut_a_long_one_on_a_word() {
+        assert_eq!(edge_label("  What is missing?  "), "What is missing?");
         let long = "Why did the team choose this approach over every alternative that was on the table?";
-        assert_eq!(Question::Free(long.into()).label(), "Why did the team choose this approach over every alternative…");
-    }
-
-    #[test]
-    fn digits_pick_the_lenses_in_menu_order() {
-        let picked: Vec<_> = ["0", "1", "2", "3", "4", "5", "x"].map(Lens::for_digit).into();
-        assert_eq!(
-            picked,
-            [None, Some(Lens::Summary), Some(Lens::Counterpoints), Some(Lens::Questions), Some(Lens::NextSteps), None, None]
-        );
-        assert_eq!(Lens::NextSteps.label(), "Next steps");
+        assert_eq!(edge_label(long), "Why did the team choose this…");
+        let unbroken = "a".repeat(40);
+        assert_eq!(edge_label(&unbroken), format!("{}…", "a".repeat(32)));
     }
 
     fn script(dir: &Path, body: &str) -> PathBuf {
