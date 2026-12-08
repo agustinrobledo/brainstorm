@@ -2,12 +2,12 @@ use crate::canvas::Canvas;
 use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
 use crate::palette::display_title;
-use crate::style;
-use brain_core::{Node, NodeId, NodeKind, Shot};
+use crate::style::{self, Colors, ICON_ARROW_UP_RIGHT, Typography as _, len, radius, space, text, weight};
+use brain_core::{Node, NodeKind, Shot};
 use gpui::{
-    AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, div, img, prelude::FluentBuilder as _, px, relative, rems, rgb,
+    AnyElement, Bounds, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    img, prelude::FluentBuilder as _, px, relative, svg,
 };
 use gpui_component::input::{Input, Textarea};
 use gpui_component::text::TextView;
@@ -22,6 +22,10 @@ pub struct Chrome {
 
 /// Renders a node into `bounds` (screen pixels). Must be placed inside a
 /// `Zoomed` element: everything within the card is sized in rems.
+///
+/// The card is the theme's Preview card surface: popup fill, radius M,
+/// elevation M, and no visible edge (the theme's border widths are zero).
+/// Selection keeps its own ring in the focus color.
 pub fn render(
     node: &Node,
     bounds: Bounds<Pixels>,
@@ -29,11 +33,11 @@ pub fn render(
     editor: Option<&Editor>,
     cx: &mut Context<Canvas>,
 ) -> AnyElement {
-    let border = if chrome.selected || chrome.connect_target {
-        style::ACCENT
-    } else {
-        style::CARD_BORDER
-    };
+    let c = style::colors(cx);
+    let mut shadows = style::shadow_m(&c);
+    if chrome.selected || chrome.connect_target {
+        shadows.insert(0, style::ring(c.color_1));
+    }
     let card = div()
         .absolute()
         .left(bounds.origin.x)
@@ -43,36 +47,33 @@ pub fn render(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .rounded(rems(0.625))
-        .border_1()
-        .border_color(rgb(border))
-        .bg(rgb(style::CARD))
-        .shadow_md()
-        .text_size(rems(0.875))
-        .text_color(rgb(style::TEXT))
+        .rounded(len(radius::M))
+        .bg(c.popup)
+        .shadow(shadows)
+        .text_style(text::S)
+        .text_color(c.neutral_10)
         // Clicks inside the editor belong to its inputs, not to the canvas gestures.
         .when(editor.is_some(), |el| el.occlude());
 
     let card = match &node.kind {
-        NodeKind::Note => card.child(text_section(node, editor).flex_1()),
+        NodeKind::Note => card.child(text_section(node, editor, &c).flex_1()),
         NodeKind::Link { url, shot } => card
-            .child(shot_view(&node.id, shot, bounds, cx))
-            .child(link_footer(node, url, editor, cx)),
+            .child(shot_view(shot, bounds, &c))
+            .child(link_footer(node, url, matches!(shot, Shot::Failed { .. }), editor, &c, cx)),
     };
     card.into_any_element()
 }
 
-fn text_section(node: &Node, editor: Option<&Editor>) -> Div {
+fn text_section(node: &Node, editor: Option<&Editor>, c: &Colors) -> Div {
     let section = div().min_h_0().flex().flex_col();
     let Some(editor) = editor else {
         return section
-            .px(rems(0.875))
-            .py(rems(0.75))
-            .gap(rems(0.375))
-            .child(title_line(node))
+            .p(len(space::M))
+            .gap(len(space::XS))
+            .child(title_line(node, c))
             .when(!node.body.is_empty(), |el| {
                 el.child(
-                    div().flex_1().min_h_0().overflow_hidden().text_color(rgb(style::MUTED)).child(
+                    div().flex_1().min_h_0().overflow_hidden().text_color(c.neutral_7).child(
                         // Not selectable: a drag over the text must move the node.
                         TextView::markdown(SharedString::from(node.id.0.clone()), node.body.clone())
                             .selectable(false),
@@ -80,43 +81,55 @@ fn text_section(node: &Node, editor: Option<&Editor>) -> Div {
                 )
             });
     };
+    // The inline editor keeps its inputs chrome-less so the card does not
+    // change shape when editing starts; only its typography follows the theme.
     section
-        .p(rems(0.25))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(Input::new(&editor.title).appearance(false)))
+        .p(len(space::XXS))
+        // Text style goes on the inputs themselves: they set their own size.
         .child(
-            div()
-                .flex_1()
-                .min_h(rems(4.))
-                .child(Textarea::new(&editor.body).appearance(false).h(relative(1.))),
+            Input::new(&editor.title)
+                .appearance(false)
+                .text_style(text::M)
+                .font_weight(weight::MEDIUM),
+        )
+        .child(
+            div().flex_1().min_h(len(64.)).child(
+                Textarea::new(&editor.body)
+                    .appearance(false)
+                    .text_style(text::S)
+                    .h(relative(1.)),
+            ),
         )
 }
 
-fn title_line(node: &Node) -> Div {
+fn title_line(node: &Node, c: &Colors) -> Div {
     div()
         .flex_none()
         .truncate()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(rems(0.9375))
-        .when(node.title.trim().is_empty(), |el| el.text_color(rgb(style::MUTED)))
+        .text_style(text::M)
+        .font_weight(weight::MEDIUM)
+        .when(node.title.trim().is_empty(), |el| el.text_color(c.neutral_7))
         .child(display_title(node))
 }
 
-fn shot_view(id: &NodeId, shot: &Shot, bounds: Bounds<Pixels>, cx: &mut Context<Canvas>) -> Div {
+fn shot_view(shot: &Shot, bounds: Bounds<Pixels>, c: &Colors) -> Div {
+    // Rounded like the card: GPUI clips children to the card's rectangle, not its corners.
     let frame = div()
         .flex_1()
-        .min_h(rems(3.))
+        .min_h(len(48.))
         .w_full()
         .overflow_hidden()
-        .bg(rgb(style::SHOT_BACKDROP));
+        .rounded_t(len(radius::M))
+        .bg(c.neutral_3);
     let message = |el: Div| {
         el.flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(rems(0.5))
-            .p(rems(0.75))
-            .text_size(rems(0.8125))
-            .text_color(rgb(style::MUTED))
+            .gap(len(space::XS))
+            .p(len(space::S))
+            .text_style(text::XS)
+            .text_color(c.neutral_7)
     };
     match shot {
         Shot::Ready { path } => {
@@ -126,62 +139,94 @@ fn shot_view(id: &NodeId, shot: &Shot, bounds: Bounds<Pixels>, cx: &mut Context<
             frame.child(img(path.clone()).flex_none().w(width).h(width / SHOT_ASPECT))
         }
         Shot::Pending | Shot::Capturing => message(frame).child("Capturing page…"),
-        Shot::Failed { error } => {
-            let id = id.clone();
-            message(frame)
-                .child(
-                    div()
-                        .w_full()
-                        .line_clamp(3)
-                        .text_center()
-                        .text_color(rgb(style::DANGER))
-                        .child(format!("Capture failed: {error}")),
-                )
-                .child(button("retry", "Retry").on_click(cx.listener(
-                    move |canvas, _, window, cx| canvas.retry_capture(&id, window, cx),
-                )))
-        }
+        // Retry sits in the footer's action row: a themed button does not fit
+        // beside the message in a default-sized card.
+        Shot::Failed { error } => message(frame).child(
+            div()
+                .w_full()
+                .line_clamp(3)
+                .text_center()
+                .text_color(c.error)
+                .child(format!("Capture failed: {error}")),
+        ),
     }
 }
 
-fn link_footer(node: &Node, url: &str, editor: Option<&Editor>, cx: &mut Context<Canvas>) -> Div {
+fn link_footer(
+    node: &Node,
+    url: &str,
+    failed: bool,
+    editor: Option<&Editor>,
+    c: &Colors,
+    cx: &mut Context<Canvas>,
+) -> Div {
     let open_url = url.to_owned();
+    let id = node.id.clone();
     let host_row = div()
         .flex()
         .items_center()
-        .gap(rems(0.5))
-        .text_size(rems(0.75))
-        .text_color(rgb(style::MUTED))
+        .gap(len(space::XS))
+        .text_style(text::XS)
+        .text_color(c.neutral_7)
         .child(div().flex_1().truncate().child(host_of(url).to_owned()))
-        .child(button("open", "Open ↗").on_click(cx.listener(move |_, _, _, cx| {
-            cx.open_url(&open_url)
-        })));
+        .when(failed, |el| {
+            el.child(button("retry", "Retry", None, c).on_click(cx.listener(
+                move |canvas, _, window, cx| canvas.retry_capture(&id, window, cx),
+            )))
+        })
+        .child(button("open", "Open", Some(ICON_ARROW_UP_RIGHT), c).on_click(cx.listener(
+            move |_, _, _, cx| cx.open_url(&open_url),
+        )));
     div()
         .flex_none()
         .flex()
         .flex_col()
-        .border_t_1()
-        .border_color(rgb(style::CARD_BORDER))
-        .child(text_section(node, editor).when(editor.is_some(), |el| el.h(rems(8.))))
-        .child(host_row.px(rems(0.875)).pb(rems(0.625)))
+        .child(separator(c))
+        .child(text_section(node, editor, c).when(editor.is_some(), |el| el.h(len(128.))))
+        .child(host_row.px(len(space::M)).pb(len(space::M)))
 }
 
-fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
+/// The theme's horizontal Separator: an XXS-tall strip painting a 1px top edge.
+fn separator(c: &Colors) -> Div {
+    div().flex_none().h(len(space::XXS)).w_full().border_t_1().border_color(c.neutral_4)
+}
+
+/// The theme's secondary Button: neutral-3 fill (neutral-4-transparent on
+/// hover), Body S medium label, S/L padding, radius S, XS gap. A press moves
+/// it down by the theme's press distance.
+fn button(
+    id: &'static str,
+    label: &'static str,
+    icon: Option<&'static str>,
+    c: &Colors,
+) -> gpui::Stateful<Div> {
+    let hover = style::transparent(c.neutral_4);
     div()
         .id(id)
+        .relative()
         .flex_none()
-        .px(rems(0.5))
-        .py(rems(0.125))
-        .rounded(rems(0.375))
-        .border_1()
-        .border_color(rgb(style::CARD_BORDER))
-        .text_size(rems(0.75))
-        .text_color(rgb(style::TEXT))
+        .flex()
+        .items_center()
+        .gap(len(space::XS))
+        .px(len(space::L))
+        .py(len(space::S))
+        .rounded(len(radius::S))
+        .bg(c.neutral_3)
+        .text_style(text::S)
+        .font_weight(weight::MEDIUM)
+        .text_color(c.neutral_10)
+        .whitespace_nowrap()
         .cursor_pointer()
-        .hover(|el| el.bg(rgb(style::CARD_BORDER)))
+        .hover(move |el| el.bg(hover))
+        .active(|el| el.top(len(1.)))
         // A press on a button must not start a node drag on the canvas.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(label)
+        .when_some(icon, |el, path| {
+            el.child(
+                svg().path(path).flex_none().size(len(text::S.size)).text_color(c.neutral_10),
+            )
+        })
 }
 
 pub fn host_of(url: &str) -> &str {
@@ -192,7 +237,7 @@ pub fn host_of(url: &str) -> &str {
 /// The connect dot on the right edge and the resize grip in the bottom-right
 /// corner. Drawn in screen pixels above the nodes so they keep a constant size
 /// and the dot is not clipped by the card.
-pub fn handles(bounds: Bounds<Pixels>) -> impl IntoElement {
+pub fn handles(bounds: Bounds<Pixels>, c: &Colors) -> impl IntoElement {
     let r = px(CONNECT_HANDLE_RADIUS);
     let grip = px(RESIZE_HANDLE);
     let right = bounds.origin.x + bounds.size.width;
@@ -206,8 +251,8 @@ pub fn handles(bounds: Bounds<Pixels>) -> impl IntoElement {
                 .size(r * 2.)
                 .rounded_full()
                 .border_2()
-                .border_color(rgb(style::BACKGROUND))
-                .bg(rgb(style::ACCENT)),
+                .border_color(c.neutral_1)
+                .bg(c.color_1),
         )
         .child(
             div()
@@ -218,7 +263,7 @@ pub fn handles(bounds: Bounds<Pixels>) -> impl IntoElement {
                 .border_r_2()
                 .border_b_2()
                 .rounded_br(px(5.))
-                .border_color(rgb(style::MUTED)),
+                .border_color(c.neutral_7),
         )
 }
 

@@ -55,7 +55,7 @@ fn full_session() {
 
     let init = s.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}}));
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(init["result"]["serverInfo"]["name"], "secondbrain");
+    assert_eq!(init["result"]["serverInfo"]["name"], "brainstorm");
     assert!(init["result"]["capabilities"]["tools"].is_object());
     writeln!(s.stdin, "{}", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).unwrap();
 

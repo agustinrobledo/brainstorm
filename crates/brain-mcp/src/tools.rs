@@ -66,7 +66,7 @@ impl Registry {
         let near = json!({"type": "string", "description": "Node id to place the new node beside (to its right). Use the main node it relates to."});
         Self {
             tools: vec![
-                tool("search", "Search the user's second brain (titles, bodies, urls). Always search before creating a node so you extend existing ideas instead of duplicating them.",
+                tool("search", "Search the user's Brainstorm canvas (titles, bodies, urls). Always search before creating a node so you extend existing ideas instead of duplicating them.",
                     json!({"type": "object", "properties": {
                         "query": {"type": "string"},
                         "limit": {"type": "integer", "default": 20}
