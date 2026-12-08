@@ -53,6 +53,7 @@ mod tests {
     fn node(kind: NodeKind) -> Node {
         Node {
             id: brain_core::NodeId::new(),
+            board: Default::default(),
             kind,
             title: String::new(),
             body: String::new(),

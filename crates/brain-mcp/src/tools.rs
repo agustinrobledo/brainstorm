@@ -1,6 +1,6 @@
 use crate::Ctx;
 use anyhow::{Context as _, Result, bail};
-use brain_core::{FILE_SIZE, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Shot, group_rect_around};
+use brain_core::{Board, BoardId, Edge, FILE_SIZE, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Shot, group_rect_around};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -63,32 +63,46 @@ impl Registry {
                 "label": {"type": "string", "description": "Short relation, e.g. 'depends on', 'contradicts', 'example of'."}
             }, "required": ["id"]}
         });
-        let near = json!({"type": "string", "description": "Node id to place the new node beside, in free space (it prefers the right). Use the main node it relates to."});
+        let near = json!({"type": "string", "description": "Node id to place the new node beside, in free space (it prefers the right). Use the main node it relates to. The new node goes on that node's board."});
+        let board = json!({"type": "string", "description": "Board name (case-insensitive) or id. Omit to use the board the user has open in the app. Ignored when `near` is given."});
         Self {
             tools: vec![
-                tool("search", "Search the user's Brainstorm canvas (titles, bodies, urls). Always search before creating a node so you extend existing ideas instead of duplicating them.",
+                tool("search", "Search the user's Brainstorm canvas across all boards (titles, bodies, urls, paths). Every word must match the start of a word in the node, accents ignored; titles rank first. The snippet marks matches in **bold**. Always search before creating a node so you extend existing ideas instead of duplicating them.",
                     json!({"type": "object", "properties": {
                         "query": {"type": "string"},
                         "limit": {"type": "integer", "default": 20}
                     }, "required": ["query"]}), search),
-                tool("get_node", "Read one node in full (complete markdown body) plus its neighbors: id, title, edge label and direction (out = this node points at it, in = it points at this node).",
+                tool("get_node", "Read one node on any board in full (complete markdown body) plus its neighbors: id, title, edge label and direction (out = this node points at it, in = it points at this node). `via: \"mention\"` marks an edge made by a `[[Title]]` in the body.",
                     json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}), get_node),
-                tool("list_nodes", "The map of the brain: every node (id, kind, title) and every edge. Call this first in a session to learn what exists and what to link new ideas to.",
-                    json!({"type": "object", "properties": {}}), list_nodes),
-                tool("create_note", "Add a note to the canvas. Keep notes atomic: one idea per note, a specific title that states the idea, a short markdown body. The body is markdown: fenced code blocks render as code and `- [ ]` / `- [x]` items render as a clickable checklist. Connect it to related notes with connect_to (labelled edges) instead of cramming ideas together. Search first to avoid duplicates.",
+                tool("list_nodes", "The map of one board: every node (id, kind, title) and every edge on it. Defaults to the board the user has open in the app. Call this first in a session to learn what exists and what to link new ideas to.",
+                    json!({"type": "object", "properties": {"board": board.clone()}}), list_nodes),
+                tool("list_boards", "Every board (a separate canvas): id, name, node count, and which one the user has open in the app (`active`). New nodes go on the active board unless you pass `board`.",
+                    json!({"type": "object", "properties": {}}), list_boards),
+                tool("create_board", "Create a new, empty board. It does not switch the board the user has open; pass its name as `board` to add nodes to it.",
+                    json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}), create_board),
+                tool(
+                    "create_note",
+                    concat!(
+                        "Add a note to the canvas. Keep notes atomic: one idea per note, a specific title that states the idea, a short markdown body. ",
+                        "The body is markdown: fenced code blocks render as code and `- [ ]` / `- [x]` items render as a clickable checklist. ",
+                        "Writing `[[Exact Title]]` in the body links this note to the node with that title on the same board automatically. ",
+                        "Connect it to related notes with connect_to (labelled edges) instead of cramming ideas together. Search first to avoid duplicates."
+                    ),
                     json!({"type": "object", "properties": {
                         "title": {"type": "string"},
                         "body": {"type": "string", "description": "Markdown."},
                         "connect_to": connect_to.clone(),
-                        "near": near.clone()
+                        "near": near.clone(),
+                        "board": board.clone()
                     }, "required": ["title", "body"]}), create_note),
                 tool("add_link", "Save a web page as a link node. The page screenshot is captured in the background and the title is fetched automatically. Put why it matters in `note` (markdown), and connect it to the ideas it supports.",
                     json!({"type": "object", "properties": {
                         "url": {"type": "string"},
                         "title": {"type": "string", "description": "Optional. Omit to use the page's own title."},
                         "note": {"type": "string", "description": "Markdown annotation: what this page says and why it is here."},
-                        "connect_to": connect_to,
-                        "near": near
+                        "connect_to": connect_to.clone(),
+                        "near": near.clone(),
+                        "board": board.clone()
                     }, "required": ["url"]}), add_link),
                 tool("add_image", "Add an image to the canvas. Pass exactly one of `url` (downloaded in the background) or `path` (a local image file, copied into the brain). `title` is an optional caption.",
                     json!({"type": "object", "properties": {
@@ -96,28 +110,31 @@ impl Registry {
                         "path": {"type": "string", "description": "Absolute path of a local image file (png, jpg, gif, webp)."},
                         "title": {"type": "string", "description": "Optional caption."},
                         "connect_to": connect_to.clone(),
-                        "near": near.clone()
+                        "near": near.clone(),
+                        "board": board.clone()
                     }}), add_image),
                 tool("add_file", "Reference a file on disk as a file node. The file is never copied. A Quick Look thumbnail is generated in the background when macOS has one.",
                     json!({"type": "object", "properties": {
                         "path": {"type": "string", "description": "Absolute path of the file."},
                         "title": {"type": "string", "description": "Optional. Defaults to the file name."},
-                        "connect_to": connect_to.clone(),
-                        "near": near.clone()
+                        "connect_to": connect_to,
+                        "near": near,
+                        "board": board.clone()
                     }, "required": ["path"]}), add_file),
-                tool("create_group", "Frame existing nodes in a titled group, like Cmd+G in the app. The group is sized to enclose the given nodes. A group contains every node that lies fully inside it.",
+                tool("create_group", "Frame existing nodes in a titled group, like Cmd+G in the app. The group is sized to enclose the given nodes and goes on their board; they must all be on one board. A group contains every node that lies fully inside it.",
                     json!({"type": "object", "properties": {
                         "title": {"type": "string"},
-                        "node_ids": {"type": "array", "items": {"type": "string"}, "description": "Nodes to enclose. At least one."}
+                        "node_ids": {"type": "array", "items": {"type": "string"}, "description": "Nodes to enclose. At least one."},
+                        "board": {"type": "string", "description": "Board name (case-insensitive) or id the nodes must be on. Optional: defaults to the nodes' board."}
                     }, "required": ["title", "node_ids"]}), create_group),
-                tool("update_node", "Edit a node. `body` replaces the whole body; `append` adds a new paragraph to the end (prefer it when extending an existing note).",
+                tool("update_node", "Edit a node on any board. `body` replaces the whole body; `append` adds a new paragraph to the end (prefer it when extending an existing note). Writing `[[Exact Title]]` in the body links to the node with that title on the same board automatically; removing it removes that edge.",
                     json!({"type": "object", "properties": {
                         "id": {"type": "string"},
                         "title": {"type": "string"},
                         "body": {"type": "string"},
                         "append": {"type": "string"}
                     }, "required": ["id"]}), update_node),
-                tool("connect", "Link two existing nodes with an optional label describing the relation. Connecting an existing pair updates the label.",
+                tool("connect", "Link two existing nodes on the same board with an optional label describing the relation. Connecting an existing pair updates the label (and turns a mention edge into a drawn one).",
                     json!({"type": "object", "properties": {
                         "from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}
                     }, "required": ["from", "to"]}), connect),
@@ -141,6 +158,7 @@ struct Placement {
     #[serde(default)]
     connect_to: Vec<Link>,
     near: Option<String>,
+    board: Option<String>,
 }
 
 fn nid(s: &str) -> NodeId {
@@ -151,7 +169,33 @@ fn require(ctx: &Ctx, id: &str) -> Result<Node> {
     ctx.store.node(&nid(id))?.with_context(|| format!("node {id} not found"))
 }
 
-fn snippet(body: &str) -> String {
+fn resolve_board(ctx: &Ctx, key: &str) -> Result<BoardId> {
+    let key = key.trim();
+    let boards = ctx.store.boards()?;
+    boards
+        .iter()
+        .find(|b| b.id.0 == key)
+        .or_else(|| boards.iter().find(|b| b.name.to_lowercase() == key.to_lowercase()))
+        .map(|b| b.id.clone())
+        .with_context(|| {
+            let names: Vec<&str> = boards.iter().map(|b| b.name.as_str()).collect();
+            format!("board {key:?} not found (boards: {})", names.join(", "))
+        })
+}
+
+fn use_board_arg(ctx: &mut Ctx, key: Option<&str>) -> Result<()> {
+    if let Some(key) = key {
+        let board = resolve_board(ctx, key)?;
+        ctx.store.use_board(&board)?;
+    }
+    Ok(())
+}
+
+fn board_name<'a>(boards: &'a [Board], id: &BoardId) -> Option<&'a str> {
+    boards.iter().find(|b| &b.id == id).map(|b| b.name.as_str())
+}
+
+fn preview_text(body: &str) -> String {
     let s: String = body.chars().take(200).collect();
     if body.chars().count() > 200 { format!("{s}...") } else { s }
 }
@@ -167,9 +211,17 @@ fn kind_source(n: &Node) -> (&'static str, Option<String>) {
     }
 }
 
-fn brief(n: &Node) -> Value {
+fn brief(boards: &[Board], n: &Node) -> Value {
     let (kind, source) = kind_source(n);
-    json!({"id": n.id, "kind": kind, "title": n.title, "source": source})
+    json!({"id": n.id, "kind": kind, "title": n.title, "source": source, "board": board_name(boards, &n.board)})
+}
+
+fn edge(e: &Edge) -> Value {
+    let mut v = json!({"from": e.from, "to": e.to, "label": e.label});
+    if e.mention {
+        v["via"] = json!("mention");
+    }
+    v
 }
 
 fn preview(shot: &Shot) -> &'static str {
@@ -182,26 +234,40 @@ fn preview(shot: &Shot) -> &'static str {
 }
 
 fn full(ctx: &Ctx, n: &Node) -> Result<Value> {
-    let mut v = brief(n);
+    let mut v = brief(&ctx.store.boards()?, n);
     v["body"] = json!(n.body);
     match &n.kind {
         NodeKind::Link { shot, .. } | NodeKind::Image { shot, .. } | NodeKind::File { shot, .. } => {
             v["preview"] = json!(preview(shot));
         }
-        NodeKind::Group => v["children"] = json!(ctx.store.graph()?.nodes.iter().filter(|c| n.frames(c)).map(|c| &c.id).collect::<Vec<_>>()),
+        NodeKind::Group => v["children"] = json!(ctx.store.graph_of(&n.board)?.nodes.iter().filter(|c| n.frames(c)).map(|c| &c.id).collect::<Vec<_>>()),
         NodeKind::Note => {}
     }
     Ok(v)
 }
 
-/// Free space beside `near`, preferring its right; `None` lets the Store pick free space.
-fn position(ctx: &Ctx, near: Option<&str>, size: (f32, f32)) -> Result<Option<(f32, f32)>> {
-    near.map(|id| ctx.store.free_spot_near(&nid(id), size)).transpose()
+fn place(ctx: &mut Ctx, p: &Placement, size: (f32, f32)) -> Result<Option<(f32, f32)>> {
+    let at = match &p.near {
+        Some(id) => {
+            let anchor = require(ctx, id)?;
+            ctx.store.use_board(&anchor.board)?;
+            Some(ctx.store.free_spot_near(&anchor.id, size)?)
+        }
+        None => {
+            use_board_arg(ctx, p.board.as_deref())?;
+            None
+        }
+    };
+    for l in &p.connect_to {
+        if &require(ctx, &l.id)?.board != ctx.store.board() {
+            bail!("node {} is on another board; nodes can only connect within one board", l.id);
+        }
+    }
+    Ok(at)
 }
 
 fn attach(ctx: &Ctx, node: &Node, links: &[Link]) -> Result<()> {
     for l in links {
-        require(ctx, &l.id)?;
         ctx.store.connect(&node.id, &nid(&l.id), l.label.as_deref())?;
     }
     Ok(())
@@ -215,11 +281,16 @@ struct SearchArgs {
 
 fn search(ctx: &mut Ctx, a: SearchArgs) -> Result<Value> {
     let hits = ctx.store.search(&a.query, a.limit.unwrap_or(20))?;
+    let boards = ctx.store.boards()?;
     Ok(Value::Array(
         hits.iter()
-            .map(|n| {
-                let mut v = brief(n);
-                v["snippet"] = json!(snippet(&n.body));
+            .map(|h| {
+                let mut v = brief(&boards, &h.node);
+                v["snippet"] = json!(if h.snippet.is_empty() {
+                    preview_text(&h.node.body)
+                } else {
+                    h.snippet.replace([brain_core::MATCH_START, brain_core::MATCH_END], "**")
+                });
                 v
             })
             .collect(),
@@ -233,6 +304,7 @@ struct IdArgs {
 
 fn get_node(ctx: &mut Ctx, a: IdArgs) -> Result<Value> {
     let node = require(ctx, &a.id)?;
+    ctx.store.use_board(&node.board)?;
     let graph = ctx.store.graph()?;
     let title_of = |id: &NodeId| graph.nodes.iter().find(|n| &n.id == id).map(|n| n.title.clone());
     let neighbors: Vec<Value> = graph
@@ -246,7 +318,11 @@ fn get_node(ctx: &mut Ctx, a: IdArgs) -> Result<Value> {
             } else {
                 return None;
             };
-            Some(json!({"id": other, "title": title_of(other), "label": e.label, "direction": dir}))
+            let mut v = json!({"id": other, "title": title_of(other), "label": e.label, "direction": dir});
+            if e.mention {
+                v["via"] = json!("mention");
+            }
+            Some(v)
         })
         .collect();
     let mut v = full(ctx, &node)?;
@@ -254,12 +330,47 @@ fn get_node(ctx: &mut Ctx, a: IdArgs) -> Result<Value> {
     Ok(v)
 }
 
-fn list_nodes(ctx: &mut Ctx, _: Value) -> Result<Value> {
+#[derive(Deserialize)]
+struct BoardArg {
+    board: Option<String>,
+}
+
+fn list_nodes(ctx: &mut Ctx, a: BoardArg) -> Result<Value> {
+    use_board_arg(ctx, a.board.as_deref())?;
+    let boards = ctx.store.boards()?;
     let g = ctx.store.graph()?;
     Ok(json!({
-        "nodes": g.nodes.iter().map(brief).collect::<Vec<_>>(),
-        "edges": g.edges.iter().map(|e| json!({"from": e.from, "to": e.to, "label": e.label})).collect::<Vec<_>>(),
+        "board": board_name(&boards, ctx.store.board()),
+        "nodes": g.nodes.iter().map(|n| brief(&boards, n)).collect::<Vec<_>>(),
+        "edges": g.edges.iter().map(edge).collect::<Vec<_>>(),
     }))
+}
+
+fn list_boards(ctx: &mut Ctx, _: Value) -> Result<Value> {
+    let active = ctx.store.active_board()?;
+    let boards = ctx.store.boards()?;
+    let rows = boards
+        .iter()
+        .map(|b| Ok(json!({"id": b.id, "name": b.name, "nodes": ctx.store.board_size(&b.id)?, "active": b.id == active})))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Value::Array(rows))
+}
+
+#[derive(Deserialize)]
+struct CreateBoard {
+    name: String,
+}
+
+fn create_board(ctx: &mut Ctx, a: CreateBoard) -> Result<Value> {
+    let name = a.name.trim();
+    if name.is_empty() {
+        bail!("name is empty");
+    }
+    if ctx.store.boards()?.iter().any(|b| b.name.to_lowercase() == name.to_lowercase()) {
+        bail!("a board named {name:?} already exists");
+    }
+    let board = ctx.store.create_board(name)?;
+    Ok(json!({"id": board.id, "name": board.name, "active": false}))
 }
 
 #[derive(Deserialize)]
@@ -271,10 +382,7 @@ struct CreateNote {
 }
 
 fn create_note(ctx: &mut Ctx, a: CreateNote) -> Result<Value> {
-    let at = position(ctx, a.place.near.as_deref(), NOTE_SIZE)?;
-    for l in &a.place.connect_to {
-        require(ctx, &l.id)?;
-    }
+    let at = place(ctx, &a.place, NOTE_SIZE)?;
     let node = ctx.store.create_note(&a.title, &a.body, at)?;
     attach(ctx, &node, &a.place.connect_to)?;
     full(ctx, &node)
@@ -290,10 +398,7 @@ struct AddLink {
 }
 
 fn add_link(ctx: &mut Ctx, a: AddLink) -> Result<Value> {
-    let at = position(ctx, a.place.near.as_deref(), LINK_SIZE)?;
-    for l in &a.place.connect_to {
-        require(ctx, &l.id)?;
-    }
+    let at = place(ctx, &a.place, LINK_SIZE)?;
     let node = ctx.store.create_link(&a.url, a.title.as_deref(), a.note.as_deref().unwrap_or(""), at)?;
     attach(ctx, &node, &a.place.connect_to)?;
     spawn_capture(ctx);
@@ -327,18 +432,18 @@ struct AddImage {
 }
 
 fn add_image(ctx: &mut Ctx, a: AddImage) -> Result<Value> {
-    let at = position(ctx, a.place.near.as_deref(), IMAGE_SIZE)?;
-    for l in &a.place.connect_to {
-        require(ctx, &l.id)?;
+    if a.url.is_some() == a.path.is_some() {
+        bail!("pass exactly one of url or path");
     }
+    let at = place(ctx, &a.place, IMAGE_SIZE)?;
     let (node, downloads) = match (&a.url, &a.path) {
-        (Some(url), None) => (ctx.store.create_image_url(url, at)?, true),
+        (Some(url), _) => (ctx.store.create_image_url(url, at)?, true),
         (None, Some(path)) => {
             let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).context("path has no file extension")?;
             let bytes = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
             (ctx.store.create_image(&bytes, ext, at)?, false)
         }
-        _ => bail!("pass exactly one of url or path"),
+        (None, None) => unreachable!("checked above"),
     };
     let node = retitle(ctx, node, a.title.as_deref())?;
     attach(ctx, &node, &a.place.connect_to)?;
@@ -357,10 +462,7 @@ struct AddFile {
 }
 
 fn add_file(ctx: &mut Ctx, a: AddFile) -> Result<Value> {
-    let at = position(ctx, a.place.near.as_deref(), FILE_SIZE)?;
-    for l in &a.place.connect_to {
-        require(ctx, &l.id)?;
-    }
+    let at = place(ctx, &a.place, FILE_SIZE)?;
     let node = ctx.store.create_file(std::path::Path::new(&a.path), at)?;
     let node = retitle(ctx, node, a.title.as_deref())?;
     attach(ctx, &node, &a.place.connect_to)?;
@@ -372,10 +474,21 @@ fn add_file(ctx: &mut Ctx, a: AddFile) -> Result<Value> {
 struct CreateGroup {
     title: String,
     node_ids: Vec<String>,
+    board: Option<String>,
 }
 
 fn create_group(ctx: &mut Ctx, a: CreateGroup) -> Result<Value> {
-    let rects = a.node_ids.iter().map(|id| Ok(require(ctx, id)?.rect)).collect::<Result<Vec<_>>>()?;
+    let nodes = a.node_ids.iter().map(|id| require(ctx, id)).collect::<Result<Vec<_>>>()?;
+    let first = nodes.first().context("node_ids is empty")?;
+    let board = match &a.board {
+        Some(key) => resolve_board(ctx, key)?,
+        None => first.board.clone(),
+    };
+    if let Some(n) = nodes.iter().find(|n| n.board != board) {
+        bail!("node {} is on another board; a group frames nodes on one board", n.id);
+    }
+    ctx.store.use_board(&board)?;
+    let rects: Vec<_> = nodes.iter().map(|n| n.rect).collect();
     let rect = group_rect_around(&rects).context("node_ids is empty")?;
     let node = ctx.store.create_group(&a.title, rect)?;
     full(ctx, &node)
@@ -401,6 +514,7 @@ fn update_node(ctx: &mut Ctx, a: UpdateNode) -> Result<Value> {
         (None, None) => None,
     };
     ctx.store.update_text(&node.id, a.title.as_deref(), body.as_deref())?;
+    ctx.store.use_board(&node.board)?;
     full(ctx, &require(ctx, &a.id)?)
 }
 

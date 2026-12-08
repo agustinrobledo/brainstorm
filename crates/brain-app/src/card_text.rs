@@ -225,7 +225,11 @@ fn collect_inlines(node: &Node, marks: Marks, out: &mut Vec<Span>) {
         }
     };
     match node {
-        Node::Text(t) => push(&t.value, marks),
+        Node::Text(t) => {
+            for (text, linked) in wiki_links(&t.value) {
+                push(text, Marks { link: marks.link || linked, ..marks });
+            }
+        }
         Node::InlineCode(t) => push(&t.value, Marks { code: true, ..marks }),
         Node::Break(_) => push(" ", marks),
         Node::Html(t) => push(&t.value, marks),
@@ -234,6 +238,29 @@ fn collect_inlines(node: &Node, marks: Marks, out: &mut Vec<Span>) {
         Node::Link(_) => recurse(node, Marks { link: true, ..marks }, out),
         _ => recurse(node, marks, out),
     }
+}
+
+fn wiki_links(text: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let (mut plain, mut at) = (0, 0);
+    while let Some(start) = text[at..].find("[[").map(|i| at + i) {
+        let Some(end) = text[start + 2..].find("]]").map(|i| start + 2 + i) else { break };
+        let inner = &text[start + 2..end];
+        let shown = inner.split_once('|').map_or(inner, |(_, alias)| alias).trim();
+        if shown.is_empty() || inner.contains("[[") {
+            at = start + 2;
+            continue;
+        }
+        if plain < start {
+            out.push((&text[plain..start], false));
+        }
+        out.push((shown, true));
+        (plain, at) = (end + 2, end + 2);
+    }
+    if plain < text.len() || out.is_empty() {
+        out.push((&text[plain..], false));
+    }
+    out
 }
 
 fn recurse(node: &Node, marks: Marks, out: &mut Vec<Span>) {
@@ -846,6 +873,19 @@ mod tests {
             vec![block(BlockKind::Paragraph, vec![span("docs", link)])]
         );
         assert_eq!(parse(""), vec![]);
+    }
+
+    #[test]
+    fn wiki_links_show_their_title_or_alias_as_a_link() {
+        let link = Marks { link: true, ..Marks::default() };
+        assert_eq!(
+            parse("See [[Rust]] and [[GPUI|the ui]]."),
+            vec![block(
+                BlockKind::Paragraph,
+                vec![span("See ", Marks::default()), span("Rust", link), span(" and ", Marks::default()), span("the ui", link), span(".", Marks::default())]
+            )]
+        );
+        assert_eq!(parse("[[ ]] stays"), vec![block(BlockKind::Paragraph, vec![span("[[ ]] stays", Marks::default())])]);
     }
 
     #[test]

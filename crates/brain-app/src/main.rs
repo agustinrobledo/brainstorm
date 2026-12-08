@@ -1,11 +1,13 @@
 mod block_editor;
 mod blocks;
+mod boards;
 mod bottom_bar;
 mod card_text;
 mod camera;
 mod canvas;
 mod edges;
 mod editor;
+mod history;
 mod interaction;
 mod kind;
 mod node_view;

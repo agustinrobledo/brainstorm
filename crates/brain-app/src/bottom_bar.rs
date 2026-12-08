@@ -34,6 +34,8 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             ("Move a block", &["⌘", "Shift", "↑↓"]),
             ("Stop editing", &["Esc"]),
             ("Delete selection", &["⌫"]),
+            ("Undo", &["⌘", "Z"]),
+            ("Redo", &["⌘", "Shift", "Z"]),
         ],
     ),
     (
@@ -43,13 +45,16 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             ("Select an area", &["Drag empty space"]),
             ("Select all", &["⌘", "A"]),
             ("Connect two nodes", &["⌘", "L"]),
+            ("Link from a note", &["[[Title]]"]),
+            ("Label a connection", &["Double-click line"]),
             ("Group the selection", &["⌘", "G"]),
         ],
     ),
     (
         "Navigate",
         &[
-            ("Jump to a node", &["⌘", "K"]),
+            ("Search every board", &["⌘", "K"]),
+            ("Switch board", &["⌘", "1–9"]),
             ("Pan", &["Space", "Drag"]),
             ("Zoom", &["⌘", "Scroll"]),
             ("Fit everything", &["⌘", "0"]),
