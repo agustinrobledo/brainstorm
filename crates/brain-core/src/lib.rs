@@ -11,6 +11,12 @@ pub fn image_aspect(path: &Path) -> Option<f32> {
     imagesize::size(path).ok().and_then(store::aspect_of)
 }
 
+/// Width and height in pixels of the picture at `path`, read from its header.
+pub fn image_size(path: &Path) -> Option<(f32, f32)> {
+    let size = imagesize::size(path).ok()?;
+    (size.width > 0 && size.height > 0).then(|| (size.width as f32, size.height as f32))
+}
+
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -135,6 +141,8 @@ pub struct Node {
     pub rect: Rect,
     pub created_at: i64,
     pub updated_at: i64,
+    /// A note's picture above its title: a file in the brain's `shots/`.
+    pub cover: Option<PathBuf>,
 }
 
 impl Node {
@@ -327,7 +335,7 @@ mod tests {
 
     fn node(id: &str, kind: NodeKind, rect: Rect) -> Node {
         let id = NodeId(id.into());
-        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0 }
+        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0, cover: None }
     }
 
     #[test]

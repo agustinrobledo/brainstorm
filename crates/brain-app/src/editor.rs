@@ -44,7 +44,11 @@ impl Editor {
                 .placeholder(if in_body { "Untitled" } else { "Title" })
                 .default_value(node.title.clone())
         });
-        let body = cx.new(|cx| BlockEditor::new(&node.body, in_body.then(|| title.clone()), window, cx));
+        let body = cx.new(|cx| {
+            let mut blocks = BlockEditor::new(&node.body, in_body.then(|| title.clone()), window, cx);
+            blocks.set_cover(node.cover.as_deref(), cx);
+            blocks
+        });
         let _subscriptions = [
             cx.subscribe_in(&title, window, move |canvas, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => canvas.editor_changed(Field::Title, window, cx),
@@ -57,6 +61,9 @@ impl Editor {
                     BlockEditorEvent::TitleChanged => Field::Title,
                     BlockEditorEvent::AddImages { after, images } => {
                         return canvas.add_body_images(*after, images, window, cx);
+                    }
+                    BlockEditorEvent::SetCover(picture) => {
+                        return canvas.set_cover(picture.as_deref(), window, cx);
                     }
                     BlockEditorEvent::OpenLink { title, label, bounds } => {
                         let ghost = crate::trip::Ghost { label: label.clone(), from: *bounds };
@@ -102,6 +109,7 @@ impl Editor {
 
     /// Adopts another process's edit of a field the user has not touched.
     pub fn adopt_foreign(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Canvas>) {
+        self.body.update(cx, |blocks, cx| blocks.set_cover(node.cover.as_deref(), cx));
         if !self.dirty_title && self.title.read(cx).value() != node.title {
             self.title.update(cx, |s, cx| s.set_value(node.title.clone(), window, cx));
         }
