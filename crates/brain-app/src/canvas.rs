@@ -14,6 +14,7 @@ use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
 use crate::bottom_bar;
+use crate::think::{self, Ask, Lens, Source, Thinker, Thought};
 use crate::top_bar;
 use crate::zen::{self, Exit, Zen};
 use crate::style::{self, Typography as _, len, radius, space, text};
@@ -21,11 +22,11 @@ use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
     Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Rect,
-    Store, group_rect_around, run_capture_worker,
+    Store, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, PinchEvent, Pixels, PlatformInput, Point, Render, ScrollEvent, Styled as _,
     Task, Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
@@ -45,6 +46,7 @@ actions!(
         EditSelected,
         ConnectSelected,
         GroupSelected,
+        ThinkAboutSelection,
         PasteClipboard,
         FitAll,
         TogglePalette,
@@ -61,6 +63,25 @@ const DRAG_THRESHOLD: f32 = 3.0;
 const GRID_STEP: f32 = 24.0;
 /// Clear space between nodes created side by side from one drop.
 const FILE_ROW_GAP: f32 = 40.0;
+/// Past this many sources the new notes sit by the selection without edges.
+const MAX_EDGE_SOURCES: usize = 4;
+const FAILURE_SHOWN: Duration = Duration::from_secs(6);
+
+/// Where a request to Claude is. Only one runs at a time.
+pub enum Thinking {
+    Idle,
+    /// The lens menu is open.
+    Choosing,
+    Running { board: BoardId, anchor: Rect, sources: Vec<NodeId> },
+    Failed(String),
+}
+
+impl Thinking {
+    /// Whether Claude is running over the card `id`.
+    pub fn reads(&self, id: &NodeId) -> bool {
+        matches!(self, Thinking::Running { sources, .. } if sources.contains(id))
+    }
+}
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -70,6 +91,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
         KeyBinding::new("cmd-l", ConnectSelected, Some(CONTEXT)),
         KeyBinding::new("cmd-g", GroupSelected, Some(CONTEXT)),
+        KeyBinding::new("cmd-j", ThinkAboutSelection, Some(CONTEXT)),
         KeyBinding::new("cmd-v", PasteClipboard, Some(CONTEXT)),
         KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
@@ -109,6 +131,12 @@ pub struct Canvas {
     zen: Zen,
     palette: Option<Palette>,
     shortcuts_open: bool,
+    thinking: Thinking,
+    thinker: Thinker,
+    /// Clears `Thinking::Failed`; replaced with each failure so an old one cannot cut a new one short.
+    failure_timer: Option<Task<()>>,
+    ask_shown: bool,
+    ask_appearance: usize,
     capture_running: Arc<AtomicBool>,
     focus: FocusHandle,
 }
@@ -181,6 +209,11 @@ impl Canvas {
             zen: Zen::Closed,
             palette: None,
             shortcuts_open: false,
+            thinking: Thinking::Idle,
+            ask_shown: false,
+            ask_appearance: 0,
+            thinker: Arc::new(think::claude),
+            failure_timer: None,
             capture_running: Arc::new(AtomicBool::new(false)),
             focus,
         };
@@ -928,6 +961,8 @@ impl Canvas {
             cx.notify();
         } else if !matches!(self.board_menu, Menu::Closed) {
             self.set_board_menu(Menu::Closed, window, cx);
+        } else if matches!(self.thinking, Thinking::Choosing) {
+            self.close_lens_menu(cx);
         } else if self.palette.is_some() {
             self.close_palette(window, cx);
         } else if self.shortcuts_open {
@@ -1002,6 +1037,150 @@ impl Canvas {
             self.adopt(created, window, cx);
             self.start_editing(&group, window, cx);
         }
+    }
+
+    fn think_about_selection(&mut self, _: &ThinkAboutSelection, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_lens_menu(cx);
+    }
+
+    /// Opens the lens menu over a non-empty selection; a second call closes it.
+    /// Does nothing while a request is running or a field has the keyboard,
+    /// and with nothing selected.
+    pub fn toggle_lens_menu(&mut self, cx: &mut Context<Self>) {
+        if self.editing.is_some()
+            || self.typing_in_field()
+            || self.selection.is_empty()
+            || matches!(self.thinking, Thinking::Running { .. })
+        {
+            return;
+        }
+        self.thinking = match self.thinking {
+            Thinking::Choosing => Thinking::Idle,
+            _ => Thinking::Choosing,
+        };
+        self.failure_timer = None;
+        cx.notify();
+    }
+
+    pub fn close_lens_menu(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.thinking, Thinking::Choosing) {
+            self.thinking = Thinking::Idle;
+            cx.notify();
+        }
+    }
+
+    /// Runs `lens` over the selection in the background; the answer lands in `thought`.
+    pub fn think(&mut self, lens: Lens, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.thinking, Thinking::Choosing) {
+            return;
+        }
+        self.thinking = Thinking::Idle;
+        let ids = drag_set(&self.graph.nodes, &self.selection);
+        let sources: Vec<&Node> =
+            self.graph.nodes.iter().filter(|n| ids.contains(&n.id) && n.kind != NodeKind::Group).collect();
+        let selected: Vec<Rect> =
+            self.graph.nodes.iter().filter(|n| self.selection.contains(&n.id)).map(|n| n.rect).collect();
+        let Some(anchor) = group_rect_around(&selected).filter(|_| !sources.is_empty()) else {
+            return cx.notify();
+        };
+        let ask = Ask {
+            lens,
+            sources: sources
+                .iter()
+                .map(|n| Source {
+                    title: n.title.clone(),
+                    body: n.body.clone(),
+                    link: match &n.kind {
+                        NodeKind::Link { url, .. } => Some(url.clone()),
+                        NodeKind::Image { url, .. } => url.clone(),
+                        NodeKind::File { path, .. } => Some(path.display().to_string()),
+                        NodeKind::Note | NodeKind::Group => None,
+                    },
+                })
+                .collect(),
+        };
+        self.thinking = Thinking::Running {
+            board: self.store.board().clone(),
+            anchor,
+            sources: sources.iter().map(|n| n.id.clone()).collect(),
+        };
+        let thinker = self.thinker.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = cx.background_executor().spawn(async move { thinker(&ask) }).await;
+            this.update_in(cx, |this, window, cx| this.thought(answer, window, cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// What Claude said: new notes beside the selection as one undo step, or a
+    /// message in the bottom bar.
+    fn thought(&mut self, answer: Result<Vec<Thought>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Thinking::Running { board, anchor, sources, .. } =
+            std::mem::replace(&mut self.thinking, Thinking::Idle)
+        else {
+            return;
+        };
+        let placed = answer.and_then(|thoughts| {
+            let sizes = thought_sizes(&thoughts, sources.len(), window, cx);
+            if &board == self.store.board() {
+                let mut error = None;
+                let created = self.record(&sources, window, cx, |store| {
+                    place(store, anchor, &thoughts, &sizes, &sources).inspect_err(|e| error = Some(format!("{e:#}")))
+                        .or(Ok(Vec::new()))
+                });
+                return match error {
+                    Some(e) => Err(anyhow::anyhow!(e)),
+                    None => Ok(created),
+                };
+            }
+            // The user left the board meanwhile: write there so nothing is lost.
+            let mut store = Store::open(self.store.dir())?;
+            store.use_board(&board)?;
+            place(&store, anchor, &thoughts, &sizes, &sources)?;
+            Ok(Vec::new())
+        });
+        match placed {
+            Ok(created) if created.is_empty() => {}
+            Ok(created) => {
+                let new_notes = created.clone();
+                self.adopt(created, window, cx);
+                self.reveal(&sources, &new_notes, window);
+            }
+            Err(e) => {
+                let message = format!("{e:#}").lines().next().unwrap_or_default().to_owned();
+                self.thinking = Thinking::Failed(message);
+                self.failure_timer = Some(self.after(FAILURE_SHOWN, window, cx, |this, _, cx| {
+                    if matches!(this.thinking, Thinking::Failed(_)) {
+                        this.thinking = Thinking::Idle;
+                        cx.notify();
+                    }
+                }));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Brings the sources and the notes made from them into view. Nothing
+    /// animates a camera move but a link's trip, so this is a direct jump.
+    fn reveal(&mut self, sources: &[NodeId], created: &[NodeId], window: &Window) {
+        let rects = self.graph.nodes.iter().filter(|n| sources.contains(&n.id) || created.contains(&n.id)).map(|n| n.rect);
+        if let Some(all) = rects.reduce(crate::camera::union) {
+            self.camera.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT);
+        }
+    }
+
+    /// The Ask Claude button is on the bar while something is selected, and
+    /// stays while a request is open, running or failed. Returns its appearance
+    /// number when it is there: a new one each time it comes back, so its
+    /// entrance plays once per appearance.
+    fn sync_ask_button(&mut self) -> Option<usize> {
+        let shown = !self.selection.is_empty() || !matches!(self.thinking, Thinking::Idle);
+        if shown && !self.ask_shown {
+            self.ask_appearance += 1;
+        }
+        self.ask_shown = shown;
+        shown.then_some(self.ask_appearance)
     }
 
     /// Clipboard image bytes become an image, copied files become what a drop
@@ -1357,6 +1536,13 @@ impl Canvas {
             self.switch_board(&board, window, cx);
             return;
         }
+        if matches!(self.thinking, Thinking::Choosing)
+            && !typing
+            && keys.modifiers == Modifiers::default()
+            && let Some(lens) = Lens::for_digit(&keys.key)
+        {
+            return self.think(lens, window, cx);
+        }
         if event.keystroke.key == "space" && !typing && !self.space_held {
             self.space_held = true;
             cx.notify();
@@ -1512,6 +1698,58 @@ pub(crate) fn image_extension(name: &str) -> Option<String> {
     IMAGE_EXTENSIONS.contains(&extension.as_str()).then_some(extension)
 }
 
+/// What each thought's note measures once its text is laid out, so the notes
+/// are placed at the size `fit_cards` will give them.
+fn thought_sizes(thoughts: &[Thought], sources: usize, window: &Window, cx: &App) -> Vec<(f32, f32)> {
+    let edges = if sources <= MAX_EDGE_SOURCES { sources } else { 0 };
+    thoughts
+        .iter()
+        .map(|t| {
+            let key = LayoutKey {
+                title: t.title.clone(),
+                body: t.body.clone(),
+                width: NOTE_SIZE.0,
+                kind: CardKind::of(&NodeKind::Note),
+                prominence: Prominence::from_edge_count(edges),
+                editing: false,
+                cover: None,
+            };
+            (NOTE_SIZE.0, card_text::layout(&key, window, cx).height.unwrap_or(NOTE_SIZE.1))
+        })
+        .collect()
+}
+
+/// Writes `thoughts` as notes of the given `sizes` in free spots beside
+/// `anchor`, linked from each of `sources` that still exists when there are
+/// few enough to make sense of.
+fn place(
+    store: &Store,
+    anchor: Rect,
+    thoughts: &[Thought],
+    sizes: &[(f32, f32)],
+    sources: &[NodeId],
+) -> Result<Vec<NodeId>> {
+    let mut occupied: Vec<Rect> = store.graph()?.nodes.iter().map(|n| n.rect).collect();
+    let sources: Vec<&NodeId> =
+        sources.iter().filter(|id| store.node(id).ok().flatten().is_some()).collect();
+    let mut created = Vec::new();
+    for (thought, &(w, h)) in thoughts.iter().zip(sizes) {
+        let at = free_spot_near(&occupied, anchor, (w, h));
+        let note = store.create_note(&thought.title, &thought.body, Some(at))?;
+        store.set_height(&note.id, h)?;
+        occupied.push(Rect { h, ..note.rect });
+        if sources.len() <= MAX_EDGE_SOURCES {
+            for source in &sources {
+                if let Err(e) = store.connect(source, &note.id, None) {
+                    eprintln!("brain: linking a thought: {e:#}");
+                }
+            }
+        }
+        created.push(note.id);
+    }
+    Ok(created)
+}
+
 fn create_from_file(store: &Store, path: &Path, at: (f32, f32)) -> Result<Node> {
     let image = image_extension(&path.to_string_lossy())
         .and_then(|ext| store.create_image(&std::fs::read(path).ok()?, &ext, Some(at)).ok());
@@ -1557,6 +1795,7 @@ impl Render for Canvas {
                 window.request_animation_frame();
             }
         }
+        let ask = self.sync_ask_button();
         let camera = self.camera;
         let c = style::colors(cx);
         let viewport = Bounds::new(Point::default(), window.viewport_size());
@@ -1625,6 +1864,7 @@ impl Render for Canvas {
                 selected: self.selection.contains(&node.id),
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
                 dimmed: spotlight.as_ref().is_some_and(|s| !s.contains(&node.id)),
+                reading: self.thinking.reads(&node.id),
             };
             let editor = in_card.filter(|e| e.id == node.id);
             cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));
@@ -1642,7 +1882,7 @@ impl Render for Canvas {
             let look = zen::Look { ring: self.page_ring(&editor.id, look.ring), ..look };
             // The card as the canvas draws it, laid on the sheet while it is near the card.
             let face = zen::shows_face(look.openness).then(|| {
-                let chrome = Chrome { selected: false, connect_target: false, hide_title: false };
+                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false };
                 let at = Bounds::new(point(px(0.), px(0.)), card.size);
                 node_view::render(node, at, chrome, None, &self.layouts[&node.id].1, cx)
             });
@@ -1711,6 +1951,7 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::edit_selected))
             .on_action(cx.listener(Self::connect_selected))
             .on_action(cx.listener(Self::group_selected))
+            .on_action(cx.listener(Self::think_about_selection))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::fit_all))
             .on_action(cx.listener(Self::select_all))
@@ -1778,6 +2019,8 @@ impl Render for Canvas {
                         .opacity(1.0 - cover)
                         .child(bottom_bar::render(
                             self.shortcuts_open,
+                            &self.thinking,
+                            ask,
                             camera.zoom,
                             viewport.size.height,
                             cx,
@@ -1808,6 +2051,7 @@ impl Render for Canvas {
             .children(label_field)
             .children(self.palette.as_ref().map(|p| palette::render(p, cx)))
             .children(crate::boards::overlay(self, cx))
+            .children(matches!(self.thinking, Thinking::Choosing).then(|| crate::lens_menu::render(cx)))
     }
 }
 
