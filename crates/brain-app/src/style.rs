@@ -385,6 +385,7 @@ pub struct Assets;
 
 pub const ICON_ARROW_UP_RIGHT: &str = "icons/arrow-up-right.svg";
 pub const ICON_KEYBOARD: &str = "icons/keyboard.svg";
+pub const ICON_SPARKLE: &str = "icons/sparkle.svg";
 pub const ICON_MINUS: &str = "icons/minus.svg";
 pub const ICON_PLUS: &str = "icons/plus.svg";
 pub const ICON_CORNERS_OUT: &str = "icons/corners-out.svg";
@@ -413,6 +414,7 @@ pub const ICON_TRASH: &str = "icons/trash.svg";
 const ICONS: &[(&str, &[u8])] = &[
     (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
     (ICON_KEYBOARD, include_bytes!("../assets/icons/keyboard.svg")),
+    (ICON_SPARKLE, include_bytes!("../assets/icons/sparkle.svg")),
     (ICON_MINUS, include_bytes!("../assets/icons/minus.svg")),
     (ICON_PLUS, include_bytes!("../assets/icons/plus.svg")),
     (ICON_CORNERS_OUT, include_bytes!("../assets/icons/corners-out.svg")),

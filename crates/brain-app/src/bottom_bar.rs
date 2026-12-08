@@ -1,11 +1,11 @@
-//! The bottom bar: two toolbar groups floating over the canvas. On the left,
-//! Shortcuts opens a popover listing every shortcut; on the right, the zoom
-//! controls. Presses on the bar never reach the canvas.
+//! The bottom bar: three toolbar groups floating over the canvas. On the left,
+//! Shortcuts opens a popover listing every shortcut; in the center, Ask Claude
+//! opens the lens menu; on the right, the zoom controls. Presses on the bar never reach the canvas.
 
 use crate::canvas::Canvas;
 use crate::style::{
     self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MINUS,
-    ICON_MOON, ICON_PLUS, ICON_SUN, Typography as _, len, radius, space, text, weight,
+    ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, Typography as _, len, radius, space, text, weight,
 };
 use crate::top_bar;
 use crate::toolbar::{self, control, group, icon, keycap, vertical_separator};
@@ -70,8 +70,11 @@ pub struct Status {
 }
 
 /// `viewport_height` bounds the shortcuts popover to the room between the bars.
+/// `asking` pairs the Ask Claude button with its open lens menu; `running` dims it.
 pub fn render(
     open: bool,
+    asking: bool,
+    running: bool,
     zoom: f32,
     viewport_height: Pixels,
     status: Option<Status>,
@@ -82,6 +85,19 @@ pub fn render(
         .when(open, |el| el.bg(c.neutral_3))
         .child(icon(ICON_KEYBOARD, c.neutral_10))
         .child("Shortcuts");
+
+    let ask = control("ask-claude", &c, cx, |canvas, window, cx| canvas.toggle_lens_menu(true, window, cx))
+        .when(asking, |el| el.bg(c.neutral_3))
+        .when(running, |el| el.opacity(style::DIM_OPACITY).cursor_default())
+        .child(icon(ICON_SPARKLE, c.neutral_10))
+        .child("Ask Claude")
+        .child(
+            div()
+                .flex()
+                .gap(len(space::XXS))
+                .child(keycap("⌘", c.neutral_4, &c))
+                .child(keycap("J", c.neutral_4, &c)),
+        );
 
     let zoom_out = control("zoom-out", &c, cx, |canvas, window, cx| {
         canvas.zoom_by(1.0 / ZOOM_STEP, window, cx)
@@ -115,7 +131,7 @@ pub fn render(
         .flex()
         .items_end()
         .justify_between()
-        .child(group(&c).relative().child(shortcuts).children(status.map(|s| {
+        .child(div().flex_1().min_w_0().flex().justify_start().child(group(&c).relative().child(shortcuts).children(status.map(|s| {
             div()
                 .flex()
                 .items_center()
@@ -129,14 +145,19 @@ pub fn render(
             // Room between the top bar and the popover's anchor, less an S margin.
             let reserved = top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.;
             el.child(popover(&c, viewport_height - px(reserved), cx))
-        }))
+        })))
+        // The side wrappers share the leftover room equally, so this group sits
+        // at the bar's center, right under the lens menu.
+        .child(group(&c).flex_none().child(ask))
         .child(
-            group(&c)
-                .child(zoom_out)
-                .child(level)
-                .child(zoom_in)
-                .child(vertical_separator(&c))
-                .child(fit),
+            div().flex_1().min_w_0().flex().justify_end().child(
+                group(&c)
+                    .child(zoom_out)
+                    .child(level)
+                    .child(zoom_in)
+                    .child(vertical_separator(&c))
+                    .child(fit),
+            ),
         )
 }
 

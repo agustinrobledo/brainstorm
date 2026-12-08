@@ -1961,6 +1961,37 @@ fn cmd_j_with_nothing_selected_does_nothing(cx: &mut TestAppContext) {
     assert!(is_idle(&mut b));
 }
 
+/// Where the Ask Claude button sits: the bar's horizontal center.
+fn ask_claude_button() -> Point<Pixels> {
+    at(960., 1080. - bottom_bar::HEIGHT / 2.)
+}
+
+#[gpui::test]
+fn clicking_ask_claude_with_a_note_selected_opens_the_lens_menu_and_keeps_the_selection(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    b.click(at(150., 150.), NONE);
+    b.assert_selected(&[&a]);
+
+    b.click(ask_claude_button(), NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Choosing)));
+    b.assert_selected(&[&a]);
+}
+
+#[gpui::test]
+fn clicking_ask_claude_with_nothing_selected_hints_then_the_hint_goes_away(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    b.click(ask_claude_button(), NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Hint(m) if m == "Select notes first")));
+    assert!(b.canvas.read_with(b.cx, |c, _| c.think_status().is_some_and(|s| !s.failed)));
+
+    b.wait(3_000);
+    assert!(is_idle(&mut b), "the hint goes away by itself");
+}
+
 #[gpui::test]
 fn escape_closes_the_lens_menu_and_keeps_the_selection(cx: &mut TestAppContext) {
     let mut ids = None;
