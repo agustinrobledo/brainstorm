@@ -43,6 +43,14 @@ impl Rect {
     pub fn center(&self) -> (f32, f32) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
+
+    /// Whether `inner` lies fully within this rect.
+    pub fn encloses(&self, inner: Rect) -> bool {
+        inner.x >= self.x
+            && inner.y >= self.y
+            && inner.x + inner.w <= self.x + self.w
+            && inner.y + inner.h <= self.y + self.h
+    }
 }
 
 /// Lifecycle of the picture a link, image or file node shows. Transitions:
@@ -92,6 +100,14 @@ pub struct Node {
     pub rect: Rect,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+impl Node {
+    /// A group's children are the other nodes that lie fully inside its rect.
+    /// Membership is never stored, so the app and the MCP server always agree.
+    pub fn frames(&self, other: &Node) -> bool {
+        self.kind == NodeKind::Group && self.id != other.id && self.rect.encloses(other.rect)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
