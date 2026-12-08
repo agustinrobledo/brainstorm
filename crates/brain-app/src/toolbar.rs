@@ -5,11 +5,11 @@ use crate::canvas::Canvas;
 use crate::style::{Colors, Typography as _, len, radius, space, text, weight};
 use gpui::{
     ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, svg,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, svg,
 };
 
-/// One Body S control with XS/S padding.
-pub const CONTROL_HEIGHT: f32 = space::XS * 2. + text::S.line;
+/// One Body S control with XXS/XS padding.
+pub const CONTROL_HEIGHT: f32 = space::XXS * 2. + text::S.line;
 /// A toolbar group: XXS padding around one control.
 pub const GROUP_HEIGHT: f32 = space::XXS * 2. + CONTROL_HEIGHT;
 
@@ -24,7 +24,7 @@ pub fn group(c: &Colors) -> Div {
         .bg(c.neutral_1)
 }
 
-/// Toolbar control: XS/S padding, radius S, Body S medium, neutral-3 on
+/// Toolbar control: XXS/XS padding, radius S, Body S medium, neutral-3 on
 /// hover, moved down by the press distance while pressed. The press never
 /// reaches the canvas.
 pub fn control(
@@ -50,8 +50,8 @@ pub fn pressable(
         .flex()
         .items_center()
         .gap(len(space::XS))
-        .px(len(space::S))
-        .py(len(space::XS))
+        .px(len(space::XS))
+        .py(len(space::XXS))
         .rounded(len(radius::S))
         .text_style(text::S)
         .font_weight(weight::MEDIUM)
@@ -78,7 +78,7 @@ pub fn vertical_separator(c: &Colors) -> Div {
 
 /// A key or gesture. The theme has no keyboard-key component; this composes
 /// its foundations: neutral-3 fill, radius XS, Body XS medium.
-pub fn keycap(key: &'static str, fill: gpui::Hsla, c: &Colors) -> Div {
+pub fn keycap(key: impl Into<SharedString>, fill: gpui::Hsla, c: &Colors) -> Div {
     div()
         .min_w(len(text::XS.line + space::XXS * 2.))
         .flex()
@@ -89,5 +89,22 @@ pub fn keycap(key: &'static str, fill: gpui::Hsla, c: &Colors) -> Div {
         .text_style(text::XS)
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_10)
-        .child(key)
+        .child(key.into())
+}
+
+/// The narrowest a menu gets, wide enough for a row's label and its trailing
+/// shortcut or note.
+pub const MENU_WIDTH: f32 = 240.;
+
+/// The heading over a group of rows in a menu: Body XS medium, muted, lined
+/// up with the rows' text. `first` sits closer to the menu's top edge.
+pub fn menu_heading(label: &'static str, first: bool, c: &Colors) -> Div {
+    div()
+        .px(len(space::XS))
+        .pt(len(if first { space::XXS } else { space::XS }))
+        .pb(len(space::XXS))
+        .text_style(text::XS)
+        .font_weight(weight::MEDIUM)
+        .text_color(c.neutral_6)
+        .child(label)
 }
