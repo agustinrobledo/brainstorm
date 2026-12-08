@@ -1,0 +1,36 @@
+# Second Brain
+
+An infinite canvas for notes and web pages, built with GPUI. Claude reads and writes the same canvas through a local MCP server.
+
+## Run
+
+```sh
+./scripts/bundle.sh          # builds target/SecondBrain.app (release)
+open target/SecondBrain.app
+```
+
+Data lives in `~/Library/Application Support/secondbrain` (`brain.db` and `shots/`). Set `BRAIN_HOME` to use another folder.
+
+## Use
+
+- Double-click empty space to create a note. Enter edits the selected node, Escape leaves, Tab jumps from title to body. Bodies are markdown.
+- Drag a node to move it. Shift-click adds to the selection. Drag on empty space draws a marquee.
+- Drag the dot on a node's right edge onto another node to connect them. Cmd+L connects two selected nodes.
+- Cmd+V with a URL creates a link node. Headless Chrome captures a screenshot of the page and the title is fetched.
+- Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything. Cmd+K jumps to a node.
+- Backspace deletes the selection.
+
+## Claude
+
+```sh
+cargo build --release -p brain-mcp
+claude mcp add secondbrain -- "$PWD/target/release/brain-mcp"
+```
+
+See `crates/brain-mcp/README.md` for the tools and the Claude Desktop config. Changes Claude makes appear on the open canvas within half a second.
+
+## Layout
+
+- `crates/brain-core` owns the SQLite store, the node and edge model, and page capture.
+- `crates/brain-app` is the GPUI canvas.
+- `crates/brain-mcp` is the stdio MCP server.
