@@ -213,7 +213,7 @@ fn shortcut_group(name: &'static str, rows: &[Shortcut], c: &Colors) -> Div {
                         .flex_none()
                         .flex()
                         .gap(len(space::XXS))
-                        .children(keys.iter().map(|key| keycap(key, c.neutral_3, c))),
+                        .children(keys.iter().map(|key| keycap(*key, c.neutral_3, c))),
                 )
         }))
 }

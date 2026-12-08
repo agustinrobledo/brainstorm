@@ -50,10 +50,10 @@ impl Prominence {
         if edges >= HUB_EDGES { Self::Hub } else { Self::Leaf }
     }
 
-    /// Hubs read heavier and larger.
+    /// Hubs read larger.
     pub fn title(self) -> (TextStyle, FontWeight) {
         match self {
-            Self::Leaf => (text::M, weight::MEDIUM),
+            Self::Leaf => (text::M, weight::HEAVY),
             Self::Hub => (text::L, weight::HEAVY),
         }
     }
@@ -289,7 +289,13 @@ pub struct BodyLine {
     pub top: f32,
     /// A line of a fenced block: painted in `CODE`, monospace.
     pub code: bool,
+    /// A line of a heading: painted in HEADING_WEIGHT, the weight it was wrapped at.
+    pub heading: bool,
 }
+
+/// A heading in a card keeps the body's size and stands out by its weight
+/// and color, staying lighter than the card's title over it.
+pub const HEADING_WEIGHT: FontWeight = weight::MEDIUM;
 
 impl BodyLine {
     pub fn style(&self) -> TextStyle {
@@ -508,7 +514,11 @@ impl Measure<'_> {
         let mut body = Body::default();
         let mut top = 0.0;
         for (i, block) in blocks.iter().enumerate() {
-            if i > 0 {
+            // Consecutive list items sit flush, line after line.
+            let flush = i > 0
+                && matches!(blocks[i - 1].kind, BlockKind::Item { .. })
+                && matches!(block.kind, BlockKind::Item { .. });
+            if i > 0 && !flush {
                 top += space::XS;
             }
             let fits = match &block.kind {
@@ -534,7 +544,8 @@ impl Measure<'_> {
             BlockKind::Item { marker, depth } => (item_indent(marker, depth), Some(marker)),
             _ => (0.0, None),
         };
-        let base = if block.kind == BlockKind::Heading { weight::MEDIUM } else { weight::REGULAR };
+        let heading = block.kind == BlockKind::Heading;
+        let base = if heading { HEADING_WEIGHT } else { weight::REGULAR };
         let (lines, _) = self.wrap(&block.spans, width - indent, text::S, base, &self.sans, None);
         for (n, mut line) in lines.into_iter().enumerate() {
             if *top + text::S.line > max_height {
@@ -542,7 +553,7 @@ impl Measure<'_> {
             }
             line.indent = indent;
             line.marker = marker.filter(|_| n == 0);
-            body.lines.push(BodyLine { line, top: *top, code: false });
+            body.lines.push(BodyLine { line, top: *top, code: false, heading });
             *top += text::S.line;
             body.height = *top;
         }
@@ -575,7 +586,7 @@ impl Measure<'_> {
                     break 'lines;
                 }
                 line.indent = CODE_PAD;
-                body.lines.push(BodyLine { line, top: *top, code: true });
+                body.lines.push(BodyLine { line, top: *top, code: true, heading: false });
                 *top += CODE.line;
             }
         }

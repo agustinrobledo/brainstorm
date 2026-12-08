@@ -876,9 +876,9 @@ impl Canvas {
         let inset = point(px(space::L + crate::block_editor::TITLE_INSET), px(space::L));
         let page = trip::Spot {
             origin: sheet.origin + inset,
-            size: text::M.size,
-            line: text::M.line,
-            weight: style::weight::MEDIUM.0,
+            size: crate::block_editor::PAGE_TITLE.0.size,
+            line: crate::block_editor::PAGE_TITLE.0.line,
+            weight: crate::block_editor::PAGE_TITLE.1.0,
             tint: 1.0,
         };
         Some(card.toward(page, openness))
