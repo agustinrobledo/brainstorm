@@ -14,7 +14,7 @@ use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
 use crate::bottom_bar;
-use crate::think::{self, Ask, Lens, Question, Source, Thinker, Thought};
+use crate::think::{self, Ask, Source, Thinker, Thought};
 use crate::top_bar;
 use crate::zen::{self, Exit, Zen};
 use crate::style::{self, Typography as _, len, radius, space, text};
@@ -71,7 +71,7 @@ const FAILURE_SHOWN: Duration = Duration::from_secs(6);
 pub enum Thinking {
     Idle,
     /// The question menu is open.
-    Choosing(crate::lens_menu::Field),
+    Choosing(crate::ask_field::Field),
     Running { board: BoardId, anchor: Rect, sources: Vec<NodeId>, label: String },
     Failed(String),
 }
@@ -804,7 +804,7 @@ impl Canvas {
             return self.close_palette(window, cx);
         }
         self.stop_editing(window, cx);
-        self.close_lens_menu(window, cx);
+        self.close_ask_field(window, cx);
         let mut palette = Palette::new(window, cx);
         palette.refresh(&self.store, &self.graph, &self.boards, cx);
         self.palette = Some(palette);
@@ -963,7 +963,7 @@ impl Canvas {
         } else if !matches!(self.board_menu, Menu::Closed) {
             self.set_board_menu(Menu::Closed, window, cx);
         } else if matches!(self.thinking, Thinking::Choosing(_)) {
-            self.close_lens_menu(window, cx);
+            self.close_ask_field(window, cx);
         } else if self.palette.is_some() {
             self.close_palette(window, cx);
         } else if self.shortcuts_open {
@@ -1047,15 +1047,15 @@ impl Canvas {
     }
 
     fn think_about_selection(&mut self, _: &ThinkAboutSelection, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_lens_menu(window, cx);
+        self.toggle_ask_field(window, cx);
     }
 
     /// Opens the question menu over a non-empty selection; a second call closes it.
     /// Does nothing while a request is running or another field has the keyboard,
     /// and with nothing selected.
-    pub fn toggle_lens_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_ask_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.thinking, Thinking::Choosing(_)) {
-            return self.close_lens_menu(window, cx);
+            return self.close_ask_field(window, cx);
         }
         if self.editing.is_some()
             || self.typing_in_field()
@@ -1064,12 +1064,12 @@ impl Canvas {
         {
             return;
         }
-        self.thinking = Thinking::Choosing(crate::lens_menu::Field::new(window, cx));
+        self.thinking = Thinking::Choosing(crate::ask_field::Field::new(window, cx));
         self.failure_timer = None;
         cx.notify();
     }
 
-    pub fn close_lens_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_ask_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.thinking, Thinking::Choosing(_)) {
             self.thinking = Thinking::Idle;
             self.focus.focus(window, cx);
@@ -1082,7 +1082,7 @@ impl Canvas {
         let Thinking::Choosing(field) = &self.thinking else { return };
         let text = field.input.read(cx).value().trim().to_owned();
         if !text.is_empty() {
-            self.think(Question::Free(text), window, cx);
+            self.think(text, window, cx);
         }
     }
 
@@ -1107,11 +1107,11 @@ impl Canvas {
     }
 
     /// Asks `question` about the selection in the background; the answer lands in `thought`.
-    pub fn think(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn think(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.thinking, Thinking::Choosing(_)) {
             return;
         }
-        self.close_lens_menu(window, cx);
+        self.close_ask_field(window, cx);
         let ids = drag_set(&self.graph.nodes, &self.selection);
         let sources: Vec<&Node> =
             self.graph.nodes.iter().filter(|n| ids.contains(&n.id) && n.kind != NodeKind::Group).collect();
@@ -1120,8 +1120,9 @@ impl Canvas {
         let Some(anchor) = group_rect_around(&selected).filter(|_| !sources.is_empty()) else {
             return cx.notify();
         };
+        let label = think::edge_label(&question);
         let ask = Ask {
-            question: question.clone(),
+            question,
             context: self.context_of(&sources),
             sources: sources.iter().map(|n| source_of(n)).collect(),
         };
@@ -1129,7 +1130,7 @@ impl Canvas {
             board: self.store.board().clone(),
             anchor,
             sources: sources.iter().map(|n| n.id.clone()).collect(),
-            label: question.label(),
+            label,
         };
         let thinker = self.thinker.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -1562,13 +1563,6 @@ impl Canvas {
         {
             self.switch_board(&board, window, cx);
             return;
-        }
-        if let Thinking::Choosing(field) = &self.thinking
-            && field.input.read(cx).value().is_empty()
-            && keys.modifiers == Modifiers::default()
-            && let Some(lens) = Lens::for_digit(&keys.key)
-        {
-            return self.think(Question::Lens(lens), window, cx);
         }
         if event.keystroke.key == "space" && !typing && !self.space_held {
             self.space_held = true;
@@ -2093,7 +2087,7 @@ impl Render for Canvas {
             .children(self.palette.as_ref().map(|p| palette::render(p, cx)))
             .children(crate::boards::overlay(self, cx))
             .children(match &self.thinking {
-                Thinking::Choosing(field) => Some(crate::lens_menu::render(field, cx)),
+                Thinking::Choosing(field) => Some(crate::ask_field::render(field, cx)),
                 _ => None,
             })
     }

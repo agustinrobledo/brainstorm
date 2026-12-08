@@ -1865,6 +1865,12 @@ fn thoughts(titles: &[&str]) -> Vec<Thought> {
     titles.iter().map(|t| Thought { title: (*t).into(), body: format!("{t} body") }).collect()
 }
 
+fn ask_about_everything(b: &mut Bench, question: &str) {
+    b.cx.simulate_keystrokes("cmd-a cmd-j");
+    b.cx.simulate_input(question);
+    b.cx.simulate_keystrokes("enter");
+}
+
 fn is_idle(b: &mut Bench) -> bool {
     b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Idle))
 }
@@ -1875,14 +1881,12 @@ fn thinking_about_two_notes_adds_linked_selected_notes_as_one_undo_step(cx: &mut
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, bb) = ids.unwrap();
     thinking_with(&mut b, |ask| {
-        assert_eq!(ask.question, think::Question::Lens(Lens::Counterpoints));
+        assert_eq!(ask.question, "What are the weak points?");
         let titles: Vec<_> = ask.sources.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["A", "B"]);
         Ok(thoughts(&["Objection", "Gap"]))
     });
-    b.cx.simulate_keystrokes("cmd-a cmd-j");
-    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Choosing(_))));
-    b.cx.simulate_keystrokes("2");
+    ask_about_everything(&mut b, "What are the weak points?");
     b.wait(50);
 
     let graph = b.other.graph().unwrap();
@@ -1918,7 +1922,7 @@ fn thoughts_that_land_off_screen_are_brought_into_view(cx: &mut TestAppContext) 
     });
     thinking_with(&mut b, |_| Ok(thoughts(&["Objection", "Gap"])));
     b.canvas.update(b.cx, |c, _| c.camera = Camera { offset: point(px(1500.), px(-60.)), zoom: 1.0 });
-    b.cx.simulate_keystrokes("cmd-a cmd-j 2");
+    ask_about_everything(&mut b, "What is missing?");
     b.wait(50);
 
     let (camera, rects): (Camera, Vec<Rect>) =
@@ -1938,7 +1942,7 @@ fn thoughts_that_land_in_view_leave_the_camera_alone(cx: &mut TestAppContext) {
         two_notes(s);
     });
     thinking_with(&mut b, |_| Ok(thoughts(&["Objection"])));
-    b.cx.simulate_keystrokes("cmd-a cmd-j 2");
+    ask_about_everything(&mut b, "What is missing?");
     b.wait(50);
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera::default());
     assert_eq!(b.titles().len(), 3);
@@ -1956,7 +1960,7 @@ fn long_thoughts_are_placed_clear_of_each_other_once_fitted(cx: &mut TestAppCont
             .map(|t| Thought { title: t.into(), body: body.clone() })
             .to_vec())
     });
-    b.cx.simulate_keystrokes("cmd-a cmd-j 2");
+    ask_about_everything(&mut b, "What is missing?");
     b.wait(50);
 
     let rects: Vec<(String, Rect)> =
@@ -1976,7 +1980,7 @@ fn a_failed_request_shows_its_error_and_creates_nothing(cx: &mut TestAppContext)
         two_notes(s);
     });
     thinking_with(&mut b, |_| Err(anyhow::anyhow!("Claude Code is not installed\nsecond line")));
-    b.cx.simulate_keystrokes("cmd-a cmd-j 1");
+    ask_about_everything(&mut b, "What is missing?");
     b.wait(50);
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Failed(m) if m == "Claude Code is not installed")));
     assert_eq!(b.titles(), ["A", "B"]);
@@ -2000,7 +2004,7 @@ fn ask_claude_button() -> Point<Pixels> {
 }
 
 #[gpui::test]
-fn clicking_ask_claude_with_a_note_selected_opens_the_lens_menu_and_keeps_the_selection(cx: &mut TestAppContext) {
+fn clicking_ask_claude_with_a_note_selected_opens_the_ask_field_and_keeps_the_selection(cx: &mut TestAppContext) {
     let mut ids = None;
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, _) = ids.unwrap();
@@ -2093,7 +2097,7 @@ fn a_failure_keeps_the_button_after_the_selection_is_cleared(cx: &mut TestAppCon
         two_notes(s);
     });
     thinking_with(&mut b, |_| Err(anyhow::anyhow!("nope")));
-    b.cx.simulate_keystrokes("cmd-a cmd-j 1");
+    ask_about_everything(&mut b, "What is missing?");
     b.wait(50);
     b.click(at(1500., 700.), NONE);
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Failed(_)) && c.ask_shown));
@@ -2102,7 +2106,7 @@ fn a_failure_keeps_the_button_after_the_selection_is_cleared(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn escape_closes_the_lens_menu_and_keeps_the_selection(cx: &mut TestAppContext) {
+fn escape_closes_the_ask_field_and_keeps_the_selection(cx: &mut TestAppContext) {
     let mut ids = None;
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, _) = ids.unwrap();
@@ -2145,7 +2149,7 @@ fn a_thought_that_arrives_after_a_board_switch_lands_on_its_own_board(cx: &mut T
             board: first.clone(),
             anchor: Rect { x: 76., y: 44., w: 728., h: 148. },
             sources: vec![a, bb],
-            label: "Summary".into(),
+            label: "Why?".into(),
         };
         c.switch_board(&second, window, cx);
         c.thought(Ok(thoughts(&["Late"])), window, cx);
@@ -2158,26 +2162,7 @@ fn a_thought_that_arrives_after_a_board_switch_lands_on_its_own_board(cx: &mut T
     assert!(b.canvas.read_with(b.cx, |c, _| c.selection.is_empty()));
 }
 
-#[gpui::test]
-fn clicking_a_lens_row_runs_that_lens(cx: &mut TestAppContext) {
-    let mut b = open(cx, |s| {
-        two_notes(s);
-    });
-    let lens = Arc::new(std::sync::Mutex::new(None));
-    let seen = lens.clone();
-    thinking_with(&mut b, move |ask| {
-        *seen.lock().unwrap() = Some(ask.question.clone());
-        Ok(thoughts(&["Step"]))
-    });
-    b.cx.simulate_keystrokes("cmd-a cmd-j");
-    // The last row sits just above the bottom bar's room.
-    b.click(at(960., 1080. - bottom_bar::HEIGHT - 20.), NONE);
-    b.wait(50);
-    assert_eq!(*lens.lock().unwrap(), Some(think::Question::Lens(Lens::NextSteps)));
-    assert_eq!(b.titles(), ["A", "B", "Step"]);
-}
-
-type Asked = Arc<std::sync::Mutex<Vec<(think::Question, Vec<String>)>>>;
+type Asked = Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>;
 
 fn asked_questions(b: &mut Bench) -> Asked {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2202,7 +2187,7 @@ fn a_typed_question_is_asked_and_its_answer_is_labelled_with_it(cx: &mut TestApp
     b.cx.simulate_keystrokes("enter");
     b.wait(50);
 
-    assert_eq!(seen.lock().unwrap()[0].0, think::Question::Free("What is missing?".into()));
+    assert_eq!(seen.lock().unwrap()[0].0, "What is missing?");
     let graph = b.other.graph().unwrap();
     let answer = graph.nodes.iter().find(|n| n.title == "Answer").expect("the answer note exists");
     let edge = graph.edges.iter().find(|e| e.from == a && e.to == answer.id).expect("edge from A");
@@ -2210,16 +2195,16 @@ fn a_typed_question_is_asked_and_its_answer_is_labelled_with_it(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_lens_edge_carries_the_lens_label(cx: &mut TestAppContext) {
+fn a_long_question_labels_every_edge_with_its_shortened_form(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
     });
     asked_questions(&mut b);
-    b.cx.simulate_keystrokes("cmd-a cmd-j 2");
+    ask_about_everything(&mut b, "Why did the team choose this approach over every alternative?");
     b.wait(50);
     let graph = b.other.graph().unwrap();
-    assert!(graph.edges.iter().all(|e| e.label.as_deref() == Some("Counterarguments")));
     assert_eq!(graph.edges.len(), 2);
+    assert!(graph.edges.iter().all(|e| e.label.as_deref() == Some("Why did the team choose this…")));
 }
 
 #[gpui::test]
@@ -2235,21 +2220,18 @@ fn enter_in_an_empty_question_field_asks_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn digits_are_typed_into_a_non_empty_field_and_pick_a_lens_in_an_empty_one(cx: &mut TestAppContext) {
+fn digits_are_typed_into_the_field_and_ask_nothing(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
     });
     let seen = asked_questions(&mut b);
-    b.cx.simulate_keystrokes("cmd-a cmd-j");
-    b.cx.simulate_input("top");
-    b.cx.simulate_keystrokes("2");
+    b.cx.simulate_keystrokes("cmd-a cmd-j 2");
     b.wait(50);
-    assert!(seen.lock().unwrap().is_empty(), "a digit after text is text");
+    assert!(seen.lock().unwrap().is_empty());
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Choosing(_))));
-
-    b.cx.simulate_keystrokes("escape cmd-j 2");
+    b.cx.simulate_keystrokes("enter");
     b.wait(50);
-    assert_eq!(seen.lock().unwrap()[0].0, think::Question::Lens(Lens::Counterpoints));
+    assert_eq!(seen.lock().unwrap()[0].0, "2");
 }
 
 #[gpui::test]
@@ -2292,7 +2274,7 @@ fn asking_about_an_answer_sends_the_notes_linked_to_it_as_context(cx: &mut TestA
     b.cx.simulate_keystrokes("enter");
     b.wait(50);
     let (question, context) = seen.lock().unwrap()[0].clone();
-    assert_eq!(question, think::Question::Free("Why?".into()));
+    assert_eq!(question, "Why?");
     assert_eq!(context, ["A"]);
     assert!(ids.is_some());
 }

@@ -1,12 +1,10 @@
-//! The menu that opens on ⌘J: a field for any question, and one row per lens
-//! as a suggestion, each with the digit that picks it while the field is empty.
+//! The popover that opens on ⌘J: a heading and one field for any question about
+//! the selection. Enter asks it.
 
-use crate::boards::item;
 use crate::bottom_bar;
 use crate::canvas::Canvas;
 use crate::style::{self, Typography as _, len, radius, space, text};
-use crate::think::{Lens, Question};
-use crate::toolbar::{MENU_WIDTH, keycap, menu_heading};
+use crate::toolbar::{MENU_WIDTH, menu_heading};
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Styled as _, Subscription, Window, div, px,
@@ -35,16 +33,6 @@ impl Field {
 
 pub fn render(field: &Field, cx: &mut Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
-    let rows: Vec<_> = Lens::ALL
-        .into_iter()
-        .enumerate()
-        .map(|(ix, lens)| {
-            item(("lens", ix), &c, cx, move |canvas, window, cx| canvas.think(Question::Lens(lens), window, cx))
-                .child(div().flex_1().child(lens.label()))
-                .child(keycap((ix + 1).to_string(), c.neutral_3, &c))
-        })
-        .collect();
-
     div()
         .absolute()
         .inset_0()
@@ -55,7 +43,7 @@ pub fn render(field: &Field, cx: &mut Context<Canvas>) -> impl IntoElement {
         .pb(px(bottom_bar::HEIGHT))
         .on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| {
             cx.stop_propagation();
-            canvas.close_lens_menu(window, cx);
+            canvas.close_ask_field(window, cx);
         }))
         .child(
             div()
@@ -77,6 +65,5 @@ pub fn render(field: &Field, cx: &mut Context<Canvas>) -> impl IntoElement {
                         .bg(c.neutral_3)
                         .child(Input::new(&field.input).appearance(false).text_style(text::S)),
                 )
-                .children(rows),
         )
 }
