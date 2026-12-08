@@ -471,8 +471,10 @@ fn file_row(path: &Path, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let extension = path.extension().map(|e| e.to_string_lossy().to_uppercase());
     let row = footer_row(c)
         .children(extension.map(|ext| {
+            // A long extension gives way to the button beside it.
             div()
-                .flex_none()
+                .min_w_0()
+                .truncate()
                 .px(len(space::XS))
                 .py(len(space::XXS))
                 .rounded(len(radius::XS))
