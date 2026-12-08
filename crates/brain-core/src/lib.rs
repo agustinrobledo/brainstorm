@@ -184,7 +184,9 @@ pub const NOTE_SIZE: (f32, f32) = (280.0, 180.0);
 pub const LINK_SIZE: (f32, f32) = (320.0, 260.0);
 /// A pending image has no aspect yet; a ready one is this wide and as tall as its aspect needs.
 pub const IMAGE_SIZE: (f32, f32) = (320.0, 200.0);
-pub const FILE_SIZE: (f32, f32) = (240.0, 300.0);
+/// As drawn with a square thumbnail, the usual Quick Look shape, so a file
+/// placed before its thumbnail arrives does not grow onto its neighbors.
+pub const FILE_SIZE: (f32, f32) = (240.0, 388.0);
 /// Space a group keeps around its children on the sides and bottom.
 pub const GROUP_PAD: f32 = 24.0;
 
