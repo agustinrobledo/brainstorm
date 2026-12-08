@@ -1,7 +1,7 @@
 use crate::canvas::Canvas;
 use crate::card_text::{
     self, CHECKBOX, CODE_PAD, CardKind, CardLayout, HOST_ROW_HEIGHT, Line, Marker, Marks, PROGRESS,
-    Progress, Title,
+    Title,
 };
 use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
@@ -187,30 +187,28 @@ fn text_section(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         .when(has_body, |el| el.child(div().flex_1().min_h(len(64.)).child(editor.body.clone())))
 }
 
-/// The title, with the body's task progress on its first line.
+/// The title, with the badge on its first line: Claude's sparkle, then the body's task progress.
 fn title_row(t: &Parts, c: &Colors) -> Div {
     let title = title_view(&t.layout.title, t.node, c);
-    let Some(progress) = t.layout.progress else { return title };
-    div()
+    let sparkle = card_text::shows_sparkle(t.node.origin, CardKind::of(&t.node.kind));
+    if !sparkle && t.layout.progress.is_none() {
+        return title;
+    }
+    let badge = div()
         .flex_none()
-        .flex()
-        .items_start()
-        .gap(len(space::XS))
-        .child(title.flex_1().min_w_0())
-        .child(progress_view(progress, t.layout.title.style, c))
-}
-
-fn progress_view(progress: Progress, beside: TextStyle, c: &Colors) -> Div {
-    div()
-        .flex_none()
-        .h(len(beside.line))
+        .h(len(t.layout.title.style.line))
         .flex()
         .items_center()
+        .gap(len(space::XS))
         .whitespace_nowrap()
         .text_style(PROGRESS)
         .font_weight(weight::REGULAR)
         .text_color(c.neutral_7)
-        .child(progress.label())
+        .when(sparkle, |el| {
+            el.child(svg().path(style::ICON_SPARKLE).flex_none().size(len(PROGRESS.size)).text_color(c.neutral_7))
+        })
+        .when_some(t.layout.progress, |el, progress| el.child(progress.label()));
+    div().flex_none().flex().items_start().gap(len(space::XS)).child(title.flex_1().min_w_0()).child(badge)
 }
 
 fn title_view(title: &Title, node: &Node, c: &Colors) -> Div {
