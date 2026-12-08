@@ -217,6 +217,17 @@ impl Store {
         Ok(self.node(&id)?.expect("just inserted"))
     }
 
+    /// Copies a picture placed inside `owner`'s body into the data dir and
+    /// returns where it now lives. The file is deleted with its owner.
+    pub fn save_attachment(&self, owner: &NodeId, bytes: &[u8], ext: &str) -> Result<PathBuf> {
+        let ext = clean_ext(ext)?;
+        imagesize::blob_size(bytes).ok().and_then(aspect_of).context("not a readable image")?;
+        // `delete_node` removes every `{owner}.*` in `shots/`.
+        let path = self.dir.join("shots").join(format!("{owner}.{}.{ext}", NodeId::new()));
+        std::fs::write(&path, bytes)?;
+        Ok(path)
+    }
+
     /// Creates an image node in `Pending`; a capture worker downloads it.
     pub fn create_image_url(&self, url: &str, at: Option<(f32, f32)>) -> Result<Node> {
         let url = normalize_url(url)?;
@@ -454,7 +465,7 @@ fn shot_of(r: &Row) -> rusqlite::Result<Shot> {
     })
 }
 
-fn aspect_of(size: imagesize::ImageSize) -> Option<f32> {
+pub(crate) fn aspect_of(size: imagesize::ImageSize) -> Option<f32> {
     (size.width > 0 && size.height > 0).then(|| size.width as f32 / size.height as f32)
 }
 

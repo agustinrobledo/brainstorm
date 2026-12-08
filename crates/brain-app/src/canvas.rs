@@ -1,3 +1,5 @@
+use crate::block_editor::ImageSource;
+use crate::blocks::BlockId;
 use crate::camera::{Camera, World};
 use crate::card_text::{self, CardKind, CardLayout, LayoutKey, Prominence};
 use crate::edges::{self, Curve};
@@ -19,9 +21,9 @@ use brain_core::{
     group_rect_around, run_capture_worker,
 };
 use gpui::{
-    App, Bounds, ClipboardEntry, Context, CursorStyle, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    App, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, Styled as _,
+    MouseUpEvent, ParentElement as _, PinchEvent, Pixels, PlatformInput, Point, Render, ScrollEvent, Styled as _,
     Task, Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::input::{Escape, MoveDown, MoveUp};
@@ -444,6 +446,34 @@ impl Canvas {
         }
         let id = editor.id.clone();
         self.commit(window, cx, |store| store.update_text(&id, title.as_deref(), body.as_deref()));
+    }
+
+    /// Copies pictures into the data dir as the edited node's own, then has
+    /// its body show them under block `after`.
+    pub fn add_body_images(
+        &mut self,
+        after: BlockId,
+        images: &[ImageSource],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = &self.editing else { return };
+        let mut paths = Vec::new();
+        for image in images {
+            let saved = match image {
+                ImageSource::Bytes { bytes, ext } => self.store.save_attachment(&editor.id, bytes, ext),
+                ImageSource::File(path) => std::fs::read(path).map_err(anyhow::Error::from).and_then(|bytes| {
+                    let ext = image_extension(&path.to_string_lossy()).unwrap_or_default();
+                    self.store.save_attachment(&editor.id, &bytes, &ext)
+                }),
+            };
+            match saved {
+                Ok(path) => paths.push(path.to_string_lossy().into_owned()),
+                Err(e) => eprintln!("brain: adding a picture to a note: {e:#}"),
+            }
+        }
+        let body = editor.body.clone();
+        body.update(cx, |body, cx| body.insert_images(after, &paths, window, cx));
     }
 
     /// Flips one task item of a note's body, from a click on its checkbox.
@@ -981,7 +1011,7 @@ impl Canvas {
 const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "tif"];
 
 /// The picture extension a path or url ends with, lowercased.
-fn image_extension(name: &str) -> Option<String> {
+pub(crate) fn image_extension(name: &str) -> Option<String> {
     let name = name.split(['?', '#']).next()?;
     let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
     IMAGE_EXTENSIONS.contains(&extension.as_str()).then_some(extension)
@@ -1155,6 +1185,17 @@ impl Render for Canvas {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(c.neutral_3))
+            // A drag from Finder sends no plain mouse moves, so GPUI keeps the
+            // keyboard modality of the last key press, under which nothing is
+            // hovered and no drop target fires. Replaying the move as one fixes it.
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                if window.last_input_was_keyboard() {
+                    let mouse_move = PlatformInput::MouseMove(event.event.clone());
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(mouse_move, cx);
+                    });
+                }
+            })
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 let at = this.camera.to_world(window.mouse_position());
                 this.add_files(files.paths(), at, window, cx);

@@ -6,6 +6,11 @@ mod test_support;
 pub use capture::{capture_page, fetch_title, run_capture_worker};
 pub use store::Store;
 
+/// Width over height of the picture at `path`, read from its header.
+pub fn image_aspect(path: &Path) -> Option<f32> {
+    imagesize::size(path).ok().and_then(store::aspect_of)
+}
+
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 

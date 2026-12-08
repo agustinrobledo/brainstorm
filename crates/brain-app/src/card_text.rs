@@ -90,6 +90,8 @@ pub enum BlockKind {
     Item { marker: Marker, depth: usize },
     /// A fenced block. Its text is in `lines`, whitespace kept; `spans` is empty.
     Code { lang: Option<String>, lines: Vec<String> },
+    /// A picture on disk, on a line of its own; `spans` is empty.
+    Image { path: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,7 +150,12 @@ fn blocks(node: &Node, depth: usize, tasks: &[usize], out: &mut Vec<Block>) {
         Node::Root(_) | Node::Blockquote(_) => {
             node.children().into_iter().flatten().for_each(|child| blocks(child, depth, tasks, out));
         }
-        Node::Paragraph(_) => out.push(Block { kind: BlockKind::Paragraph, spans: inlines(node) }),
+        Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
+            [Node::Image(image)] if image.url.starts_with('/') => {
+                out.push(Block { kind: BlockKind::Image { path: image.url.clone() }, spans: vec![] })
+            }
+            _ => out.push(Block { kind: BlockKind::Paragraph, spans: inlines(node) }),
+        },
         Node::Heading(_) => out.push(Block { kind: BlockKind::Heading, spans: inlines(node) }),
         Node::List(list) => {
             let first = list.start.unwrap_or(1);
@@ -301,10 +308,20 @@ impl Progress {
     }
 }
 
+/// A picture in a body, as wide as the text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageBox {
+    pub top: f32,
+    /// Less than the picture needs when it was cut short.
+    pub height: f32,
+    pub path: SharedString,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Body {
     pub lines: Vec<BodyLine>,
     pub code_boxes: Vec<CodeBox>,
+    pub images: Vec<ImageBox>,
     /// Lines that did not fit were dropped.
     pub clipped: bool,
     pub height: f32,
@@ -478,6 +495,7 @@ impl Measure<'_> {
                 BlockKind::Code { lang, lines } => {
                     self.code(&mut body, &mut top, lang.as_deref(), lines, width, max_height)
                 }
+                BlockKind::Image { path } => image(&mut body, &mut top, path, width, max_height),
                 BlockKind::Paragraph | BlockKind::Heading | BlockKind::Item { .. } => {
                     self.prose(&mut body, &mut top, block, width, max_height)
                 }
@@ -612,6 +630,23 @@ impl Measure<'_> {
             .map(|b| line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index)
             .collect()
     }
+}
+
+/// Appends a picture at `top`, cut at the bottom when the room ends inside
+/// it. False when it did not fit whole.
+fn image(body: &mut Body, top: &mut f32, path: &str, width: f32, max_height: f32) -> bool {
+    let aspect = brain_core::image_aspect(std::path::Path::new(path)).unwrap_or(PENDING_ASPECT);
+    let height = width / aspect;
+    let room = max_height - *top;
+    // A sliver of a picture reads as a glitch.
+    if room < text::S.line {
+        return false;
+    }
+    let shown = height.min(room);
+    body.images.push(ImageBox { top: *top, height: shown, path: SharedString::from(path.to_owned()) });
+    *top += shown;
+    body.height = *top;
+    shown == height
 }
 
 /// How far an item's text sits from the body's left edge. The marker hangs in

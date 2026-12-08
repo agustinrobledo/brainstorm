@@ -55,6 +55,9 @@ impl Editor {
                 let field = match event {
                     BlockEditorEvent::Changed => Field::Body,
                     BlockEditorEvent::TitleChanged => Field::Title,
+                    BlockEditorEvent::AddImages { after, images } => {
+                        return canvas.add_body_images(*after, images, window, cx);
+                    }
                 };
                 canvas.editor_changed(field, window, cx)
             }),
