@@ -242,20 +242,13 @@ fn collect_inlines(node: &Node, marks: Marks, out: &mut Vec<Span>) {
 
 fn wiki_links(text: &str) -> Vec<(&str, bool)> {
     let mut out = Vec::new();
-    let (mut plain, mut at) = (0, 0);
-    while let Some(start) = text[at..].find("[[").map(|i| at + i) {
-        let Some(end) = text[start + 2..].find("]]").map(|i| start + 2 + i) else { break };
-        let inner = &text[start + 2..end];
-        let shown = inner.split_once('|').map_or(inner, |(_, alias)| alias).trim();
-        if shown.is_empty() || inner.contains("[[") {
-            at = start + 2;
-            continue;
+    let mut plain = 0;
+    for link in brain_core::wiki_links(text) {
+        if plain < link.range.start {
+            out.push((&text[plain..link.range.start], false));
         }
-        if plain < start {
-            out.push((&text[plain..start], false));
-        }
-        out.push((shown, true));
-        (plain, at) = (end + 2, end + 2);
+        out.push((link.shown, true));
+        plain = link.range.end;
     }
     if plain < text.len() || out.is_empty() {
         out.push((&text[plain..], false));

@@ -1571,3 +1571,175 @@ fn a_new_board_from_the_menu_opens_for_renaming_and_deleting_it_asks_first(cx: &
     assert_eq!(names(&b), [brain_core::FIRST_BOARD]);
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.graph.nodes.len()), 2, "back on the board that is left");
 }
+
+/// Opens "Hello" for editing, with "Rust", "GPUI" and "Rust book" beside it on the board.
+fn edit_note_among_others(cx: &mut TestAppContext) -> Bench<'_> {
+    let mut b = open(cx, |s| {
+        s.create_note("Hello", "first", Some((100., 100.))).unwrap();
+        s.create_note("Rust", "", Some((900., 900.))).unwrap();
+        s.create_note("GPUI", "", Some((900., 1200.))).unwrap();
+        s.create_note("Rust book", "", Some((900., 1500.))).unwrap();
+    });
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.settle(OPEN);
+    b.cx.simulate_keystrokes("cmd-right");
+    b
+}
+
+fn hello(b: &Bench) -> Node {
+    b.other.graph().unwrap().nodes.into_iter().find(|n| n.title == "Hello").unwrap()
+}
+
+fn menu_labels(b: &mut Bench) -> Vec<String> {
+    let canvas = b.canvas.clone();
+    b.cx.update(|window, cx| canvas.read(cx).editing.as_ref().unwrap().body.read(cx).menu_labels(window, cx))
+}
+
+#[gpui::test]
+fn typing_double_brackets_offers_the_board_s_titles_and_enter_links_one(cx: &mut TestAppContext) {
+    let mut b = edit_note_among_others(cx);
+    b.cx.simulate_input(" see [[ru");
+    b.wait(50);
+    assert_eq!(menu_labels(&mut b), ["Rust", "Rust book"], "the note itself is not offered");
+    b.cx.simulate_keystrokes("down enter");
+    b.cx.simulate_input(" now");
+    b.cx.simulate_keystrokes("escape");
+    let note = hello(&b);
+    assert_eq!(note.body, "first see [[Rust book]] now");
+    let edges = b.other.graph().unwrap().edges;
+    assert_eq!(edges.iter().filter(|e| e.from == note.id && e.mention).count(), 1, "the link connects them");
+}
+
+#[gpui::test]
+fn link_to_note_in_the_slash_menu_starts_a_link(cx: &mut TestAppContext) {
+    let mut b = edit_note_among_others(cx);
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("/link");
+    b.cx.simulate_keystrokes("enter");
+    b.wait(50);
+    assert_eq!(menu_labels(&mut b), ["Rust", "GPUI", "Rust book"]);
+    b.cx.simulate_input("gp");
+    b.cx.simulate_keystrokes("enter escape");
+    assert_eq!(hello(&b).body, "first\n\n[[GPUI]]");
+}
+
+#[gpui::test]
+fn escape_shuts_the_link_menu_and_leaves_the_brackets_as_typed(cx: &mut TestAppContext) {
+    let mut b = edit_note_among_others(cx);
+    b.cx.simulate_input(" [[ru");
+    b.cx.simulate_keystrokes("escape");
+    assert!(menu_labels(&mut b).is_empty());
+    b.cx.simulate_input("st]]");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(hello(&b).body, "first [[rust]]", "typed by hand, still a link");
+    assert_eq!(b.other.graph().unwrap().edges.len(), 1);
+}
+
+fn body_tokens(b: &mut Bench) -> Vec<(String, String)> {
+    b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).link_tokens(cx))
+}
+
+#[gpui::test]
+fn a_typed_link_becomes_one_piece_showing_its_title_while_the_text_keeps_the_brackets(cx: &mut TestAppContext) {
+    let mut b = edit_note_among_others(cx);
+    b.cx.simulate_input(" see [[Rust|the language]] and [[GP");
+    assert_eq!(body_tokens(&mut b), [("rust".to_owned(), "the language".to_owned())], "the open one stays text");
+    b.cx.simulate_input("UI]]");
+    assert_eq!(body_tokens(&mut b).len(), 2);
+    b.cx.simulate_keystrokes("backspace");
+    assert_eq!(body_tokens(&mut b).len(), 1, "backspace takes the whole link");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(hello(&b).body, "first see [[Rust|the language]] and ");
+}
+
+#[gpui::test]
+fn opening_a_link_leaves_the_note_for_the_one_it_names(cx: &mut TestAppContext) {
+    let mut b = edit_note_among_others(cx);
+    b.cx.simulate_input(" [[GPUI]]");
+    let gpui_rect = b.other.graph().unwrap().nodes.into_iter().find(|n| n.title == "GPUI").unwrap().rect;
+    let start = b.canvas.read_with(b.cx, |c, _| c.camera);
+    b.canvas.update_in(b.cx, |c, window, cx| c.open_link("gpui", None, window, cx));
+    b.wait(crate::trip::FLY_AT.as_millis() as u64 + 240);
+    let (editing, flying) = b.canvas.read_with(b.cx, |c, _| (c.editing.is_some(), c.trip.is_some()));
+    assert_eq!((editing, flying), (false, true), "the page went home and the camera is on its way");
+    b.cx.run_until_parked();
+    b.wait(crate::trip::ARRIVE_AT.as_millis() as u64);
+    b.settle(OPEN);
+    let (open, camera, viewport) = b.cx.update(|window, cx| {
+        let c = b.canvas.read(cx);
+        (c.editing.as_ref().map(|e| e.id.clone()), c.camera, window.viewport_size())
+    });
+    assert_ne!(camera, start);
+    let (x, y) = gpui_rect.center();
+    assert_eq!(camera.to_screen(World { x, y }), at(f32::from(viewport.width) / 2., f32::from(viewport.height) / 2.), "landed on it");
+    let gpui = b.other.graph().unwrap().nodes.into_iter().find(|n| n.title == "GPUI").unwrap().id;
+    assert_eq!(open, Some(gpui));
+    assert_eq!(hello(&b).body, "first [[GPUI]]", "the note it left was saved");
+}
+
+fn ghost_from_link() -> Option<crate::trip::Ghost> {
+    Some(crate::trip::Ghost { label: "GPUI".into(), from: Bounds::new(at(700., 180.), size(px(40.), px(22.))) })
+}
+
+fn title_hidden(b: &mut Bench) -> Option<bool> {
+    b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().map(|e| e.body.read(cx).title_hidden()))
+}
+
+#[gpui::test]
+fn the_link_s_text_stands_in_for_the_linked_title_until_it_lands(cx: &mut TestAppContext) {
+    let mut b = edit_note_among_others(cx);
+    b.canvas.update_in(b.cx, |c, window, cx| c.open_link("gpui", ghost_from_link(), window, cx));
+    b.wait(crate::trip::ARRIVE_AT.as_millis() as u64 + 100);
+    assert_eq!(title_hidden(&mut b), Some(true), "the page's title waits for the text");
+    b.wait((crate::trip::END - crate::trip::ARRIVE_AT).as_millis() as u64);
+    assert_eq!(title_hidden(&mut b), Some(false), "and shows once it has landed");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.trip.is_none()));
+}
+
+#[gpui::test]
+fn escape_during_the_arrival_leaves_no_title_hidden(cx: &mut TestAppContext) {
+    let mut b = edit_note_among_others(cx);
+    b.canvas.update_in(b.cx, |c, window, cx| c.open_link("gpui", ghost_from_link(), window, cx));
+    b.wait(crate::trip::ARRIVE_AT.as_millis() as u64 + 100);
+    b.canvas.update_in(b.cx, |c, window, cx| c.escape(&Escape, window, cx));
+    assert_eq!(title_hidden(&mut b), Some(false));
+}
+
+#[gpui::test]
+fn a_page_reached_through_a_link_opens_without_flashing_a_selection_ring(cx: &mut TestAppContext) {
+    let mut b = edit_note_among_others(cx);
+    b.canvas.update_in(b.cx, |c, window, cx| c.open_link("gpui", ghost_from_link(), window, cx));
+    let mut rings = Vec::new();
+    for _ in 0..70 {
+        rings.push(b.cx.update(|_, cx| {
+            let c = b.canvas.read(cx);
+            let look = c.zen.look(cx.background_executor().now());
+            c.editing.as_ref().filter(|_| !c.zen.is_closed()).map(|e| (c.node(&e.id).unwrap().title.clone(), c.page_ring(&e.id, look.ring)))
+        }));
+        b.wait(16);
+    }
+    let on_gpui: Vec<f32> = rings.iter().flatten().filter(|(t, _)| t == "GPUI").map(|(_, r)| *r).collect();
+    assert!(!on_gpui.is_empty(), "the GPUI page opened");
+    assert!(on_gpui.iter().all(|r| *r == 0.0), "rings on the arriving page: {on_gpui:?}");
+}
+
+#[gpui::test]
+fn the_link_s_text_lands_exactly_where_the_page_draws_its_title(cx: &mut TestAppContext) {
+    let mut b = edit_note_among_others(cx);
+    b.canvas.update_in(b.cx, |c, window, cx| c.open_link("gpui", ghost_from_link(), window, cx));
+    b.wait(crate::trip::END.as_millis() as u64 - 20);
+    b.cx.update(|window, _| window.refresh());
+    b.cx.run_until_parked();
+    let canvas = b.canvas.clone();
+    let (spot, row) = b.cx.update(|window, cx| {
+        let c = canvas.read(cx);
+        let now = cx.background_executor().now();
+        let t = c.trip.as_ref().expect("still on the trip");
+        let spot = t.ghost(now, c.title_spot(&t.to, now, window.viewport_size()).unwrap()).unwrap().1;
+        (spot, c.editing.as_ref().unwrap().body.read(cx).title_bounds())
+    });
+    let inset = crate::block_editor::GUTTER + crate::block_editor::TITLE_INSET;
+    assert_eq!(spot.origin, row.origin + at(inset, 0.), "the input's text starts {inset} into its row");
+    assert_eq!((spot.size, spot.line), (style::text::M.size, f32::from(row.size.height)));
+}

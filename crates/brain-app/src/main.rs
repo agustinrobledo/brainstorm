@@ -14,6 +14,7 @@ mod node_view;
 mod palette;
 mod style;
 mod toolbar;
+mod trip;
 mod top_bar;
 mod zen;
 mod zoomed;
