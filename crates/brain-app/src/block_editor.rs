@@ -1,0 +1,822 @@
+//! The body of a note while it is edited: one text input per block.
+//!
+//! `blocks::Doc` owns the content and the editing rules. This view keeps an
+//! input per block in step with it, and hands the doc the keys that mean
+//! something between blocks before the focused input sees them.
+
+use crate::blocks::{Block, BlockId, Caret, Command, Doc, Kind, Place, Row, SlashItem, slash_matches};
+use crate::card_text::{self, CHECKBOX, CODE_PAD, Marker};
+use crate::node_view;
+use crate::style::{
+    self, Colors, DRAG_OPACITY, DROP_LINE, ICON_DOTS_SIX_VERTICAL, TextStyle, Typography as _, len, radius,
+    space, text, weight,
+};
+use crate::zoomed::zoomed;
+use gpui::{
+    App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Entity, EventEmitter, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels, Point, Render,
+    Anchor, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions,
+    anchored, deferred, div, point, prelude::FluentBuilder as _, px, svg,
+};
+use gpui_component::input::{
+    Backspace, Delete, Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveLeft,
+    MoveRight, MoveUp, OutdentInline, Textarea, TextareaState,
+};
+use gpui_component::{ActiveTheme as _, Sizable as _};
+use std::collections::HashMap;
+
+actions!(blocks, [MoveBlockUp, MoveBlockDown]);
+
+const CONTEXT: &str = "Blocks";
+const PLACEHOLDER: &str = "Type '/' for commands";
+/// The grip's hit box: a bit taller than wide, like the handle beside a Notion block.
+const GRIP_W: f32 = space::S;
+/// Left of every row, where its grip shows, and the gap that keeps it off the text.
+pub const GUTTER: f32 = GRIP_W + space::XXS;
+/// Rows the "/" menu shows before it scrolls.
+const MENU_ROWS: f32 = 6.0;
+/// One of the menu's rows: its padding around a line of text.
+const MENU_ROW: f32 = 2.0 * space::XS + text::S.line;
+/// Six rows, the gaps between them and the menu's padding.
+const MENU_HEIGHT: f32 = MENU_ROWS * MENU_ROW + (MENU_ROWS - 1.0) * space::XXS + 2.0 * space::XXS;
+
+/// Must run after gpui-component binds its inputs' keys: on the same chord
+/// and at the same depth the later binding wins, and the inputs bind these two
+/// to "select to the start/end".
+pub fn bind_keys(cx: &mut App) {
+    let inside = Some("Blocks > Input");
+    cx.bind_keys([
+        KeyBinding::new("cmd-shift-up", MoveBlockUp, inside),
+        KeyBinding::new("cmd-shift-down", MoveBlockDown, inside),
+    ]);
+}
+
+pub enum BlockEditorEvent {
+    /// The user changed the content; `markdown` reads it.
+    Changed,
+    /// A key between the title and the body rewrote the title's text.
+    TitleChanged,
+}
+
+/// The block whose grip is being dragged.
+#[derive(Clone, Copy)]
+struct DraggedBlock(BlockId);
+
+/// What follows the pointer during a drag. GPUI draws it at the window's
+/// root, outside the zoomed canvas, so it restores the card's rem size itself.
+struct DragPreview {
+    text: SharedString,
+    rem: Pixels,
+    width: Pixels,
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = style::colors(cx);
+        let card = div()
+            .max_w(self.width)
+            .min_w(len(space::L))
+            .min_h(len(text::S.line))
+            .px(len(space::XS))
+            .rounded(len(radius::S))
+            .bg(c.popup)
+            .shadow(style::shadow_m(&c))
+            .opacity(DRAG_OPACITY)
+            .font_family(cx.theme().font_family.clone())
+            .text_style(text::S)
+            .text_color(c.neutral_10)
+            .truncate()
+            .child(self.text.clone());
+        zoomed(self.rem, div().pl(len(GUTTER)).child(card))
+    }
+}
+
+struct BlockInput {
+    state: Entity<TextareaState>,
+    _subscription: Subscription,
+}
+
+/// The "/" menu of one paragraph.
+#[derive(Clone, Copy, PartialEq)]
+enum Slash {
+    Closed,
+    Open { block: BlockId, highlighted: usize },
+    /// Escaped: stays shut until the block's text stops being a command.
+    Dismissed(BlockId),
+}
+
+pub struct BlockEditor {
+    doc: Doc,
+    inputs: HashMap<BlockId, BlockInput>,
+    slash: Slash,
+    scroll: ScrollHandle,
+    /// The "/" menu's own scrolling, to keep its highlighted row in view.
+    menu_scroll: ScrollHandle,
+    /// A note's title, drawn as the first row. Whoever made it owns its text.
+    title: Option<Entity<InputState>>,
+    /// Where the block being dragged would land.
+    drop: Option<Place>,
+}
+
+impl EventEmitter<BlockEditorEvent> for BlockEditor {}
+
+impl BlockEditor {
+    pub fn new(
+        markdown: &str,
+        title: Option<Entity<InputState>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            doc: Doc::parse(markdown),
+            inputs: HashMap::new(),
+            slash: Slash::Closed,
+            scroll: ScrollHandle::new(),
+            menu_scroll: ScrollHandle::new(),
+            title,
+            drop: None,
+        };
+        this.reconcile(None, window, cx);
+        this
+    }
+
+    pub fn markdown(&self) -> String {
+        self.doc.to_markdown()
+    }
+
+    /// Replaces the content, keeping the keyboard here if it was.
+    pub fn set_markdown(&mut self, markdown: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.focused(window, cx).and_then(|id| self.doc.index(id));
+        self.doc = Doc::parse(markdown);
+        // Ids restart with the new doc, so no input can be carried over.
+        self.inputs.clear();
+        self.slash = Slash::Closed;
+        let caret = focused.map(|ix| {
+            let block = &self.doc.blocks[ix.min(self.doc.blocks.len() - 1)];
+            Caret::at(block.id, block.text.len())
+        });
+        self.reconcile(caret, window, cx);
+    }
+
+    /// Puts the keyboard in the first block.
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.doc.blocks[0].id;
+        self.inputs[&first].state.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    fn focused(&self, window: &Window, cx: &App) -> Option<BlockId> {
+        self.inputs
+            .iter()
+            .find(|(_, input)| input.state.read(cx).focus_handle(cx).is_focused(window))
+            .map(|(id, _)| *id)
+    }
+
+    fn focused_title(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
+        self.title.clone().filter(|title| title.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// The scroll container's child that draws block `ix`: the title row comes first.
+    fn item(&self, ix: usize) -> usize {
+        ix + usize::from(self.title.is_some())
+    }
+
+    fn caret(&self, window: &Window, cx: &App) -> Option<Caret> {
+        let block = self.focused(window, cx)?;
+        Some(Caret { block, range: self.inputs[&block].state.read(cx).selected_range() })
+    }
+
+    /// Brings the inputs in line with the doc, then moves the keyboard to `caret`.
+    fn reconcile(&mut self, caret: Option<Caret>, window: &mut Window, cx: &mut Context<Self>) {
+        let Self { doc, inputs, .. } = self;
+        inputs.retain(|id, _| doc.index(*id).is_some());
+        for block in &doc.blocks {
+            if let Some(input) = inputs.get(&block.id) {
+                if input.state.read(cx).value() != block.text {
+                    input.state.update(cx, |state, cx| state.set_value(block.text.clone(), window, cx));
+                }
+                continue;
+            }
+            let state = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, usize::MAX)
+                    .soft_wrap(true)
+                    .default_value(block.text.clone())
+            });
+            let id = block.id;
+            let _subscription =
+                cx.subscribe_in(&state, window, move |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::Change => this.text_changed(id, window, cx),
+                        InputEvent::Focus | InputEvent::Blur => this.show_placeholder(window, cx),
+                        InputEvent::PressEnter { .. } => {}
+                    }
+                });
+            inputs.insert(id, BlockInput { state, _subscription });
+        }
+        if let Some(caret) = caret {
+            self.place(caret, window, cx);
+        }
+        self.show_placeholder(window, cx);
+        cx.notify();
+    }
+
+    fn place(&mut self, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.inputs.get(&caret.block) else { return };
+        input.state.update(cx, |state, cx| {
+            state.set_selections(vec![(caret.range, false)], cx);
+            state.focus(window, cx);
+        });
+        if let Some(ix) = self.doc.index(caret.block) {
+            self.scroll.scroll_to_item(self.item(ix));
+        }
+    }
+
+    fn place_in_title(&self, title: &Entity<InputState>, at: usize, window: &mut Window, cx: &mut App) {
+        title.update(cx, |state, cx| {
+            state.set_selections(vec![(at..at, false)], cx);
+            state.focus(window, cx);
+        });
+        self.scroll.scroll_to_item(0);
+    }
+
+    /// Only the block being typed in invites a command; the rest stay bare.
+    fn show_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.focused(window, cx);
+        for block in &self.doc.blocks {
+            let invite = focused == Some(block.id) && block.kind == Kind::Paragraph;
+            let text = if invite { PLACEHOLDER } else { "" };
+            self.inputs[&block.id].state.update(cx, |state, cx| state.set_placeholder(text, window, cx));
+        }
+    }
+
+    fn text_changed(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.inputs.get(&id) else { return };
+        let (text, range) = {
+            let state = input.state.read(cx);
+            (state.value(), state.selected_range())
+        };
+        self.doc.set_text(id, &text);
+        if let Some(caret) = self.doc.apply(Caret { block: id, range }, Command::TextChanged) {
+            self.reconcile(Some(caret), window, cx);
+        }
+        let command = self
+            .doc
+            .block(id)
+            .is_some_and(|block| block.kind == Kind::Paragraph && block.text.starts_with('/'));
+        self.slash = match self.slash {
+            _ if !command => Slash::Closed,
+            Slash::Dismissed(block) if block == id => self.slash,
+            _ => Slash::Open { block: id, highlighted: 0 },
+        };
+        self.menu_scroll.scroll_to_item(0);
+        // Follows a block that grows past the bottom of the card. One taller
+        // than the card would be scrolled to its top on every key instead.
+        if let Some(ix) = self.doc.index(id)
+            && let Some(row) = self.scroll.bounds_for_item(self.item(ix))
+            && row.size.height < self.scroll.bounds().size.height
+        {
+            self.scroll.scroll_to_item(self.item(ix));
+        }
+        cx.emit(BlockEditorEvent::Changed);
+        cx.notify();
+    }
+
+    /// Runs an editing rule at the caret. `false` leaves the key to the input.
+    fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(caret) = self.caret(window, cx) else { return false };
+        let Some(caret) = self.doc.apply(caret, command) else { return false };
+        self.reconcile(Some(caret), window, cx);
+        cx.emit(BlockEditorEvent::Changed);
+        true
+    }
+
+    fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run(command, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The open menu: its block, the highlighted row and the rows on offer.
+    fn menu(&self, window: &Window, cx: &App) -> Option<(BlockId, usize, Vec<&'static SlashItem>)> {
+        let Slash::Open { block, highlighted } = self.slash else { return None };
+        if self.focused(window, cx) != Some(block) {
+            return None;
+        }
+        let items = slash_matches(self.doc.block(block)?.text.strip_prefix('/')?);
+        let last = items.len().checked_sub(1)?;
+        Some((block, highlighted.min(last), items))
+    }
+
+    fn pick(&mut self, block: BlockId, item: &SlashItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc.set_text(block, "");
+        self.doc.set_kind(block, (item.kind)());
+        self.slash = Slash::Closed;
+        self.reconcile(Some(Caret::at(block, 0)), window, cx);
+        cx.emit(BlockEditorEvent::Changed);
+    }
+
+    fn enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if action.secondary {
+            return;
+        }
+        if let Some(title) = self.focused_title(window, cx) {
+            self.split_title(&title, window, cx);
+            return cx.stop_propagation();
+        }
+        if let Some((block, highlighted, items)) = self.menu(window, cx) {
+            self.pick(block, items[highlighted], window, cx);
+            return cx.stop_propagation();
+        }
+        self.command(if action.shift { Command::ShiftEnter } else { Command::Enter }, window, cx);
+    }
+
+    /// Enter in the title: what follows the caret becomes the first block.
+    fn split_title(&mut self, title: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, range) = {
+            let state = title.read(cx);
+            (state.value(), state.selected_range())
+        };
+        let tail = text[range.end..].to_owned();
+        if range.start < text.len() {
+            let head = text[..range.start].to_owned();
+            title.update(cx, |state, cx| state.set_value(head, window, cx));
+            cx.emit(BlockEditorEvent::TitleChanged);
+        }
+        let carried = !tail.is_empty();
+        let caret = self.doc.open_first(tail);
+        self.reconcile(Some(caret), window, cx);
+        if carried {
+            cx.emit(BlockEditorEvent::Changed);
+        }
+    }
+
+    /// Backspace at the very start of the body joins its first paragraph to the title.
+    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.doc.blocks[0].id;
+        let joins = self.caret(window, cx) == Some(Caret::at(first, 0));
+        if let Some(title) = self.title.clone().filter(|_| joins)
+            && let Some(text) = self.doc.take_first()
+        {
+            let head = title.read(cx).value();
+            // The title is one line; a paragraph may hold several.
+            let joined = format!("{head}{}", text.replace('\n', " "));
+            title.update(cx, |state, cx| state.set_value(joined, window, cx));
+            self.place_in_title(&title, head.len(), window, cx);
+            self.reconcile(None, window, cx);
+            if !text.is_empty() {
+                cx.emit(BlockEditorEvent::TitleChanged);
+                cx.emit(BlockEditorEvent::Changed);
+            }
+            return cx.stop_propagation();
+        }
+        self.command(Command::Backspace, window, cx);
+    }
+
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((block, ..)) = self.menu(window, cx) {
+            self.slash = Slash::Dismissed(block);
+            cx.notify();
+            cx.stop_propagation();
+        }
+    }
+
+    /// Up and Down drive the menu while it is open; otherwise they cross to
+    /// the neighboring block from the first or last visual row, keeping the column.
+    fn vertical(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((block, highlighted, items)) = self.menu(window, cx) {
+            let highlighted = if down {
+                (highlighted + 1).min(items.len() - 1)
+            } else {
+                highlighted.saturating_sub(1)
+            };
+            self.slash = Slash::Open { block, highlighted };
+            self.menu_scroll.scroll_to_item(highlighted);
+            cx.notify();
+            return cx.stop_propagation();
+        }
+        if let Some(title) = self.focused_title(window, cx) {
+            if down {
+                let column = title.read(cx).selected_range().end;
+                let caret = self.landing(&self.doc.blocks[0], true, column, cx);
+                self.place(caret, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let Some(caret) = self.caret(window, cx).filter(|caret| caret.range.is_empty()) else { return };
+        let Some(ix) = self.doc.index(caret.block) else { return };
+        let (row, column, rows) = {
+            let state = self.inputs[&caret.block].state.read(cx);
+            let map = state.display_map();
+            let row = map.offset_to_display_row(caret.range.start, false);
+            let column = caret.range.start.saturating_sub(map.display_row_column_to_offset(row, 0));
+            (row, column, map.display_row_count())
+        };
+        if !down && row == 0 && ix == 0 {
+            return self.leave_for_title(window, cx);
+        }
+        let target = if down {
+            (row + 1 >= rows).then_some(ix + 1).filter(|ix| *ix < self.doc.blocks.len())
+        } else {
+            (row == 0).then(|| ix.checked_sub(1)).flatten()
+        };
+        let Some(block) = target.map(|ix| &self.doc.blocks[ix]) else { return };
+        let caret = self.landing(block, down, column, cx);
+        self.place(caret, window, cx);
+        cx.stop_propagation();
+    }
+
+    /// Where a caret arriving in `block` from the row above (`down`) or below
+    /// lands when it keeps its column.
+    fn landing(&self, block: &Block, down: bool, column: usize, cx: &App) -> Caret {
+        let map = self.inputs[&block.id].state.read(cx).display_map();
+        let row = if down { 0 } else { map.display_row_count().saturating_sub(1) };
+        let offset = map.display_row_column_to_offset(row, column).min(block.text.len());
+        let offset = (0..=offset).rev().find(|at| block.text.is_char_boundary(*at)).unwrap_or(0);
+        Caret::at(block.id, offset)
+    }
+
+    /// Up or Left out of the top of the body goes to the end of the title, when there is one.
+    fn leave_for_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = &self.title else { return };
+        let end = title.read(cx).value().len();
+        self.place_in_title(title, end, window, cx);
+        cx.stop_propagation();
+    }
+
+    /// Left at the start of a block and Right at its end cross to the neighbor.
+    fn horizontal(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(title) = self.focused_title(window, cx) {
+            let state = title.read(cx);
+            if right && state.selected_range() == (state.value().len()..state.value().len()) {
+                self.place(Caret::at(self.doc.blocks[0].id, 0), window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let Some(caret) = self.caret(window, cx).filter(|caret| caret.range.is_empty()) else { return };
+        let Some(ix) = self.doc.index(caret.block) else { return };
+        let at = caret.range.start;
+        if !right && at == 0 && ix == 0 {
+            return self.leave_for_title(window, cx);
+        }
+        let target = if right {
+            (at == self.doc.blocks[ix].text.len()).then(|| self.doc.blocks.get(ix + 1)).flatten()
+        } else {
+            (at == 0).then(|| ix.checked_sub(1).map(|ix| &self.doc.blocks[ix])).flatten()
+        };
+        let Some(block) = target else { return };
+        let caret = Caret::at(block.id, if right { 0 } else { block.text.len() });
+        self.place(caret, window, cx);
+        cx.stop_propagation();
+    }
+
+    fn toggle_task(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        self.doc.toggle_task(id);
+        cx.emit(BlockEditorEvent::Changed);
+        cx.notify();
+    }
+
+    /// Cmd+Shift+Up/Down. In the title the chord stays the input's.
+    fn shift(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.focused(window, cx) else { return };
+        cx.stop_propagation();
+        let moved = if down { self.doc.move_down(id) } else { self.doc.move_up(id) };
+        if moved {
+            self.moved(id, window, cx);
+        }
+    }
+
+    /// After `id` changed place: the keyboard is in it and it is in view.
+    fn moved(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let caret = (self.focused(window, cx) != Some(id))
+            .then(|| self.doc.block(id).map(|block| Caret::at(id, block.text.len())))
+            .flatten();
+        self.reconcile(caret, window, cx);
+        if let Some(ix) = self.doc.index(id) {
+            self.scroll.scroll_to_item(self.item(ix));
+        }
+        cx.emit(BlockEditorEvent::Changed);
+    }
+
+    fn drag_moved(&mut self, event: &DragMoveEvent<DraggedBlock>, cx: &mut Context<Self>) {
+        let place = self.place_at(event.drag(cx).0, event.event.position);
+        if place != self.drop {
+            self.drop = place;
+            cx.notify();
+        }
+    }
+
+    /// Where block `id` would land if dropped `at`: above or below the row
+    /// there, by the half of it the pointer is in. The gap under a row is the
+    /// top of the next one. `None` outside the editor and where the drop would
+    /// move nothing.
+    fn place_at(&self, id: BlockId, at: Point<Pixels>) -> Option<Place> {
+        if !self.scroll.bounds().contains(&at) {
+            return None;
+        }
+        let mut place = None;
+        for (ix, block) in self.doc.blocks.iter().enumerate() {
+            let row = self.scroll.bounds_for_item(self.item(ix))?;
+            place = Some(if at.y < row.center().y { Place::Before(block.id) } else { Place::After(block.id) });
+            if at.y < row.bottom() {
+                break;
+            }
+        }
+        place.filter(|place| self.doc.accepts(id, *place))
+    }
+
+    fn dropped(&mut self, drag: &DraggedBlock, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop = None;
+        // Asked again here: a quick drag can end before any move reported it.
+        if let Some(place) = self.place_at(drag.0, window.mouse_position())
+            && self.doc.move_block(drag.0, place)
+        {
+            self.moved(drag.0, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The window rectangle of block `ix`'s row, grip gutter included.
+    #[cfg(test)]
+    pub fn row_bounds(&self, ix: usize) -> gpui::Bounds<Pixels> {
+        self.scroll.bounds_for_item(self.item(ix)).expect("the row was drawn")
+    }
+
+    /// The window rectangle of the title's row.
+    #[cfg(test)]
+    pub fn title_bounds(&self) -> gpui::Bounds<Pixels> {
+        self.scroll.bounds_for_item(0).expect("the title was drawn")
+    }
+
+    /// The window rectangle of the open "/" menu.
+    #[cfg(test)]
+    pub fn menu_bounds(&self) -> gpui::Bounds<Pixels> {
+        self.menu_scroll.bounds()
+    }
+
+    /// Six dots in the row's gutter, shown while the row is hovered. Dragging
+    /// them moves the block.
+    fn grip(
+        &self,
+        block: &Block,
+        group: SharedString,
+        c: &Colors,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = block.id;
+        let text = SharedString::from(block.text.lines().next().unwrap_or_default().to_owned());
+        let rem = window.rem_size();
+        let width = self.scroll.bounds().size.width;
+        div()
+            .id(("block-grip", id as usize))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(len(radius::XS))
+            .cursor_grab()
+            .opacity(0.)
+            .group_hover(group, |el| el.opacity(1.))
+            .hover(|el| el.bg(c.neutral_3))
+            // A press on the grip must not take the keyboard from the block being typed in.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                this.drop = None;
+            }))
+            .on_drag(DraggedBlock(id), move |_, _, _, cx| {
+                cx.new(|_| DragPreview { text: text.clone(), rem, width })
+            })
+            .child(svg().path(ICON_DOTS_SIX_VERTICAL).flex_none().size(len(text::XS.line)).text_color(c.neutral_8))
+    }
+
+    /// A press under the last block continues it.
+    fn focus_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.doc.blocks.last().expect("a doc is never empty");
+        self.place(Caret::at(last.id, last.text.len()), window, cx);
+    }
+
+    fn row(&self, block: &Block, row: Row, c: &Colors, window: &Window, cx: &mut Context<Self>) -> Div {
+        let id = block.id;
+        let marker = match block.kind {
+            Kind::Bullet => Some(Marker::Bullet),
+            Kind::Numbered => row.number.map(|n| Marker::Number(n as u32)),
+            Kind::Task { checked } => Some(Marker::Task { index: 0, checked }),
+            _ => None,
+        };
+        let gutter = marker.map(|marker| {
+            let gutter = div().flex_none().w(len(card_text::marker_gutter(marker))).text_style(text::S);
+            match marker {
+                Marker::Bullet => gutter.child("•"),
+                Marker::Number(n) => gutter.child(format!("{n}.")),
+                Marker::Task { checked, .. } => gutter.pt(len((text::S.line - CHECKBOX) / 2.0)).child(
+                    node_view::checkbox(("block-task", id as usize), checked, c)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_task(id, cx))),
+                ),
+            }
+        });
+
+        let (style, face): (TextStyle, FontWeight) = match block.kind {
+            Kind::Heading(1) => (text::L, weight::HEAVY),
+            Kind::Heading(2) => (text::M, weight::HEAVY),
+            Kind::Heading(_) => (text::M, weight::MEDIUM),
+            Kind::Code { .. } | Kind::Raw => (card_text::CODE, weight::REGULAR),
+            _ => (text::S, weight::REGULAR),
+        };
+        let source = matches!(block.kind, Kind::Code { .. } | Kind::Raw);
+        let input = Textarea::new(&self.inputs[&id].state)
+            .appearance(false)
+            .xsmall()
+            .text_style(style)
+            .font_weight(face)
+            .when(source, |el| el.font_family(cx.theme().mono_font_family.clone()))
+            .when(block.kind == Kind::Raw, |el| el.text_color(c.neutral_7));
+        let field = div().flex_1().min_w_0().child(input).map(|el| match &block.kind {
+            Kind::Code { lang } => el
+                .relative()
+                .p(len(CODE_PAD))
+                .rounded(len(radius::S))
+                .bg(c.neutral_3)
+                .when(!lang.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(len(CODE_PAD))
+                            .right(len(CODE_PAD))
+                            .text_style(card_text::CODE)
+                            .text_color(c.neutral_7)
+                            .child(SharedString::from(lang.clone())),
+                    )
+                }),
+            _ => el,
+        });
+        let indent = space::S * row.depth as f32;
+        let group = SharedString::from(format!("block-{id}"));
+        // Beside the row's first line of text.
+        let grip = div()
+            .absolute()
+            .left(len(indent))
+            .top(len(if matches!(block.kind, Kind::Code { .. }) { CODE_PAD } else { 0.0 }))
+            .w(len(GRIP_W))
+            .h(len(style.line))
+            .child(self.grip(block, group.clone(), c, window, cx));
+        div()
+            .group(group)
+            .relative()
+            .flex_none()
+            .flex()
+            .items_start()
+            .pl(len(GUTTER + indent))
+            .child(grip)
+            .children(gutter)
+            .child(field)
+    }
+
+    /// The line in the gap above or below a row, where the dragged block would land.
+    fn drop_line(&self, block: &Block, c: &Colors, cx: &App) -> Option<Div> {
+        let place = self.drop.filter(|_| cx.has_active_drag())?;
+        let line = div().absolute().left(len(GUTTER)).right_0().h(len(DROP_LINE)).bg(c.color_1);
+        // Centered in the gap between two rows. Nothing is above the first row
+        // of a body without a title, and the line would be clipped there.
+        let outside = len(-(space::XXS + DROP_LINE) / 2.0);
+        let topmost = self.title.is_none() && self.doc.blocks[0].id == block.id;
+        match place {
+            Place::Before(id) if id == block.id && topmost => Some(line.top_0()),
+            Place::Before(id) if id == block.id => Some(line.top(outside)),
+            Place::After(id) if id == block.id => Some(line.bottom(outside)),
+            _ => None,
+        }
+    }
+
+    /// Hangs under its block's row, styled like the palette's rows. Deferred so
+    /// the card's clipping and the rows below do not hide it.
+    fn menu_view(
+        &self,
+        (block, highlighted, items): &(BlockId, usize, Vec<&'static SlashItem>),
+        row: Bounds<Pixels>,
+        c: &Colors,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let fill = c.neutral_3;
+        let (block, highlighted) = (*block, *highlighted);
+        let rows = items.iter().copied().enumerate().map(|(ix, item)| {
+            div()
+                .id(("slash-row", ix))
+                .flex_none()
+                .p(len(space::XS))
+                .rounded(len(radius::S))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(len(space::L))
+                .cursor_pointer()
+                .when(ix == highlighted, |el| el.bg(fill))
+                .hover(move |el| el.bg(fill))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick(block, item, window, cx)))
+                .child(item.label)
+                .child(div().text_style(text::XS).text_color(c.neutral_7).child(item.hint))
+        });
+        let menu = div()
+            .id("slash-menu")
+            .occlude()
+            .max_h(len(MENU_HEIGHT))
+            .overflow_y_scroll()
+            .track_scroll(&self.menu_scroll)
+            .flex()
+            .flex_col()
+            .gap(len(space::XXS))
+            .p(len(space::XXS))
+            .rounded(len(radius::S))
+            .bg(c.popup)
+            .shadow(style::shadow_m(c))
+            .text_style(text::S)
+            .text_color(c.neutral_10)
+            // A press on the menu must not reach the canvas or take the keyboard from the block.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .children(rows);
+        // Below the row, or above it when that has more room: never over it.
+        let gap = len(space::XXS).to_pixels(window.rem_size());
+        deferred(anchored().anchor(Anchor::TopLeft).attach(row, Anchor::BottomLeft).offset(point(px(0.), gap)).child(menu))
+    }
+}
+
+impl Render for BlockEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = style::colors(cx);
+        let menu = self.menu(window, cx);
+        let mut rows = Vec::with_capacity(self.doc.blocks.len());
+        for (ix, (block, row)) in self.doc.blocks.iter().zip(self.doc.rows()).enumerate() {
+            let menu = menu.as_ref().filter(|(at, ..)| *at == block.id).and_then(|open| {
+                // The row's bounds are last frame's. A row drawn for the first
+                // time has none yet, so the menu waits one frame for them.
+                let Some(bounds) = self.scroll.bounds_for_item(self.item(ix)) else {
+                    window.request_animation_frame();
+                    return None;
+                };
+                Some(self.menu_view(open, bounds, &c, window, cx))
+            });
+            let line = self.drop_line(block, &c, cx);
+            rows.push(self.row(block, row, &c, window, cx).children(menu).children(line));
+        }
+        let title = self.title.as_ref().map(|title| {
+            // Sized like a block's input, so the title lines up with the text
+            // under it. That size is shorter than a line of the title's type.
+            let input = Input::new(title)
+                .appearance(false)
+                .xsmall()
+                .text_style(text::M)
+                .font_weight(weight::MEDIUM)
+                .min_h(len(text::M.line));
+            div().flex_none().pl(len(GUTTER)).child(input)
+        });
+        div()
+            .id("blocks")
+            .key_context(CONTEXT)
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .flex()
+            .flex_col()
+            .gap(len(space::XXS))
+            .pr(len(space::XXS))
+            .text_color(c.neutral_8)
+            .capture_action(cx.listener(Self::enter))
+            .capture_action(cx.listener(Self::escape))
+            .capture_action(cx.listener(Self::backspace))
+            .capture_action(cx.listener(|this, _: &MoveBlockUp, window, cx| this.shift(false, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveBlockDown, window, cx| this.shift(true, window, cx)))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedBlock>, _, cx| {
+                this.drag_moved(event, cx)
+            }))
+            .on_drop(cx.listener(Self::dropped))
+            .children(title)
+            .capture_action(cx.listener(|this, _: &Delete, window, cx| {
+                this.command(Command::Delete, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                this.command(Command::Indent, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                this.command(Command::Outdent, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.vertical(false, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| this.vertical(true, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| this.horizontal(false, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| this.horizontal(true, window, cx)))
+            .children(rows)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(len(space::L))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                        this.focus_end(window, cx)
+                    })),
+            )
+    }
+}

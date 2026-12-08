@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::camera::MAX_ZOOM;
+use crate::zen::{CLOSE, OPEN};
 use crate::interaction::MIN_NODE_SIZE;
 use brain_core::Shot;
 use gpui::{
@@ -34,6 +35,7 @@ fn open(cx: &mut TestAppContext, seed: impl FnOnce(&Store)) -> Bench<'_> {
     cx.update(|cx| {
         gpui_component::init(cx);
         bind_keys(cx);
+        crate::block_editor::bind_keys(cx);
     });
     let dir = tempfile::tempdir().unwrap();
     let other = Store::open(dir.path()).unwrap();
@@ -92,6 +94,11 @@ impl Bench<'_> {
         self.cx.run_until_parked();
     }
 
+    /// Lets a note's page finish growing or shrinking.
+    fn settle(&mut self, phase: Duration) {
+        self.wait(phase.as_millis() as u64);
+    }
+
     fn selected(&mut self) -> Vec<NodeId> {
         self.canvas.read_with(self.cx, |c, _| c.selection.iter().cloned().collect())
     }
@@ -145,8 +152,9 @@ fn double_click_creates_a_note_and_typing_persists_it(cx: &mut TestAppContext) {
 
     b.cx.simulate_input("!");
     b.cx.simulate_keystrokes("escape");
-    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
     assert_eq!(b.other.graph().unwrap().nodes[0].body, "moves by default!");
+    b.settle(CLOSE);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
     assert_eq!(b.selected().len(), 1, "the note stays selected after leaving edit mode");
 }
 
@@ -156,6 +164,7 @@ fn a_note_left_blank_is_discarded(cx: &mut TestAppContext) {
     b.double_click(at(300., 200.));
     assert_eq!(b.titles(), [""]);
     b.cx.simulate_keystrokes("escape");
+    b.settle(CLOSE);
     assert_eq!(b.titles(), Vec::<String>::new());
 }
 
@@ -356,7 +365,7 @@ fn another_process_s_writes_appear_without_clobbering_the_open_editor(cx: &mut T
 
     let (count, title, body) = b.canvas.read_with(b.cx, |c, cx| {
         let editor = c.editing.as_ref().unwrap();
-        (c.graph.nodes.len(), editor.title.read(cx).value(), editor.body.read(cx).value())
+        (c.graph.nodes.len(), editor.title.read(cx).value(), editor.body.read(cx).markdown())
     });
     assert_eq!(count, 3, "the foreign note is on the canvas");
     assert_eq!(title, "Renamed remotely", "the untouched field follows the store");
@@ -424,7 +433,290 @@ fn enter_in_the_title_moves_to_the_body(cx: &mut TestAppContext) {
     b.cx.simulate_input("line two");
     b.cx.simulate_keystrokes("escape");
     let node = b.other.graph().unwrap().nodes.remove(0);
-    assert_eq!((node.title.as_str(), node.body.as_str()), ("T", "line one\nline two"));
+    assert_eq!((node.title.as_str(), node.body.as_str()), ("T", "line one\n\nline two"));
+}
+
+/// Opens a new note with the keyboard in its empty body.
+fn new_note_body(cx: &mut TestAppContext) -> Bench<'_> {
+    let mut b = open(cx, |_| {});
+    b.double_click(at(300., 200.));
+    b.cx.simulate_keystrokes("enter");
+    b.settle(OPEN);
+    b
+}
+
+fn stored_body(b: &Bench) -> String {
+    b.other.graph().unwrap().nodes[0].body.clone()
+}
+
+#[gpui::test]
+fn a_typed_task_prefix_is_stored_as_a_task(cx: &mut TestAppContext) {
+    let b = new_note_body(cx);
+    b.cx.simulate_input("- [ ] buy milk");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_body(&b), "- [ ] buy milk");
+}
+
+#[gpui::test]
+fn a_typed_heading_then_enter_starts_a_paragraph(cx: &mut TestAppContext) {
+    let b = new_note_body(cx);
+    b.cx.simulate_input("# Title");
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("text");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_body(&b), "# Title\n\ntext");
+}
+
+#[gpui::test]
+fn a_list_typed_key_by_key_continues_nests_and_ends_on_an_empty_item(cx: &mut TestAppContext) {
+    let b = new_note_body(cx);
+    b.cx.simulate_keystrokes("1 . space a enter b enter c tab enter enter enter d escape");
+    assert_eq!(stored_body(&b), "1. a\n2. b\n   1. c\n\nd");
+}
+
+#[gpui::test]
+fn shift_enter_breaks_the_line_inside_a_paragraph(cx: &mut TestAppContext) {
+    let b = new_note_body(cx);
+    b.cx.simulate_input("line one");
+    b.cx.simulate_keystrokes("shift-enter");
+    b.cx.simulate_input("line two");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_body(&b), "line one\nline two");
+}
+
+#[gpui::test]
+fn backspace_at_the_start_of_a_block_joins_it_to_the_one_above(cx: &mut TestAppContext) {
+    let b = new_note_body(cx);
+    b.cx.simulate_input("ab");
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("cd");
+    b.cx.simulate_keystrokes("left left backspace");
+    b.cx.simulate_input("-");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_body(&b), "ab-cd");
+}
+
+#[gpui::test]
+fn arrows_cross_between_blocks(cx: &mut TestAppContext) {
+    let b = new_note_body(cx);
+    b.cx.simulate_input("one");
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("two");
+    b.cx.simulate_keystrokes("up");
+    b.cx.simulate_input("A");
+    b.cx.simulate_keystrokes("right");
+    b.cx.simulate_input("B");
+    b.cx.simulate_keystrokes("left left");
+    b.cx.simulate_input("C");
+    b.cx.simulate_keystrokes("down");
+    b.cx.simulate_input("D");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_body(&b), "oneAC\n\nBtwoD");
+}
+
+#[gpui::test]
+fn the_slash_menu_filters_as_you_type_and_enter_picks(cx: &mut TestAppContext) {
+    let b = new_note_body(cx);
+    b.cx.simulate_input("/head");
+    b.cx.simulate_keystrokes("down enter");
+    b.cx.simulate_input("Sub");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_body(&b), "## Sub");
+}
+
+#[gpui::test]
+fn clicking_a_slash_menu_row_picks_it_and_typing_continues_in_the_block(cx: &mut TestAppContext) {
+    let mut b = new_note_body(cx);
+    b.cx.simulate_input("/");
+    // The page's rows start at (601, 124). The first block ends 53 below that,
+    // where the menu hangs: rows 42 tall, 5 apart, 5 below the row. This is the second, "Heading 1".
+    b.click(at(646., 255.), NONE);
+    b.cx.simulate_input("Big");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_body(&b), "# Big");
+}
+
+#[gpui::test]
+fn clicking_a_task_s_box_in_the_editor_checks_it(cx: &mut TestAppContext) {
+    let mut b = new_note_body(cx);
+    b.cx.simulate_input("[] milk");
+    // The box sits past the 21-wide grip gutter, under the title row.
+    b.click(at(625., 168.), NONE);
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_body(&b), "- [x] milk");
+}
+
+#[gpui::test]
+fn the_slash_menu_opens_beside_the_block_without_covering_it(cx: &mut TestAppContext) {
+    // Enough paragraphs to fill the page, so the last one sits at its bottom.
+    let mut b = edit_note(cx, &vec!["p"; 40].join("\n\n"));
+    b.cx.simulate_keystrokes(&format!("{}cmd-right enter", "down ".repeat(40)));
+    b.cx.simulate_input("/");
+    b.wait(50);
+    let (row, menu) = b.canvas.read_with(b.cx, |c, cx| {
+        let body = c.editing.as_ref().unwrap().body.read(cx);
+        (body.row_bounds(40), body.menu_bounds())
+    });
+    assert!(row.top() > px(540.), "the row {row:?} is in the lower half of the window");
+    assert!(menu.size.height > px(0.), "the menu is drawn");
+    assert!(!row.intersects(&menu), "the menu {menu:?} covers the row {row:?}");
+    assert!(menu.bottom() <= px(1080.), "the menu {menu:?} is inside the window");
+}
+
+#[gpui::test]
+fn escape_closes_the_slash_menu_before_it_ends_the_edit(cx: &mut TestAppContext) {
+    let mut b = new_note_body(cx);
+    b.cx.simulate_input("/");
+    b.cx.simulate_keystrokes("escape");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_some()), "only the menu closed");
+    b.cx.simulate_input("x");
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("y");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_body(&b), "/x\n\ny", "a dismissed menu leaves Enter to the block");
+    b.settle(CLOSE);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
+}
+
+/// Opens a stored note titled "Hello" for editing, the keyboard in its body.
+fn edit_note<'a>(cx: &'a mut TestAppContext, body: &str) -> Bench<'a> {
+    let mut b = open(cx, |s| {
+        s.create_note("Hello", body, Some((100., 100.))).unwrap();
+    });
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.settle(OPEN);
+    b
+}
+
+fn stored_text(b: &Bench) -> (String, String) {
+    let node = b.other.graph().unwrap().nodes.remove(0);
+    (node.title, node.body)
+}
+
+/// Where a press grabs the grip of the `ix`-th block, and the bottom of that
+/// block's row.
+fn grip_and_bottom(b: &mut Bench, ix: usize) -> (Point<Pixels>, Point<Pixels>) {
+    let row = b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).row_bounds(ix));
+    let grip = row.origin + at(8., 11.);
+    (grip, at(f32::from(row.center().x), f32::from(row.bottom()) - 2.))
+}
+
+#[gpui::test]
+fn dragging_a_block_by_its_grip_drops_it_under_another(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "one\n\ntwo\n\nthree");
+    let rect = b.other.graph().unwrap().nodes[0].rect;
+    let (grip, _) = grip_and_bottom(&mut b, 0);
+    let (_, under_two) = grip_and_bottom(&mut b, 1);
+    let (_, under_three) = grip_and_bottom(&mut b, 2);
+    b.cx.simulate_mouse_move(grip, None, NONE);
+    b.press(grip, NONE, 1);
+    b.cx.simulate_mouse_move(under_two, MouseButton::Left, NONE);
+    b.cx.simulate_mouse_move(under_three, MouseButton::Left, NONE);
+    b.release(under_three);
+    b.cx.simulate_input("!");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(
+        stored_text(&b),
+        ("Hello".into(), "two\n\nthree\n\n!one".into()),
+        "the block moved with the caret that was in it"
+    );
+    assert_eq!(b.other.graph().unwrap().nodes[0].rect, rect, "the card stayed where it was");
+}
+
+#[gpui::test]
+fn a_dragged_item_takes_its_nested_items_and_the_title_stays_on_top(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "- a\n  - a1\n- b\n\ntext");
+    let (grip, _) = grip_and_bottom(&mut b, 0);
+    let (_, under_text) = grip_and_bottom(&mut b, 3);
+    b.drag(grip, under_text);
+    b.wait(350);
+    assert_eq!(stored_text(&b), ("Hello".into(), "- b\n\ntext\n\n- a\n  - a1".into()));
+
+    // Now "text" is the second row. Over the title is not a place to drop it.
+    let (grip, _) = grip_and_bottom(&mut b, 1);
+    let first = b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).row_bounds(0));
+    b.drag(grip, at(f32::from(first.center().x), f32::from(first.top()) - 20.));
+    b.wait(350);
+    assert_eq!(stored_text(&b), ("Hello".into(), "text\n\n- b\n- a\n  - a1".into()), "it lands under the title");
+}
+
+#[gpui::test]
+fn a_grip_dragged_out_of_the_page_moves_neither_the_block_nor_the_card(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "one\n\ntwo");
+    let rect = b.other.graph().unwrap().nodes[0].rect;
+    let (grip, _) = grip_and_bottom(&mut b, 0);
+    // The page starts at x 591: this is the backdrop, over the note's own card.
+    b.drag(grip, at(300., 150.));
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_some()), "the note is still being edited");
+    b.cx.simulate_input("!");
+    b.cx.simulate_keystrokes("escape");
+    let node = b.other.graph().unwrap().nodes.remove(0);
+    assert_eq!(node.body, "!one\n\ntwo", "the keyboard stayed in the block that had it");
+    assert_eq!(node.rect, rect);
+}
+
+#[gpui::test]
+fn cmd_shift_arrows_move_the_block_being_typed_in(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "one\n\ntwo\n\nthree");
+    b.cx.simulate_keystrokes("down down cmd-shift-up cmd-shift-up");
+    b.wait(350);
+    assert_eq!(stored_text(&b), ("Hello".into(), "three\n\none\n\ntwo".into()));
+
+    b.cx.simulate_keystrokes("cmd-shift-up");
+    b.cx.simulate_input("!");
+    b.cx.simulate_keystrokes("cmd-shift-down escape");
+    assert_eq!(
+        stored_text(&b),
+        ("Hello".into(), "one\n\n!three\n\ntwo".into()),
+        "the top block stops under the title, and the keyboard travels with the block"
+    );
+}
+
+#[gpui::test]
+fn enter_inside_the_title_moves_the_rest_of_it_into_a_new_first_block(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_note("HelloWorld", "rest", Some((100., 100.))).unwrap();
+    });
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("enter up left left left left left enter");
+    b.cx.simulate_input("!");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_text(&b), ("Hello".into(), "!World\n\nrest".into()));
+}
+
+#[gpui::test]
+fn backspace_at_the_start_of_the_first_paragraph_joins_it_to_the_title(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "World\n\n# rest");
+    b.cx.simulate_keystrokes("up right backspace");
+    b.cx.simulate_input("-");
+    b.wait(350);
+    assert_eq!(stored_text(&b), ("Hello-World".into(), "# rest".into()));
+
+    // The heading is first now: Backspace makes it a paragraph before it joins the title.
+    b.cx.simulate_keystrokes("down cmd-left backspace");
+    b.wait(350);
+    assert_eq!(stored_text(&b), ("Hello-World".into(), "rest".into()));
+    b.cx.simulate_keystrokes("backspace escape");
+    assert_eq!(stored_text(&b), ("Hello-Worldrest".into(), String::new()));
+}
+
+#[gpui::test]
+fn opening_a_note_does_not_rewrite_it_and_markdown_outside_the_blocks_survives_an_edit(
+    cx: &mut TestAppContext,
+) {
+    let body = "* loose\n\n> quoted\n\n| a | b |\n| - | - |\n";
+    let mut b = open(cx, |s| {
+        s.create_note("T", body, Some((100.0, 100.0))).unwrap();
+    });
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.wait(450);
+    assert_eq!(stored_body(&b), body, "untouched, the stored text is left as written");
+
+    b.cx.simulate_input("very ");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(stored_body(&b), "- very loose\n\n> quoted\n\n| a | b |\n| - | - |");
 }
 
 #[gpui::test]
@@ -833,4 +1125,223 @@ fn a_group_made_before_its_note_was_fitted_still_frames_it(cx: &mut TestAppConte
     assert!(note.rect.h > 180.0, "the note was fitted to its text: {:?}", note.rect);
     assert!(group.frames(note), "{:?} still frames {:?}", group.rect, note.rect);
     assert_eq!(group.rect.y + group.rect.h, note.rect.y + note.rect.h + brain_core::GROUP_PAD);
+}
+
+fn zen(b: &mut Bench) -> &'static str {
+    b.canvas.read_with(b.cx, |c, _| match c.zen {
+        Zen::Closed => "closed",
+        Zen::Opening { .. } => "opening",
+        Zen::Open => "open",
+        Zen::Closing { .. } => "closing",
+    })
+}
+
+fn title_bounds(b: &mut Bench) -> Bounds<Pixels> {
+    b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).title_bounds())
+}
+
+/// Where the title row sits in the open page of the 1920 by 1080 test window:
+/// 45 em of text and the page's padding, centered, under the top bar.
+fn page_title() -> Bounds<Pixels> {
+    Bounds::new(at(601., 124.), size(px(691.), px(26.)))
+}
+
+#[gpui::test]
+fn a_new_note_opens_as_a_page_and_escape_shrinks_it_back_into_its_card(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.double_click(at(300., 200.));
+    assert_eq!(zen(&mut b), "opening");
+    b.cx.simulate_input("Ownership");
+    b.settle(OPEN);
+    assert_eq!(zen(&mut b), "open");
+    assert_eq!(title_bounds(&mut b), page_title(), "the title is typed in the page, not in the card");
+
+    b.cx.simulate_keystrokes("enter");
+    b.cx.simulate_input("moves");
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(zen(&mut b), "closing");
+    assert_eq!(stored_text(&b), ("Ownership".into(), "moves".into()), "saved before it shrinks");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_some()), "the edit ends with the shrink");
+
+    b.settle(CLOSE);
+    assert_eq!(zen(&mut b), "closed");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
+    assert_eq!(stored_text(&b), ("Ownership".into(), "moves".into()));
+    assert_eq!(b.selected().len(), 1);
+}
+
+#[gpui::test]
+fn a_blank_note_fades_out_where_it_stands_and_is_deleted_when_it_is_gone(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.double_click(at(300., 200.));
+    b.cx.simulate_keystrokes("escape");
+    // (exit, card hidden, ring, presence) now.
+    let look = |b: &mut Bench| {
+        b.canvas.read_with(b.cx, |c, cx| {
+            let now = cx.background_executor().now();
+            let exit = match c.zen {
+                Zen::Closing { exit, .. } => Some(exit),
+                _ => None,
+            };
+            (exit, c.paged_node().is_some(), c.zen.ring(now), c.zen.presence(now))
+        })
+    };
+    assert_eq!(look(&mut b), (Some(Exit::Discard), true, 0.0, 1.0));
+    b.wait(100);
+    let (exit, hidden, ring, presence) = look(&mut b);
+    assert_eq!((exit, hidden, ring), (Some(Exit::Discard), true, 0.0));
+    assert!(0.0 < presence && presence < 1.0, "fading: {presence}");
+    assert_eq!(b.titles(), [""], "the note is deleted once the sheet is gone");
+    b.settle(CLOSE);
+    assert_eq!(zen(&mut b), "closed");
+    assert_eq!(b.titles(), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn a_note_with_text_goes_home_with_its_ring(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.double_click(at(300., 200.));
+    b.settle(OPEN);
+    b.cx.simulate_input("Kept");
+    b.cx.simulate_keystrokes("escape");
+    let exit = b.canvas.read_with(b.cx, |c, _| match c.zen {
+        Zen::Closing { exit, .. } => exit,
+        _ => panic!("the page is not closing"),
+    });
+    assert_eq!(exit, Exit::Home);
+    b.settle(CLOSE);
+    assert_eq!(b.titles(), ["Kept"]);
+}
+
+#[gpui::test]
+fn escape_while_the_page_is_still_growing_shrinks_it_from_where_it_stood(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.double_click(at(300., 200.));
+    b.cx.simulate_input("Quick");
+    b.wait(20);
+    b.cx.simulate_keystrokes("escape");
+    let from = b.canvas.read_with(b.cx, |c, _| match c.zen {
+        Zen::Closing { from, .. } => from,
+        _ => panic!("the page is not closing"),
+    });
+    assert!(0.0 < from && from < 1.0, "it was {from} open");
+    b.settle(CLOSE);
+    assert_eq!(zen(&mut b), "closed");
+    assert_eq!(b.titles(), ["Quick"]);
+}
+
+#[gpui::test]
+fn a_press_on_the_backdrop_saves_and_closes_and_the_canvas_under_it_is_inert(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.settle(OPEN);
+    b.cx.simulate_input("mine");
+
+    b.cx.simulate_event(ScrollEvent {
+        position: at(300., 600.),
+        delta: gpui::ScrollDelta::Pixels(at(10., 25.)),
+        ..Default::default()
+    });
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera::default(), "scrolling does not pan");
+
+    // Over note B, left of the page.
+    b.click(at(550., 150.), NONE);
+    assert_eq!(zen(&mut b), "closing");
+    assert_eq!(b.other.node(&a).unwrap().unwrap().body, "mine");
+    b.assert_selected(&[&a]);
+    b.settle(CLOSE);
+    assert_eq!(zen(&mut b), "closed");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
+    b.assert_selected(&[&a]);
+}
+
+#[gpui::test]
+fn the_page_s_text_is_full_size_whatever_the_zoom(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_note("Hello", "world", Some((100., 100.))).unwrap();
+    });
+    b.canvas.update(b.cx, |c, cx| {
+        c.camera.zoom = 0.5;
+        cx.notify();
+    });
+    b.click(at(100., 100.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.settle(OPEN);
+    assert_eq!(title_bounds(&mut b), page_title(), "a title line is 26 tall, not the card's 13");
+    let row = b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).row_bounds(0));
+    assert_eq!(row, Bounds::new(at(601., 155.), size(px(691.), px(22.))));
+}
+
+#[gpui::test]
+fn a_note_deleted_elsewhere_while_its_page_is_open_closes_the_page(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.settle(OPEN);
+    b.other.delete_node(&a).unwrap();
+    b.wait(450);
+    assert_eq!(zen(&mut b), "closed");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_none()));
+    assert_eq!(b.titles(), ["B"]);
+}
+
+#[gpui::test]
+fn cmd_k_and_cmd_g_close_the_page_at_once_and_save(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "");
+    b.cx.simulate_input("typed");
+    b.cx.simulate_keystrokes("cmd-k");
+    assert_eq!(zen(&mut b), "closed");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.palette.is_some() && c.editing.is_none()));
+    assert_eq!(stored_text(&b), ("Hello".into(), "typed".into()));
+
+    b.cx.simulate_keystrokes("escape enter");
+    b.cx.simulate_input("re");
+    b.cx.simulate_keystrokes("cmd-g");
+    assert_eq!(zen(&mut b), "closed", "the group's name is edited in its frame");
+    let nodes = b.other.graph().unwrap().nodes;
+    assert_eq!(nodes[0].body, "retyped");
+    assert_eq!(nodes[1].kind, NodeKind::Group);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.as_ref().is_some_and(|e| e.id == nodes[1].id)));
+}
+
+#[gpui::test]
+fn the_bars_give_way_to_the_open_page_and_return_when_it_closes(cx: &mut TestAppContext) {
+    let mut b = edit_note(cx, "");
+    // Where the Shortcuts button sits, bottom left.
+    let button = at(60., 1080. - bottom_bar::HEIGHT / 2.);
+    b.click(button, NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| !c.shortcuts_open), "its button is not there to press");
+    assert_eq!(zen(&mut b), "closing", "the press fell on the backdrop");
+    b.settle(CLOSE);
+    assert_eq!(zen(&mut b), "closed");
+
+    b.click(button, NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.shortcuts_open), "the bar is back");
+}
+
+#[gpui::test]
+fn the_page_stands_in_for_its_card_from_the_first_frame_until_it_has_shrunk_back(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    let paged = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.paged_node().cloned());
+    b.click(at(150., 150.), NONE);
+    assert_eq!(paged(&mut b), None);
+    b.cx.simulate_keystrokes("enter");
+    assert_eq!(paged(&mut b), Some(a.clone()), "no card under the growing sheet");
+    b.wait(20);
+    assert_eq!(paged(&mut b), Some(a.clone()));
+    b.settle(OPEN);
+    assert_eq!(paged(&mut b), Some(a.clone()));
+
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(paged(&mut b), Some(a.clone()), "still the sheet while it shrinks");
+    b.settle(CLOSE);
+    assert_eq!(paged(&mut b), None, "the card is drawn again");
+    b.assert_selected(&[&a]);
 }

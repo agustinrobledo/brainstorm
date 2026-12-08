@@ -10,6 +10,7 @@ use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::bottom_bar;
 use crate::top_bar;
+use crate::zen::{self, Exit, Zen};
 use crate::style::{self, Typography as _, len, radius, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
@@ -21,7 +22,7 @@ use gpui::{
     App, Bounds, ClipboardEntry, Context, CursorStyle, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, Styled as _,
-    Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
+    Task, Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::input::{Escape, MoveDown, MoveUp};
 use std::collections::{BTreeSet, HashMap};
@@ -86,6 +87,8 @@ pub struct Canvas {
     hovered: Option<NodeId>,
     space_held: bool,
     editing: Option<Editor>,
+    /// Not `Closed` only while `editing` is a note's editor.
+    zen: Zen,
     palette: Option<Palette>,
     shortcuts_open: bool,
     capture_running: Arc<AtomicBool>,
@@ -122,6 +125,7 @@ impl Canvas {
             hovered: None,
             space_held: false,
             editing: None,
+            zen: Zen::Closed,
             palette: None,
             shortcuts_open: false,
             capture_running: Arc::new(AtomicBool::new(false)),
@@ -145,7 +149,7 @@ impl Canvas {
             *degree.entry(e.from.clone()).or_default() += 1;
             *degree.entry(e.to.clone()).or_default() += 1;
         }
-        let editing = self.editing.as_ref().map(|e| e.id.clone());
+        let editing = self.card_editor().map(|e| e.id.clone());
         let held: Vec<NodeId> = self.interaction.held_nodes().into_iter().cloned().collect();
         let mut refitted = Vec::new();
         for node in &mut self.graph.nodes {
@@ -274,7 +278,10 @@ impl Canvas {
                     self.editing = Some(editor);
                 }
                 // Deleted by another process while open: nothing left to edit.
-                None => self.focus.focus(window, cx),
+                None => {
+                    self.zen = Zen::Closed;
+                    self.focus.focus(window, cx);
+                }
             }
         }
         self.ensure_capture();
@@ -323,6 +330,7 @@ impl Canvas {
     fn start_editing(&mut self, id: &NodeId, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_editing(window, cx);
         let Some(node) = self.node(id) else { return };
+        let note = node.kind == NodeKind::Note;
         let has_body = CardKind::of(&node.kind).has_body();
         let field = if node.title.is_empty() || !has_body { Field::Title } else { Field::Body };
         let editor = Editor::new(node, window, cx);
@@ -333,16 +341,86 @@ impl Canvas {
         }
         self.selection = BTreeSet::from([id.clone()]);
         self.editing = Some(editor);
+        if note {
+            // The bar that opens them is hidden while the page is up.
+            self.shortcuts_open = false;
+            self.zen = if cx.reduce_motion() {
+                Zen::Open
+            } else {
+                Zen::Opening {
+                    started: cx.background_executor().now(),
+                    _settle: self.after(zen::OPEN, window, cx, |this, _, cx| {
+                        this.zen = Zen::Open;
+                        cx.notify();
+                    }),
+                }
+            };
+        }
         cx.notify();
     }
 
+    /// Runs `then` on this view once `delay` has passed, unless the task is dropped first.
+    fn after(
+        &self,
+        delay: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: fn(&mut Self, &mut Window, &mut Context<Self>),
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update_in(cx, then).ok();
+        })
+    }
+
+    /// The note whose page is up: its card is not drawn, the page stands in for it.
+    fn paged_node(&self) -> Option<&NodeId> {
+        self.editing.as_ref().filter(|_| !self.zen.is_closed()).map(|e| &e.id)
+    }
+
+    /// The editor when it is drawn in its card. A note's is drawn in the zen page.
+    fn card_editor(&self) -> Option<&Editor> {
+        self.editing.as_ref().filter(|_| self.zen.is_closed())
+    }
+
+    /// Ends the edit as the user asked to: an open page saves, shrinks into
+    /// its card, and only then is the edit over.
+    pub fn leave_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        match self.zen {
+            Zen::Closing { .. } => {}
+            Zen::Opening { .. } | Zen::Open if !cx.reduce_motion() => {
+                self.flush_editor(window, cx);
+                // Keys pressed while it shrinks are the canvas's again.
+                self.focus.focus(window, cx);
+                let exit = if self.is_stray(cx) { Exit::Discard } else { Exit::Home };
+                self.zen = Zen::Closing {
+                    started: now,
+                    from: self.zen.openness(now),
+                    exit,
+                    _settle: self.after(zen::CLOSE, window, cx, Self::stop_editing),
+                };
+                cx.notify();
+            }
+            Zen::Closed | Zen::Opening { .. } | Zen::Open => self.stop_editing(window, cx),
+        }
+    }
+
+    /// A note left with no text was a stray double-click, not a note.
+    fn is_stray(&self, cx: &Context<Self>) -> bool {
+        self.editing.as_ref().is_some_and(|editor| {
+            editor.is_blank(cx) && self.node(&editor.id).is_some_and(|n| n.kind == NodeKind::Note)
+        })
+    }
+
+    /// Ends the edit at once, page or not. A stray note is deleted here, which
+    /// is when its page, faded out by now, stops standing in for its card.
     fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.zen = Zen::Closed;
         self.flush_editor(window, cx);
+        let stray = self.is_stray(cx);
         let Some(editor) = self.editing.take() else { return };
         self.focus.focus(window, cx);
-        // A note left with no text was a stray double-click, not a note.
-        let stray = editor.is_blank(cx)
-            && self.node(&editor.id).is_some_and(|n| n.kind == NodeKind::Note);
         if stray {
             self.commit(window, cx, |store| store.delete_node(&editor.id));
         }
@@ -382,8 +460,9 @@ impl Canvas {
         self.commit(window, cx, |store| store.update_text(id, None, Some(&body)));
     }
 
-    /// Enter in the title moves on to the body, or ends the edit when the
-    /// node has no body.
+    /// Enter in a title that has its own input moves on to the body, or ends
+    /// the edit when the node has no body. A note's title is a row of its
+    /// body, where the block editor takes the key.
     pub fn title_entered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &self.editing else { return };
         let has_body = self.node(&editor.id).is_some_and(|n| CardKind::of(&n.kind).has_body());
@@ -460,7 +539,7 @@ impl Canvas {
         } else if self.shortcuts_open {
             self.toggle_shortcuts(cx);
         } else if self.editing.is_some() {
-            self.stop_editing(window, cx);
+            self.leave_editing(window, cx);
         } else {
             self.interaction = Interaction::Idle;
             self.selection.clear();
@@ -602,7 +681,7 @@ impl Canvas {
     }
 
     fn shows_handles(&self, id: &NodeId) -> bool {
-        let editing = self.editing.as_ref().is_some_and(|e| &e.id == id);
+        let editing = self.card_editor().is_some_and(|e| &e.id == id);
         !editing && (self.selection.contains(id) || self.hovered.as_ref() == Some(id))
     }
 
@@ -994,18 +1073,38 @@ impl Render for Canvas {
         let connecting = matches!(self.interaction, Interaction::Connecting { .. });
         let mut cards = Vec::with_capacity(visible.len());
         let mut handles = Vec::new();
+        let paged = self.paged_node().cloned();
         let editing = self.editing.take();
+        let in_card = editing.as_ref().filter(|_| self.zen.is_closed());
         for (node, bounds) in &visible {
+            // The page stands in for its card until it has shrunk back into it.
+            if paged.as_ref() == Some(&node.id) {
+                continue;
+            }
             let layout = &self.layouts[&node.id].1;
             let chrome = Chrome {
                 selected: self.selection.contains(&node.id),
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
             };
-            let editor = editing.as_ref().filter(|e| e.id == node.id);
+            let editor = in_card.filter(|e| e.id == node.id);
             cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));
             if editor.is_none() && !connecting && self.shows_handles(&node.id) {
                 handles.push(node_view::handles(*bounds, &c));
             }
+        }
+        let now = cx.background_executor().now();
+        let look = self.zen.look(now);
+        // How much of the canvas the page covers: a discarded one lets go as it fades.
+        let cover = look.openness * look.presence;
+        let page = editing.as_ref().filter(|_| !self.zen.is_closed()).and_then(|editor| {
+            let card = camera.rect_to_screen(self.node(&editor.id)?.rect);
+            let selected = self.selection.contains(&editor.id);
+            let look = zen::Look { ring: if selected { look.ring } else { 0.0 }, ..look };
+            let body = &editor.body;
+            Some(zen::render(look, card, camera.zoom, body, viewport.size, cx))
+        });
+        if self.zen.is_moving() {
+            window.request_animation_frame();
         }
         self.editing = editing;
 
@@ -1084,9 +1183,25 @@ impl Render for Canvas {
                         .child("Double-click anywhere to write a note, or paste a link with ⌘V"),
                 )
             })
-            .child(bottom_bar::render(self.shortcuts_open, camera.zoom, viewport.size.height, cx))
-            .child(top_bar::fade(cx))
-            .child(top_bar::render(cx))
+            .children(page)
+            // The bars give way to the page and are gone, taking no presses,
+            // once it is fully open.
+            .when(cover < 1.0, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(1.0 - cover)
+                        .child(bottom_bar::render(
+                            self.shortcuts_open,
+                            camera.zoom,
+                            viewport.size.height,
+                            cx,
+                        ))
+                        .child(top_bar::fade(cx))
+                        .child(top_bar::render(cx)),
+                )
+            })
             .children(self.palette.as_ref().map(|p| palette::render(p, &self.graph, cx)))
     }
 }

@@ -13,7 +13,9 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 
 ## Use
 
-- Double-click empty space to create a note. Enter edits the selected node, Escape leaves, Tab jumps from title to body. Bodies are markdown.
+- Double-click empty space to create a note. Enter edits the selected node, Escape leaves, Tab jumps from title to body.
+- A note opens for editing as a full-size page over the dimmed canvas, whatever the zoom. Escape or a click outside the page saves it and shrinks it back into its card.
+- A body is edited as blocks and stored as markdown. Type `/` in an empty block to pick its kind, or type the markdown: `# `, `- `, `1. `, `[] `, or ` ``` ` then Enter for code. Enter starts a block, Shift+Enter breaks a line, Tab nests a list item. Drag a block by the grip that shows beside it on hover, or press Cmd+Shift+Up/Down, to reorder it with its nested items. Tables and quotes stay as raw markdown.
 - Drag a node to move it. Shift-click adds to the selection. Drag on empty space draws a marquee.
 - Drag a node's bottom-right corner to resize its width. Height follows the text, up to a cap, and a faded last line marks a clipped note.
 - Drag the dot on a node's right edge onto another node to connect them. Cmd+L connects two selected nodes.
