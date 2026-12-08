@@ -12,13 +12,13 @@ use crate::style::{
 };
 use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot};
 use gpui::{
-    AnyElement, Bounds, Context, Div, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
+    AnyElement, Bounds, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, StyledText, Styled as _, div, img, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px, relative, svg,
+    prelude::FluentBuilder as _, px, svg,
 };
 use gpui_component::ActiveTheme as _;
-use gpui_component::input::{Input, Textarea};
+use gpui_component::input::Input;
 use std::ops::Range;
 use std::path::Path;
 
@@ -137,19 +137,13 @@ fn text_section(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     };
     // The inline editor keeps its inputs chrome-less so the card does not
     // change shape when editing starts; only its typography follows the theme.
+    let has_body = CardKind::of(&t.node.kind).has_body();
+    // Over a body, the title starts where the blocks' text does: past their grip gutter.
+    let title = title_input(editor, text::M, weight::MEDIUM);
     section
         .p(len(space::XXS))
-        .child(title_input(editor, text::M, weight::MEDIUM))
-        .when(CardKind::of(&t.node.kind).has_body(), |el| {
-            el.child(
-                div().flex_1().min_h(len(64.)).child(
-                    Textarea::new(&editor.body)
-                        .appearance(false)
-                        .text_style(text::S)
-                        .h(relative(1.)),
-                ),
-            )
-        })
+        .child(div().flex_none().when(has_body, |el| el.pl(len(space::XS + space::XXS))).child(title))
+        .when(has_body, |el| el.child(div().flex_1().min_h(len(64.)).child(editor.body.clone())))
 }
 
 /// The title, with the body's task progress on its first line.
@@ -282,7 +276,7 @@ fn marker_view(
             let id = node.clone();
             gutter
                 .top(len((text::S.line - CHECKBOX) / 2.0))
-                .child(checkbox(node, index, checked, c).on_click(cx.listener(
+                .child(checkbox((SharedString::from(node.0.clone()), index), checked, c).on_click(cx.listener(
                     move |canvas, _, window, cx| canvas.toggle_task(&id, index, window, cx),
                 )))
                 .into_any_element()
@@ -293,10 +287,10 @@ fn marker_view(
 /// The theme's Checkbox control, sized to a line of body text: neutral-3 box
 /// (neutral-4 on hover), radius XS; checked fills with color-1 and shows the
 /// mark at 70% in neutral-1.
-fn checkbox(node: &NodeId, index: usize, checked: bool, c: &Colors) -> gpui::Stateful<Div> {
+pub fn checkbox(id: impl Into<ElementId>, checked: bool, c: &Colors) -> gpui::Stateful<Div> {
     let hover = c.neutral_4;
     div()
-        .id((SharedString::from(node.0.clone()), index))
+        .id(id)
         .size(len(CHECKBOX))
         .flex()
         .items_center()

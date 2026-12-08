@@ -1,3 +1,5 @@
+mod block_editor;
+mod blocks;
 mod bottom_bar;
 mod card_text;
 mod camera;
@@ -11,6 +13,7 @@ mod palette;
 mod style;
 mod toolbar;
 mod top_bar;
+mod zen;
 mod zoomed;
 
 use brain_core::Store;
@@ -29,6 +32,7 @@ fn main() {
         Theme::change(ThemeMode::Dark, None, cx);
         style::install(cx);
         canvas::bind_keys(cx);
+        block_editor::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| cx.quit()).detach();

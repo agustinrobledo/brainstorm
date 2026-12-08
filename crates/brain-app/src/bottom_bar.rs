@@ -15,6 +15,9 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 
+/// The bar's groups and the S of room around them.
+pub const HEIGHT: f32 = space::S * 2. + toolbar::GROUP_HEIGHT;
+
 /// Each press of + or − changes the zoom by this factor.
 const ZOOM_STEP: f32 = 1.25;
 
@@ -27,6 +30,8 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
         &[
             ("Edit selected", &["Enter"]),
             ("Title to body", &["Tab"]),
+            ("Change a block's kind", &["/"]),
+            ("Move a block", &["⌘", "Shift", "↑↓"]),
             ("Stop editing", &["Esc"]),
             ("Delete selection", &["⌫"]),
         ],
