@@ -12,10 +12,10 @@ use crate::style::{
 };
 use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot};
 use gpui::{
-    AnimationExt as _, AnyElement, Bounds, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
+    AnimationExt as _, AnyElement, BoxShadow, Bounds, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, StyledText, Styled as _, div, img, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px, svg,
+    point, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::Input;
@@ -26,7 +26,7 @@ pub struct Chrome {
     pub selected: bool,
     pub connect_target: bool,
     pub dimmed: bool,
-    /// Claude is reading this card: its border pulses.
+    /// Claude is reading this card: it glows.
     pub reading: bool,
     /// The title is being carried in from a link and must not show twice.
     pub hide_title: bool,
@@ -63,7 +63,7 @@ pub fn render(
         .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY));
     let t = Parts { node, editor, layout, hide_title: chrome.hide_title };
     if node.kind == NodeKind::Group {
-        return group_frame(placed, lit, &t, &c).children(reading_edge(chrome.reading, &c)).into_any_element();
+        return glowing(group_frame(placed, lit, &t, &c), chrome.reading, Vec::new(), &c);
     }
 
     let mut shadows = style::shadow_m(&c);
@@ -71,12 +71,11 @@ pub fn render(
         shadows.insert(0, style::ring(c.color_1));
     }
     let card = placed
-        .children(reading_edge(chrome.reading, &c))
         .flex()
         .flex_col()
         .overflow_hidden()
         .bg(c.popup)
-        .shadow(shadows)
+        .shadow(shadows.clone())
         // Clicks inside the editor belong to its inputs, not to the canvas gestures.
         .when(editor.is_some(), |el| el.occlude());
     let card = match &node.kind {
@@ -94,24 +93,35 @@ pub fn render(
             card.child(file_preview(shot, &t, &c)).child(footer(&t, file_row(path, &c, cx), &c, cx))
         }
     };
-    card.into_any_element()
+    glowing(card, chrome.reading, shadows, &c)
 }
 
-/// The pulse over a card Claude is reading: a selection-colored edge,
-/// fading in and out on top of the card. It takes no presses.
-fn reading_edge(reading: bool, c: &Colors) -> Option<impl IntoElement> {
-    reading.then(|| {
-        div()
-            .absolute()
-            .inset_0()
-            .rounded(len(radius::M))
-            .border_2()
-            .border_color(c.color_1)
-            .with_animation("reading", motion::pulse(), |el, t| {
-                el.opacity(style::DIM_OPACITY + (1.0 - style::DIM_OPACITY) * t)
-            })
+/// Claude is reading this card: a glow in the selection color pulses around
+/// it. A shadow, so it sits outside the card where the selection ring cannot
+/// cover it, shifts no layout and takes no presses. `base` is the card's own
+/// shadows, which the animation must restate.
+fn glowing(el: Div, reading: bool, base: Vec<BoxShadow>, c: &Colors) -> AnyElement {
+    if !reading {
+        return el.shadow(base).into_any_element();
+    }
+    let color = c.color_1;
+    el.with_animation("reading", motion::pulse(), move |el, t| {
+        let mut shadows = base.clone();
+        shadows.push(BoxShadow {
+            color: color.opacity(READING_GLOW_MIN + (READING_GLOW_MAX - READING_GLOW_MIN) * t),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(space::M),
+            spread_radius: px(READING_GLOW_SPREAD),
+            inset: false,
+        });
+        el.shadow(shadows)
     })
+    .into_any_element()
 }
+
+const READING_GLOW_MIN: f32 = 0.15;
+const READING_GLOW_MAX: f32 = 0.6;
+const READING_GLOW_SPREAD: f32 = 3.0;
 
 /// A note's cover, edge to edge above its title and whole: the layout gave
 /// it the card's width at the picture's own shape.
