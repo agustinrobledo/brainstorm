@@ -76,6 +76,13 @@ pub enum Thinking {
     Failed(String),
 }
 
+impl Thinking {
+    /// Whether Claude is running over the card `id`.
+    pub fn reads(&self, id: &NodeId) -> bool {
+        matches!(self, Thinking::Running { sources, .. } if sources.contains(id))
+    }
+}
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("backspace", DeleteSelected, Some(CONTEXT)),
@@ -1857,6 +1864,7 @@ impl Render for Canvas {
                 selected: self.selection.contains(&node.id),
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
                 dimmed: spotlight.as_ref().is_some_and(|s| !s.contains(&node.id)),
+                reading: self.thinking.reads(&node.id),
             };
             let editor = in_card.filter(|e| e.id == node.id);
             cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));
@@ -1874,7 +1882,7 @@ impl Render for Canvas {
             let look = zen::Look { ring: self.page_ring(&editor.id, look.ring), ..look };
             // The card as the canvas draws it, laid on the sheet while it is near the card.
             let face = zen::shows_face(look.openness).then(|| {
-                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false };
+                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false };
                 let at = Bounds::new(point(px(0.), px(0.)), card.size);
                 node_view::render(node, at, chrome, None, &self.layouts[&node.id].1, cx)
             });

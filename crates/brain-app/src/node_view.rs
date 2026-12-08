@@ -7,12 +7,12 @@ use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
 use crate::kind::{self, OpenTarget};
 use crate::style::{
-    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, TextStyle, Typography as _, len, radius, space,
+    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, TextStyle, Typography as _, len, motion, radius, space,
     text, weight,
 };
 use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot};
 use gpui::{
-    AnyElement, Bounds, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
+    AnimationExt as _, AnyElement, Bounds, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, StyledText, Styled as _, div, img, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px, svg,
@@ -26,6 +26,8 @@ pub struct Chrome {
     pub selected: bool,
     pub connect_target: bool,
     pub dimmed: bool,
+    /// Claude is reading this card: its border pulses.
+    pub reading: bool,
     /// The title is being carried in from a link and must not show twice.
     pub hide_title: bool,
 }
@@ -61,7 +63,7 @@ pub fn render(
         .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY));
     let t = Parts { node, editor, layout, hide_title: chrome.hide_title };
     if node.kind == NodeKind::Group {
-        return group_frame(placed, lit, &t, &c).into_any_element();
+        return group_frame(placed, lit, &t, &c).children(reading_edge(chrome.reading, &c)).into_any_element();
     }
 
     let mut shadows = style::shadow_m(&c);
@@ -69,6 +71,7 @@ pub fn render(
         shadows.insert(0, style::ring(c.color_1));
     }
     let card = placed
+        .children(reading_edge(chrome.reading, &c))
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -92,6 +95,22 @@ pub fn render(
         }
     };
     card.into_any_element()
+}
+
+/// The pulse over a card Claude is reading: a selection-colored edge,
+/// fading in and out on top of the card. It takes no presses.
+fn reading_edge(reading: bool, c: &Colors) -> Option<impl IntoElement> {
+    reading.then(|| {
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(len(radius::M))
+            .border_2()
+            .border_color(c.color_1)
+            .with_animation("reading", motion::pulse(), |el, t| {
+                el.opacity(style::DIM_OPACITY + (1.0 - style::DIM_OPACITY) * t)
+            })
+    })
 }
 
 /// A note's cover, edge to edge above its title and whole: the layout gave

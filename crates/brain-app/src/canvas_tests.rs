@@ -2074,6 +2074,20 @@ fn the_button_stays_while_a_request_runs_with_nothing_selected(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn only_the_cards_claude_is_reading_pulse_and_only_while_it_runs(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, bb) = ids.unwrap();
+    let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
+    let mut thinking = Thinking::Idle;
+    assert!(!thinking.reads(&a));
+    thinking = Thinking::Running { board, anchor: Rect { x: 0., y: 0., w: 10., h: 10. }, sources: vec![a.clone()] };
+    assert!(thinking.reads(&a));
+    assert!(!thinking.reads(&bb));
+    assert!(!Thinking::Failed("x".into()).reads(&a));
+}
+
+#[gpui::test]
 fn a_failure_keeps_the_button_after_the_selection_is_cleared(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
