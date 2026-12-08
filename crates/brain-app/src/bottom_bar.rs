@@ -86,7 +86,7 @@ pub fn render(
         .child("Shortcuts");
 
     let running = matches!(thinking, Thinking::Running { .. });
-    let on_click = |canvas: &mut Canvas, _: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_lens_menu(cx);
+    let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_lens_menu(window, cx);
     // Inert while running: no hover fill, no pointer.
     let ask_button = if running { pressable("ask-claude", &c, cx, on_click).cursor_default() } else { control("ask-claude", &c, cx, on_click) };
     let mark = div().flex_none().child(icon(ICON_SPARKLE, c.neutral_10));
@@ -99,7 +99,7 @@ pub fn render(
         mark.into_any_element()
     };
     let ask_button = ask_button
-        .when(matches!(thinking, Thinking::Choosing), |el| el.bg(c.neutral_3))
+        .when(matches!(thinking, Thinking::Choosing(_)), |el| el.bg(c.neutral_3))
         .child(mark)
         .child(if running { "Thinking…" } else { "Ask Claude" })
         .when(!running, |el| {

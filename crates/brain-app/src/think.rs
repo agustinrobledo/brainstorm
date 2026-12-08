@@ -57,7 +57,7 @@ impl Lens {
         self.spec().0
     }
 
-    fn instruction(self) -> &'static str {
+    const fn instruction(self) -> &'static str {
         self.spec().1
     }
 
@@ -68,6 +68,45 @@ impl Lens {
     }
 }
 
+/// What the user asks about the selection: one of the suggested lenses or their own words.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Question {
+    Lens(Lens),
+    Free(String),
+}
+
+impl Question {
+    fn instruction(&self) -> String {
+        match self {
+            Question::Lens(lens) => lens.instruction().to_owned(),
+            Question::Free(text) => format!(
+                "Answer the user's question about these notes: \"{text}\". \
+                 Prefer one note; use more only when the answer naturally has distinct parts."
+            ),
+        }
+    }
+
+    /// The text an edge carries to say what was asked.
+    pub fn label(&self) -> String {
+        match self {
+            Question::Lens(lens) => lens.label().to_owned(),
+            Question::Free(text) => {
+                let text = text.trim();
+                if text.chars().count() <= LABEL_CHARS {
+                    return text.to_owned();
+                }
+                let cut: String = text.chars().take(LABEL_CHARS).collect();
+                format!("{}…", cut.trim_end())
+            }
+        }
+    }
+}
+
+/// Context notes beyond this many are left out of the prompt.
+pub const MAX_CONTEXT: usize = 6;
+const CONTEXT_BODY_CHARS: usize = 600;
+const LABEL_CHARS: usize = 60;
+
 pub struct Source {
     pub title: String,
     pub body: String,
@@ -76,8 +115,10 @@ pub struct Source {
 }
 
 pub struct Ask {
-    pub lens: Lens,
+    pub question: Question,
     pub sources: Vec<Source>,
+    /// Notes linked to the sources, so asking about an answer continues its thread.
+    pub context: Vec<Source>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,7 +137,7 @@ pub fn prompt(ask: &Ask) -> String {
          Bodies are markdown; `- [ ]` checklists are allowed.\n\
          Do not restate the notes below.\n\n\
          Task: {}\n",
-        ask.lens.instruction()
+        ask.question.instruction()
     );
     for (i, source) in ask.sources.iter().enumerate() {
         text.push_str(&format!("\n--- Note {}: {}\n", i + 1, source.title));
@@ -106,7 +147,22 @@ pub fn prompt(ask: &Ask) -> String {
         text.push_str(&source.body);
         text.push('\n');
     }
+    if !ask.context.is_empty() {
+        text.push_str("\nContext: notes linked to the ones above, for background only.\n");
+    }
+    for note in ask.context.iter().take(MAX_CONTEXT) {
+        text.push_str(&format!("\n--- Context: {}\n", note.title));
+        text.push_str(&truncated(&note.body, CONTEXT_BODY_CHARS));
+        text.push('\n');
+    }
     text
+}
+
+fn truncated(body: &str, chars: usize) -> String {
+    match body.char_indices().nth(chars) {
+        Some((end, _)) => format!("{}…", body[..end].trim_end()),
+        None => body.to_owned(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -209,7 +265,8 @@ mod tests {
 
     fn ask() -> Ask {
         Ask {
-            lens: Lens::Counterpoints,
+            question: Question::Lens(Lens::Counterpoints),
+            context: Vec::new(),
             sources: vec![
                 Source { title: "Remote work".into(), body: "Teams ship faster apart.".into(), link: None },
                 Source { title: "Study".into(), body: "n=40".into(), link: Some("https://example.com/study".into()) },
@@ -253,6 +310,48 @@ mod tests {
         }
         assert!(text.contains("counterarguments"));
         assert!(text.contains("same language"));
+    }
+
+    fn context_note(title: &str, body: &str) -> Source {
+        Source { title: title.into(), body: body.into(), link: None }
+    }
+
+    #[test]
+    fn prompt_for_a_free_question_quotes_it() {
+        let mut free = ask();
+        free.question = Question::Free("What is missing?".into());
+        let text = prompt(&free);
+        assert!(text.contains("\"What is missing?\""), "{text}");
+        assert!(!text.contains("counterarguments"));
+    }
+
+    #[test]
+    fn prompt_lists_context_notes_under_their_own_section() {
+        let mut with = ask();
+        with.context = vec![context_note("Earlier answer", "It depends on team size.")];
+        let text = prompt(&with);
+        let (notes, context) = text.split_once("Context:").expect("a Context section");
+        assert!(notes.contains("Remote work") && !notes.contains("Earlier answer"));
+        assert!(context.contains("Earlier answer") && context.contains("It depends on team size."));
+        assert!(!prompt(&ask()).contains("Context"));
+    }
+
+    #[test]
+    fn prompt_keeps_six_context_notes_and_cuts_long_bodies() {
+        let mut with = ask();
+        with.context = (1..=8).map(|i| context_note(&format!("Neighbor {i}"), &"x".repeat(700))).collect();
+        let text = prompt(&with);
+        assert!(text.contains("Neighbor 6") && !text.contains("Neighbor 7"));
+        assert!(text.contains(&format!("{}…", "x".repeat(600))));
+        assert!(!text.contains(&"x".repeat(601)));
+    }
+
+    #[test]
+    fn edge_labels_name_the_lens_or_trim_a_long_question() {
+        assert_eq!(Question::Lens(Lens::Questions).label(), "Open questions");
+        assert_eq!(Question::Free("  What is missing?  ".into()).label(), "What is missing?");
+        let long = "Why did the team choose this approach over every alternative that was on the table?";
+        assert_eq!(Question::Free(long.into()).label(), "Why did the team choose this approach over every alternative…");
     }
 
     #[test]

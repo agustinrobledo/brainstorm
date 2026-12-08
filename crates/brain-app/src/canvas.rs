@@ -14,7 +14,7 @@ use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
 use crate::bottom_bar;
-use crate::think::{self, Ask, Lens, Source, Thinker, Thought};
+use crate::think::{self, Ask, Lens, Question, Source, Thinker, Thought};
 use crate::top_bar;
 use crate::zen::{self, Exit, Zen};
 use crate::style::{self, Typography as _, len, radius, space, text};
@@ -70,9 +70,9 @@ const FAILURE_SHOWN: Duration = Duration::from_secs(6);
 /// Where a request to Claude is. Only one runs at a time.
 pub enum Thinking {
     Idle,
-    /// The lens menu is open.
-    Choosing,
-    Running { board: BoardId, anchor: Rect, sources: Vec<NodeId> },
+    /// The question menu is open.
+    Choosing(crate::lens_menu::Field),
+    Running { board: BoardId, anchor: Rect, sources: Vec<NodeId>, label: String },
     Failed(String),
 }
 
@@ -804,6 +804,7 @@ impl Canvas {
             return self.close_palette(window, cx);
         }
         self.stop_editing(window, cx);
+        self.close_lens_menu(window, cx);
         let mut palette = Palette::new(window, cx);
         palette.refresh(&self.store, &self.graph, &self.boards, cx);
         self.palette = Some(palette);
@@ -961,8 +962,8 @@ impl Canvas {
             cx.notify();
         } else if !matches!(self.board_menu, Menu::Closed) {
             self.set_board_menu(Menu::Closed, window, cx);
-        } else if matches!(self.thinking, Thinking::Choosing) {
-            self.close_lens_menu(cx);
+        } else if matches!(self.thinking, Thinking::Choosing(_)) {
+            self.close_lens_menu(window, cx);
         } else if self.palette.is_some() {
             self.close_palette(window, cx);
         } else if self.shortcuts_open {
@@ -978,6 +979,9 @@ impl Canvas {
     }
 
     fn delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if self.typing_in_field() {
+            return;
+        }
         if let Some((from, to)) = self.selected_edge.take() {
             self.record(&[from.clone(), to.clone()], window, cx, |store| store.disconnect(&from, &to).map(|_| vec![]));
             return;
@@ -986,10 +990,13 @@ impl Canvas {
         self.record(&doomed, window, cx, |store| doomed.iter().try_for_each(|id| store.delete_node(id)).map(|_| vec![]));
     }
 
-    /// The palette, a label or a board name has the keyboard. Keys an input
+    /// The palette, the question menu, a label or a board name has the keyboard. Keys an input
     /// passes on still reach the canvas bindings, which must leave them alone.
     fn typing_in_field(&self) -> bool {
-        self.palette.is_some() || self.label_editor.is_some() || matches!(self.board_menu, Menu::Renaming { .. })
+        self.palette.is_some()
+            || matches!(self.thinking, Thinking::Choosing(_))
+            || self.label_editor.is_some()
+            || matches!(self.board_menu, Menu::Renaming { .. })
     }
 
     fn edit_selected(&mut self, _: &EditSelected, window: &mut Window, cx: &mut Context<Self>) {
@@ -1039,14 +1046,17 @@ impl Canvas {
         }
     }
 
-    fn think_about_selection(&mut self, _: &ThinkAboutSelection, _: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_lens_menu(cx);
+    fn think_about_selection(&mut self, _: &ThinkAboutSelection, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_lens_menu(window, cx);
     }
 
-    /// Opens the lens menu over a non-empty selection; a second call closes it.
-    /// Does nothing while a request is running or a field has the keyboard,
+    /// Opens the question menu over a non-empty selection; a second call closes it.
+    /// Does nothing while a request is running or another field has the keyboard,
     /// and with nothing selected.
-    pub fn toggle_lens_menu(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_lens_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.thinking, Thinking::Choosing(_)) {
+            return self.close_lens_menu(window, cx);
+        }
         if self.editing.is_some()
             || self.typing_in_field()
             || self.selection.is_empty()
@@ -1054,27 +1064,54 @@ impl Canvas {
         {
             return;
         }
-        self.thinking = match self.thinking {
-            Thinking::Choosing => Thinking::Idle,
-            _ => Thinking::Choosing,
-        };
+        self.thinking = Thinking::Choosing(crate::lens_menu::Field::new(window, cx));
         self.failure_timer = None;
         cx.notify();
     }
 
-    pub fn close_lens_menu(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.thinking, Thinking::Choosing) {
+    pub fn close_lens_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.thinking, Thinking::Choosing(_)) {
             self.thinking = Thinking::Idle;
+            self.focus.focus(window, cx);
             cx.notify();
         }
     }
 
-    /// Runs `lens` over the selection in the background; the answer lands in `thought`.
-    pub fn think(&mut self, lens: Lens, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.thinking, Thinking::Choosing) {
+    /// Enter in the question field: asks what was typed, if anything.
+    pub fn ask_typed_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Thinking::Choosing(field) = &self.thinking else { return };
+        let text = field.input.read(cx).value().trim().to_owned();
+        if !text.is_empty() {
+            self.think(Question::Free(text), window, cx);
+        }
+    }
+
+    /// The notes linked to `sources`, either way round, on this board: what an
+    /// answer needs to be asked about again. Sources and groups are left out.
+    fn context_of(&self, sources: &[&Node]) -> Vec<Source> {
+        let mut seen: BTreeSet<&NodeId> = sources.iter().map(|n| &n.id).collect();
+        let mut context = Vec::new();
+        for source in sources {
+            let linked = self.graph.edges.iter().filter_map(|e| {
+                if e.from == source.id { Some(&e.to) } else if e.to == source.id { Some(&e.from) } else { None }
+            });
+            for id in linked {
+                if let Some(node) = self.node(id).filter(|n| n.kind != NodeKind::Group)
+                    && seen.insert(&node.id)
+                {
+                    context.push(source_of(node));
+                }
+            }
+        }
+        context
+    }
+
+    /// Asks `question` about the selection in the background; the answer lands in `thought`.
+    pub fn think(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.thinking, Thinking::Choosing(_)) {
             return;
         }
-        self.thinking = Thinking::Idle;
+        self.close_lens_menu(window, cx);
         let ids = drag_set(&self.graph.nodes, &self.selection);
         let sources: Vec<&Node> =
             self.graph.nodes.iter().filter(|n| ids.contains(&n.id) && n.kind != NodeKind::Group).collect();
@@ -1084,25 +1121,15 @@ impl Canvas {
             return cx.notify();
         };
         let ask = Ask {
-            lens,
-            sources: sources
-                .iter()
-                .map(|n| Source {
-                    title: n.title.clone(),
-                    body: n.body.clone(),
-                    link: match &n.kind {
-                        NodeKind::Link { url, .. } => Some(url.clone()),
-                        NodeKind::Image { url, .. } => url.clone(),
-                        NodeKind::File { path, .. } => Some(path.display().to_string()),
-                        NodeKind::Note | NodeKind::Group => None,
-                    },
-                })
-                .collect(),
+            question: question.clone(),
+            context: self.context_of(&sources),
+            sources: sources.iter().map(|n| source_of(n)).collect(),
         };
         self.thinking = Thinking::Running {
             board: self.store.board().clone(),
             anchor,
             sources: sources.iter().map(|n| n.id.clone()).collect(),
+            label: question.label(),
         };
         let thinker = self.thinker.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -1116,7 +1143,7 @@ impl Canvas {
     /// What Claude said: new notes beside the selection as one undo step, or a
     /// message in the bottom bar.
     fn thought(&mut self, answer: Result<Vec<Thought>>, window: &mut Window, cx: &mut Context<Self>) {
-        let Thinking::Running { board, anchor, sources, .. } =
+        let Thinking::Running { board, anchor, sources, label } =
             std::mem::replace(&mut self.thinking, Thinking::Idle)
         else {
             return;
@@ -1126,7 +1153,7 @@ impl Canvas {
             if &board == self.store.board() {
                 let mut error = None;
                 let created = self.record(&sources, window, cx, |store| {
-                    place(store, anchor, &thoughts, &sizes, &sources).inspect_err(|e| error = Some(format!("{e:#}")))
+                    place(store, anchor, &thoughts, &sizes, &sources, &label).inspect_err(|e| error = Some(format!("{e:#}")))
                         .or(Ok(Vec::new()))
                 });
                 return match error {
@@ -1137,7 +1164,7 @@ impl Canvas {
             // The user left the board meanwhile: write there so nothing is lost.
             let mut store = Store::open(self.store.dir())?;
             store.use_board(&board)?;
-            place(&store, anchor, &thoughts, &sizes, &sources)?;
+            place(&store, anchor, &thoughts, &sizes, &sources, &label)?;
             Ok(Vec::new())
         });
         match placed {
@@ -1536,12 +1563,12 @@ impl Canvas {
             self.switch_board(&board, window, cx);
             return;
         }
-        if matches!(self.thinking, Thinking::Choosing)
-            && !typing
+        if let Thinking::Choosing(field) = &self.thinking
+            && field.input.read(cx).value().is_empty()
             && keys.modifiers == Modifiers::default()
             && let Some(lens) = Lens::for_digit(&keys.key)
         {
-            return self.think(lens, window, cx);
+            return self.think(Question::Lens(lens), window, cx);
         }
         if event.keystroke.key == "space" && !typing && !self.space_held {
             self.space_held = true;
@@ -1721,13 +1748,14 @@ fn thought_sizes(thoughts: &[Thought], sources: usize, window: &Window, cx: &App
 
 /// Writes `thoughts` as notes of the given `sizes` in free spots beside
 /// `anchor`, linked from each of `sources` that still exists when there are
-/// few enough to make sense of.
+/// few enough to make sense of, each labelled with what was asked.
 fn place(
     store: &Store,
     anchor: Rect,
     thoughts: &[Thought],
     sizes: &[(f32, f32)],
     sources: &[NodeId],
+    label: &str,
 ) -> Result<Vec<NodeId>> {
     let mut occupied: Vec<Rect> = store.graph()?.nodes.iter().map(|n| n.rect).collect();
     let sources: Vec<&NodeId> =
@@ -1740,7 +1768,7 @@ fn place(
         occupied.push(Rect { h, ..note.rect });
         if sources.len() <= MAX_EDGE_SOURCES {
             for source in &sources {
-                if let Err(e) = store.connect(source, &note.id, None) {
+                if let Err(e) = store.connect(source, &note.id, Some(label)) {
                     eprintln!("brain: linking a thought: {e:#}");
                 }
             }
@@ -1748,6 +1776,19 @@ fn place(
         created.push(note.id);
     }
     Ok(created)
+}
+
+fn source_of(n: &Node) -> Source {
+    Source {
+        title: n.title.clone(),
+        body: n.body.clone(),
+        link: match &n.kind {
+            NodeKind::Link { url, .. } => Some(url.clone()),
+            NodeKind::Image { url, .. } => url.clone(),
+            NodeKind::File { path, .. } => Some(path.display().to_string()),
+            NodeKind::Note | NodeKind::Group => None,
+        },
+    }
 }
 
 fn create_from_file(store: &Store, path: &Path, at: (f32, f32)) -> Result<Node> {
@@ -2051,7 +2092,10 @@ impl Render for Canvas {
             .children(label_field)
             .children(self.palette.as_ref().map(|p| palette::render(p, cx)))
             .children(crate::boards::overlay(self, cx))
-            .children(matches!(self.thinking, Thinking::Choosing).then(|| crate::lens_menu::render(cx)))
+            .children(match &self.thinking {
+                Thinking::Choosing(field) => Some(crate::lens_menu::render(field, cx)),
+                _ => None,
+            })
     }
 }
 
