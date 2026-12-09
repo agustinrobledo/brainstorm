@@ -27,13 +27,13 @@ use crate::style::{self, Typography as _, len, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
-    Activity, Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
+    export, Activity, Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
     Shot, Store, Trashed, View, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PinchEvent, Pixels, PlatformInput, Point, Render, ScrollEvent, Styled as _,
+    MouseUpEvent, ParentElement as _, PathPromptOptions, PinchEvent, Pixels, PlatformInput, Point, Render, ScrollEvent, Styled as _,
     Task, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp};
@@ -181,6 +181,8 @@ pub struct Canvas {
     shortcuts_open: bool,
     thinking: Thinking,
     thinker: Thinker,
+    /// Shows a finished export in Finder. Tests swap it: their platform has no Finder.
+    reveal: fn(&Path, &App),
     organizer: Organizer,
     /// Clears `Thinking::Failed`; replaced with each failure so an old one cannot cut a new one short.
     failure_timer: Option<Task<()>>,
@@ -188,6 +190,14 @@ pub struct Canvas {
     ask_appearance: usize,
     capture_running: Arc<AtomicBool>,
     focus: FocusHandle,
+}
+
+/// What the board menu exports to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Export {
+    Markdown,
+    Png,
+    Pdf,
 }
 
 /// How strongly an edge is drawn.
@@ -281,6 +291,7 @@ impl Canvas {
             ask_shown: false,
             ask_appearance: 0,
             thinker: Arc::new(think::claude),
+            reveal: |path, cx| cx.reveal_path(path),
             organizer: Arc::new(think::organize),
             failure_timer: None,
             capture_running: Arc::new(AtomicBool::new(false)),
@@ -769,6 +780,10 @@ impl Canvas {
         cx.notify();
     }
 
+    pub fn has_selection(&self) -> bool {
+        !self.selection.is_empty()
+    }
+
     pub fn board_id(&self) -> &BoardId {
         self.store.board()
     }
@@ -823,6 +838,65 @@ impl Canvas {
         self.camera = self.cameras.get(self.store.board()).copied().unwrap_or(camera);
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// What an export writes: the selection, with what its groups frame, or
+    /// the whole board when nothing is selected. Named after the one group
+    /// selected, else the board.
+    fn export_scope(&self) -> (Graph, String) {
+        let chosen: Vec<NodeId> = self.selection.iter().cloned().collect();
+        let graph = export::scope(&self.graph, &chosen);
+        let group = match chosen.as_slice() {
+            [one] => self.node(one).filter(|n| n.kind == NodeKind::Group && !n.title.trim().is_empty()),
+            _ => None,
+        };
+        let name = group.map(|g| g.title.trim().to_owned()).unwrap_or_else(|| {
+            let board = self.boards.iter().find(|b| &b.id == self.store.board()).map(|b| b.name.trim().to_owned());
+            board.filter(|n| !n.is_empty()).unwrap_or_else(|| "Untitled board".to_owned())
+        });
+        (graph, name)
+    }
+
+    /// Asks where, then writes the selection or the board as `format` and
+    /// shows the result in Finder.
+    pub fn export(&mut self, format: Export, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_board_menu(Menu::Closed, window, cx);
+        let (graph, name) = self.export_scope();
+        if graph.nodes.is_empty() {
+            return self.fail("There's nothing on this board to export".to_owned(), window, cx);
+        }
+        let picked: Task<Option<PathBuf>> = match format {
+            Export::Markdown => {
+                let folders = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Export here".into()) });
+                cx.background_spawn(async move { folders.await.ok()?.ok()??.into_iter().next() })
+            }
+            Export::Png | Export::Pdf => {
+                let ext = if format == Export::Png { "png" } else { "pdf" };
+                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+                let file = cx.prompt_for_new_path(&home.join("Desktop"), Some(&format!("{name}.{ext}")));
+                cx.background_spawn(async move { file.await.ok()?.ok()? })
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(target) = picked.await else { return };
+            let work = cx.background_spawn(async move {
+                match format {
+                    Export::Markdown => export::to_markdown(&graph, &name, &target),
+                    Export::Png => export::to_picture(&graph, &target, export::Picture::Png).map(|()| target),
+                    Export::Pdf => export::to_picture(&graph, &target, export::Picture::Pdf).map(|()| target),
+                }
+            });
+            let done = work.await;
+            this.update_in(cx, |this, window, cx| match done {
+                Ok(path) => (this.reveal)(&path, cx),
+                Err(e) => {
+                    eprintln!("brain: exporting: {e:#}");
+                    this.fail(format!("Couldn't export: {e}"), window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn set_board_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {

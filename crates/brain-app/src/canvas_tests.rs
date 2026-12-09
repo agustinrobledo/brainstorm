@@ -1070,6 +1070,32 @@ fn a_file_s_title_is_all_there_is_to_edit_and_enter_ends_the_edit(cx: &mut TestA
     assert_eq!((node.title.as_str(), node.body.as_str()), ("Minutes", ""), "typing replaces the name");
 }
 
+#[gpui::test]
+fn exporting_a_selected_group_writes_only_what_it_frames_under_its_name(cx: &mut TestAppContext) {
+    let mut group = None;
+    let mut b = open(cx, |s| {
+        let (a, _) = two_notes(s);
+        s.create_note("Elsewhere", "", Some((100., 600.))).unwrap();
+        let rect = brain_core::group_rect_around(&[s.node(&a).unwrap().unwrap().rect]).unwrap();
+        group = Some(s.create_group("Reading", rect).unwrap().id);
+    });
+    let group = group.unwrap();
+    let out = tempfile::tempdir().unwrap();
+    b.canvas.update_in(b.cx, |c, window, cx| {
+        c.reveal = |_, _| {};
+        c.selection = BTreeSet::from([group.clone()]);
+        c.export(Export::Markdown, window, cx);
+    });
+    assert!(b.cx.did_prompt_for_paths(), "asks where to put it");
+    b.cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
+    b.cx.run_until_parked();
+
+    let folder = out.path().join("Reading");
+    let mut written: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    written.sort();
+    assert_eq!(written, ["A.md", "Reading.canvas"]);
+}
+
 fn kinds(b: &Bench) -> Vec<NodeKind> {
     b.other.graph().unwrap().nodes.into_iter().map(|n| n.kind).collect()
 }
