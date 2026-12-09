@@ -343,7 +343,7 @@ fn arrange_menu(count: usize, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         );
     }
     menu = menu.child(menu_heading("Distribute", false, c));
-    for (ix, (axis, label)) in [(Axis::X, "Space evenly across"), (Axis::Y, "Space evenly down")].into_iter().enumerate() {
+    for (ix, (axis, label)) in [(Axis::X, "Horizontally"), (Axis::Y, "Vertically")].into_iter().enumerate() {
         menu = menu.child(if count >= 3 {
             boards::item(("distribute", ix), c, cx, move |canvas, window, cx| canvas.distribute_selection(axis, window, cx))
                 .child(label)
