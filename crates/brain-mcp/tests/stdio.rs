@@ -452,6 +452,36 @@ fn get_neighborhood_walks_edges_and_groups_out_to_depth() {
 }
 
 #[test]
+fn get_node_reads_the_text_of_a_link_cut_at_20000_characters_and_search_finds_it() {
+    let home = tempfile::tempdir().unwrap();
+    let store = brain_core::Store::open(home.path()).unwrap();
+    let link = store.create_link("https://example.com/post", Some("Post"), "my note", None).unwrap();
+    store.claim_capture().unwrap();
+    let text = format!("Zebras graze at dusk. {}", "x".repeat(25_000));
+    store.finish_capture(&link.id, Ok(None), None, Some(&text)).unwrap();
+    let short = store.create_link("https://example.com/short", Some("Short"), "", None).unwrap();
+    store.claim_capture().unwrap();
+    store.finish_capture(&short.id, Ok(None), None, Some("All of it")).unwrap();
+    let note = store.create_note("Plain", "", None).unwrap();
+    let mut s = Session::start(home.path());
+
+    let got = s.call("get_node", json!({"id": link.id}));
+    assert_eq!(got["preview"], "no_picture");
+    assert_eq!(got["body"], "my note");
+    assert_eq!(got["content"], text[..20_000]);
+    assert_eq!(got["content_truncated"], true);
+
+    let got = s.call("get_node", json!({"id": short.id}));
+    assert_eq!(got["content"], "All of it");
+    assert!(got.get("content_truncated").is_none());
+    assert!(s.call("get_node", json!({"id": note.id})).get("content").is_none());
+
+    let hits = s.call("search", json!({"query": "zebras"}));
+    assert_eq!(hits[0]["id"], link.id.0);
+    assert!(hits[0]["snippet"].as_str().unwrap().starts_with("**Zebras** graze"), "{hits}");
+}
+
+#[test]
 fn inbox_puts_a_node_in_the_inbox_whatever_board_or_near_says() {
     let home = tempfile::tempdir().unwrap();
     let mut s = Session::start(home.path());

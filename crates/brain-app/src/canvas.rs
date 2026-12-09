@@ -25,7 +25,7 @@ use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
     Activity, Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
-    Store, free_spot_near, group_rect_around, run_capture_worker,
+    Shot, Store, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
@@ -287,6 +287,10 @@ impl Canvas {
             let key = LayoutKey {
                 title: node.title.clone(),
                 body: node.body.clone(),
+                excerpt: match (&node.kind, &node.content) {
+                    (NodeKind::Link { shot: Shot::NoPicture, .. }, Some(text)) => text.clone(),
+                    _ => String::new(),
+                },
                 width: node.rect.w,
                 kind: CardKind::of(&node.kind),
                 prominence: Prominence::from_edge_count(
@@ -2105,6 +2109,7 @@ fn thought_sizes(thoughts: &[Thought], sources: usize, window: &Window, cx: &App
             let key = LayoutKey {
                 title: t.title.clone(),
                 body: t.body.clone(),
+                excerpt: String::new(),
                 width: NOTE_SIZE.0,
                 kind: CardKind::of(&NodeKind::Note),
                 prominence: Prominence::from_edge_count(edges),
