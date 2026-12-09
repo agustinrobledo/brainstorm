@@ -11,11 +11,57 @@ pub enum ToolError {
 
 type Handler = Box<dyn Fn(&mut Ctx, Value) -> Result<Value>>;
 
+/// What a tool does to the canvas.
+enum Effect {
+    Read,
+    /// Makes a board. No node changes, so there is nothing to show or undo.
+    Board,
+    /// Changes nodes. The change is logged as activity under this summary.
+    Nodes(Summary),
+}
+
+type Summary = fn(&Change) -> String;
+
+/// A finished write, for its summary.
+struct Change<'a> {
+    args: &'a Value,
+    result: &'a Value,
+    /// The nodes the arguments name, as they were before.
+    named: &'a [Node],
+}
+
+impl Change<'_> {
+    /// The node the tool returned.
+    fn made(&self) -> String {
+        name(self.result["title"].as_str().unwrap_or_default(), self.result["kind"].as_str().unwrap_or("node"))
+    }
+
+    /// The node the argument `key` names.
+    fn arg(&self, key: &str) -> String {
+        match self.named.iter().find(|n| self.args[key] == n.id.0) {
+            Some(n) => name(&n.title, kind_source(n).0),
+            None => name("", "node"),
+        }
+    }
+}
+
+fn name(title: &str, kind: &str) -> String {
+    if title.trim().is_empty() { format!("an untitled {kind}") } else { format!("“{}”", title.trim()) }
+}
+
 struct Tool {
     name: &'static str,
     description: &'static str,
     schema: Value,
+    effect: Effect,
     handler: Handler,
+}
+
+impl Tool {
+    fn with(mut self, effect: Effect) -> Self {
+        self.effect = effect;
+        self
+    }
 }
 
 /// The single table behind both `tools/list` and `tools/call`.
@@ -34,6 +80,7 @@ fn tool<A: for<'de> Deserialize<'de> + 'static>(
         name,
         description,
         schema,
+        effect: Effect::Read,
         handler: Box::new(move |ctx, raw| {
             let args = serde_json::from_value(raw).context("invalid arguments")?;
             f(ctx, args)
@@ -51,7 +98,11 @@ impl Registry {
 
     pub fn call(&self, ctx: &mut Ctx, name: &str, args: Value) -> Result<Value, ToolError> {
         let tool = self.tools.iter().find(|t| t.name == name).ok_or(ToolError::Unknown)?;
-        (tool.handler)(ctx, args).map_err(ToolError::Failed)
+        match tool.effect {
+            Effect::Read | Effect::Board => (tool.handler)(ctx, args),
+            Effect::Nodes(summary) => logged(ctx, summary, &tool.handler, args),
+        }
+        .map_err(ToolError::Failed)
     }
 
     pub fn new() -> Self {
@@ -84,7 +135,8 @@ impl Registry {
                 tool("list_boards", "Every board (a separate canvas): id, name, node count, and which one the user has open in the app (`active`). New nodes go on the active board unless you pass `board`.",
                     json!({"type": "object", "properties": {}}), list_boards),
                 tool("create_board", "Create a new, empty board. It does not switch the board the user has open; pass its name as `board` to add nodes to it.",
-                    json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}), create_board),
+                    json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}), create_board)
+                    .with(Effect::Board),
                 tool(
                     "create_note",
                     concat!(
@@ -99,7 +151,8 @@ impl Registry {
                         "connect_to": connect_to.clone(),
                         "near": near.clone(),
                         "board": board.clone()
-                    }, "required": ["title", "body"]}), create_note),
+                    }, "required": ["title", "body"]}), create_note)
+                    .with(Effect::Nodes(|c| format!("Created {}", c.made()))),
                 tool("add_link", "Save a web page as a link node. The page screenshot is captured in the background and the title is fetched automatically. Put why it matters in `note` (markdown), and connect it to the ideas it supports.",
                     json!({"type": "object", "properties": {
                         "url": {"type": "string"},
@@ -108,7 +161,8 @@ impl Registry {
                         "connect_to": connect_to.clone(),
                         "near": near.clone(),
                         "board": board.clone()
-                    }, "required": ["url"]}), add_link),
+                    }, "required": ["url"]}), add_link)
+                    .with(Effect::Nodes(|c| format!("Added link {}", c.made()))),
                 tool("add_image", "Add an image to the canvas. Pass exactly one of `url` (downloaded in the background) or `path` (a local image file, copied into the brain). `title` is an optional caption.",
                     json!({"type": "object", "properties": {
                         "url": {"type": "string", "description": "Web address of the image."},
@@ -117,7 +171,8 @@ impl Registry {
                         "connect_to": connect_to.clone(),
                         "near": near.clone(),
                         "board": board.clone()
-                    }}), add_image),
+                    }}), add_image)
+                    .with(Effect::Nodes(|_| "Added image".to_owned())),
                 tool("add_file", "Reference a file on disk as a file node. The file is never copied. A Quick Look thumbnail is generated in the background when macOS has one.",
                     json!({"type": "object", "properties": {
                         "path": {"type": "string", "description": "Absolute path of the file."},
@@ -125,36 +180,85 @@ impl Registry {
                         "connect_to": connect_to,
                         "near": near,
                         "board": board.clone()
-                    }, "required": ["path"]}), add_file),
+                    }, "required": ["path"]}), add_file)
+                    .with(Effect::Nodes(|c| format!("Added file {}", c.made()))),
                 tool("create_group", "Frame existing nodes in a titled group, like Cmd+G in the app. The group is sized to enclose the given nodes and goes on their board; they must all be on one board. A group contains every node that lies fully inside it.",
                     json!({"type": "object", "properties": {
                         "title": {"type": "string"},
                         "node_ids": {"type": "array", "items": {"type": "string"}, "description": "Nodes to enclose. At least one."},
                         "board": {"type": "string", "description": "Board name (case-insensitive) or id the nodes must be on. Optional: defaults to the nodes' board."}
-                    }, "required": ["title", "node_ids"]}), create_group),
+                    }, "required": ["title", "node_ids"]}), create_group)
+                    .with(Effect::Nodes(grouped)),
                 tool("update_node", "Edit a node on any board. `body` replaces the whole body; `append` adds a new paragraph to the end (prefer it when extending an existing note). Writing `[[Exact Title]]` in the body links to the node with that title on the same board automatically; removing it removes that edge.",
                     json!({"type": "object", "properties": {
                         "id": {"type": "string"},
                         "title": {"type": "string"},
                         "body": {"type": "string"},
                         "append": {"type": "string"}
-                    }, "required": ["id"]}), update_node),
+                    }, "required": ["id"]}), update_node)
+                    .with(Effect::Nodes(|c| format!("Edited {}", c.made()))),
                 tool("set_cover", "Give a note a cover: a picture shown edge to edge above its title, on its card and at the top of its page, like a book's cover. `path` is a local image file, copied into the brain. Omit `path` to take the cover away.",
                     json!({"type": "object", "properties": {
                         "id": {"type": "string", "description": "The note."},
                         "path": {"type": "string", "description": "Absolute path of a local image file (png, jpg, gif, webp). Omit to remove the cover."}
-                    }, "required": ["id"]}), set_cover),
+                    }, "required": ["id"]}), set_cover)
+                    .with(Effect::Nodes(covered)),
                 tool("connect", "Link two existing nodes on the same board with an optional label describing the relation. Connecting an existing pair updates the label (and turns a mention edge into a drawn one).",
                     json!({"type": "object", "properties": {
                         "from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}
-                    }, "required": ["from", "to"]}), connect),
+                    }, "required": ["from", "to"]}), connect)
+                    .with(Effect::Nodes(|c| format!("Connected {} to {}", c.arg("from"), c.arg("to")))),
                 tool("disconnect", "Remove the edge between two nodes (either direction).",
-                    json!({"type": "object", "properties": {"from": {"type": "string"}, "to": {"type": "string"}}, "required": ["from", "to"]}), disconnect),
+                    json!({"type": "object", "properties": {"from": {"type": "string"}, "to": {"type": "string"}}, "required": ["from", "to"]}), disconnect)
+                    .with(Effect::Nodes(|c| format!("Disconnected {} from {}", c.arg("from"), c.arg("to")))),
                 tool("delete_node", "Permanently delete a node and its edges. Only do this when the user asks or the node is a clear duplicate.",
-                    json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}), delete_node),
+                    json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}), delete_node)
+                    .with(Effect::Nodes(|c| format!("Deleted {}", c.arg("id")))),
             ],
         }
     }
+}
+
+/// The node ids a write's arguments name.
+fn named_ids(args: &Value) -> Vec<NodeId> {
+    let one = ["id", "from", "to"].into_iter().map(|key| &args[key]);
+    let many = args["node_ids"].as_array().into_iter().flatten();
+    let linked = args["connect_to"].as_array().into_iter().flatten().map(|link| &link["id"]);
+    one.chain(many).chain(linked).filter_map(Value::as_str).map(nid).collect()
+}
+
+/// Runs a write and logs what it changed, so the app can show it and undo it.
+fn logged(ctx: &mut Ctx, summary: Summary, handler: &Handler, args: Value) -> Result<Value> {
+    let ids = named_ids(&args);
+    let named = ids.iter().filter_map(|id| ctx.store.node(id).transpose()).collect::<Result<Vec<_>>>()?;
+    let before = ctx.store.snapshot(&ids)?;
+    let result = handler(ctx, args.clone())?;
+    let before = before.with_absent(result["id"].as_str().map(nid));
+    let log = || -> Result<()> {
+        let after = ctx.store.snapshot(before.ids())?;
+        if after != before
+            && let Some(board) = after.board().or_else(|| before.board())
+        {
+            let change = Change { args: &args, result: &result, named: &named };
+            ctx.store.log_activity(&board, &summary(&change), &before, &after)?;
+        }
+        Ok(())
+    };
+    // The write is done; Claude should hear that, logged or not.
+    if let Err(e) = log() {
+        eprintln!("activity not logged: {e:#}");
+    }
+    Ok(result)
+}
+
+fn grouped(c: &Change) -> String {
+    let n = c.args["node_ids"].as_array().map_or(0, Vec::len);
+    format!("Grouped {n} {} in {}", if n == 1 { "note" } else { "notes" }, c.made())
+}
+
+fn covered(c: &Change) -> String {
+    let verb = if c.args["path"].is_null() { "Removed the cover of" } else { "Set the cover of" };
+    format!("{verb} {}", c.made())
 }
 
 #[derive(Deserialize)]

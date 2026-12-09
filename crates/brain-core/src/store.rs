@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::types::Value;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ pub struct Store {
 }
 
 /// Bumped with every schema change; `migrate` walks a database up to it.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// The name of the board that takes the nodes of a database from before boards.
 pub const FIRST_BOARD: &str = "Brainstorm";
@@ -132,6 +132,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         if at < 4 {
             migrate_to_v4(&tx)?;
         }
+        if at < 5 {
+            migrate_to_v5(&tx)?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(tx.commit()?)
     })();
@@ -202,6 +205,28 @@ fn migrate_to_v4(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+/// What Claude changed, newest last: enough to show it, and to undo it.
+fn migrate_to_v5(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE activity (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            at INTEGER NOT NULL,
+            board TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            before TEXT NOT NULL,
+            after TEXT NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+/// How many activity rows are kept.
+const ACTIVITY_LIMIT: i64 = 200;
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
 }
@@ -263,6 +288,74 @@ impl Snapshot {
         })
     }
 }
+
+/// One SQLite value, named so the JSON says which it was.
+#[derive(Serialize, Deserialize)]
+enum Cell {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+#[derive(Serialize, Deserialize)]
+struct SnapshotJson {
+    ids: Vec<String>,
+    rows: Vec<Vec<Cell>>,
+    edges: Vec<(String, String, Option<String>, bool)>,
+}
+
+impl Snapshot {
+    fn to_json(&self) -> Result<String> {
+        let cell = |v: &Value| match v {
+            Value::Null => Cell::Null,
+            Value::Integer(i) => Cell::Integer(*i),
+            Value::Real(r) => Cell::Real(*r),
+            Value::Text(t) => Cell::Text(t.clone()),
+            Value::Blob(b) => Cell::Blob(b.clone()),
+        };
+        Ok(serde_json::to_string(&SnapshotJson {
+            ids: self.ids.iter().map(|id| id.0.clone()).collect(),
+            rows: self.rows.iter().map(|row| row.iter().map(cell).collect()).collect(),
+            edges: self.edges.clone(),
+        })?)
+    }
+
+    fn from_json(json: &str) -> Result<Self> {
+        let cell = |c: Cell| match c {
+            Cell::Null => Value::Null,
+            Cell::Integer(i) => Value::Integer(i),
+            Cell::Real(r) => Value::Real(r),
+            Cell::Text(t) => Value::Text(t),
+            Cell::Blob(b) => Value::Blob(b),
+        };
+        let json: SnapshotJson = serde_json::from_str(json).context("reading a snapshot")?;
+        Ok(Snapshot {
+            ids: json.ids.into_iter().map(NodeId).collect(),
+            rows: json.rows.into_iter().map(|row| row.into_iter().map(cell).collect()).collect(),
+            edges: json.edges,
+        })
+    }
+}
+
+/// One change Claude made, from the MCP server or from Ask Claude in the app.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Activity {
+    pub seq: i64,
+    /// Unix milliseconds.
+    pub at: i64,
+    pub board: BoardId,
+    pub summary: String,
+    pub before: Snapshot,
+    pub after: Snapshot,
+}
+
+fn row_to_activity(r: &Row) -> rusqlite::Result<(i64, i64, String, String, String, String)> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+}
+
+const SELECT_ACTIVITY: &str = "SELECT seq, at, board, summary, before, after FROM activity";
 
 impl Store {
     pub fn open_default() -> Result<Self> {
@@ -521,6 +614,50 @@ impl Store {
             )?;
         }
         Ok(tx.commit()?)
+    }
+
+    /// Records a change Claude made and returns its `seq`. Keeps the newest
+    /// `ACTIVITY_LIMIT` rows.
+    pub fn log_activity(&self, board: &BoardId, summary: &str, before: &Snapshot, after: &Snapshot) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO activity (at, board, summary, before, after) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now_ms(), board.0, summary, before.to_json()?, after.to_json()?],
+        )?;
+        let seq = self.conn.last_insert_rowid();
+        self.conn.execute("DELETE FROM activity WHERE seq <= ?1", [seq - ACTIVITY_LIMIT])?;
+        Ok(seq)
+    }
+
+    /// The activity logged after `seq`, oldest first.
+    pub fn activity_after(&self, seq: i64) -> Result<Vec<Activity>> {
+        self.activity(&format!("{SELECT_ACTIVITY} WHERE seq > ?1 ORDER BY seq"), seq)
+    }
+
+    /// The newest `limit` rows of activity, newest first.
+    pub fn recent_activity(&self, limit: usize) -> Result<Vec<Activity>> {
+        self.activity(&format!("{SELECT_ACTIVITY} ORDER BY seq DESC LIMIT ?1"), limit as i64)
+    }
+
+    fn activity(&self, sql: &str, param: i64) -> Result<Vec<Activity>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows: Vec<_> = stmt.query_map([param], row_to_activity)?.collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .map(|(seq, at, board, summary, before, after)| {
+                Ok(Activity {
+                    seq,
+                    at,
+                    board: BoardId(board),
+                    summary,
+                    before: Snapshot::from_json(&before)?,
+                    after: Snapshot::from_json(&after)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The `seq` of the newest activity, 0 when there is none.
+    pub fn last_activity_seq(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM activity", [], |r| r.get(0))?)
     }
 
     /// Deletes the files in `shots/` whose node is gone. Deleting a node keeps
@@ -1132,6 +1269,99 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         let again = Store::open(dir.path()).unwrap();
         assert_eq!(version(&again), SCHEMA_VERSION);
         assert_eq!(again.graph().unwrap().nodes.len(), 1);
+    }
+
+    #[test]
+    fn a_v4_database_gains_an_empty_activity_log_and_keeps_its_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        let note = s.create_note("Kept", "", None).unwrap();
+        s.conn.execute_batch("DROP TABLE activity; PRAGMA user_version = 4;").unwrap();
+        drop(s);
+
+        let s = Store::open(dir.path()).unwrap();
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(s.graph().unwrap().nodes, vec![note]);
+        assert_eq!(s.last_activity_seq().unwrap(), 0);
+        assert_eq!(s.recent_activity(10).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn a_database_from_a_newer_binary_opens_and_keeps_its_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        s.conn.execute_batch("PRAGMA user_version = 6;").unwrap();
+        drop(s);
+
+        let s = Store::open(dir.path()).unwrap();
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+        assert_eq!(s.create_note("Still works", "", None).unwrap().title, "Still works");
+    }
+
+    #[test]
+    fn a_snapshot_survives_json_with_every_kind_of_value() {
+        let snapshot = Snapshot {
+            ids: vec![NodeId("n1".into()), NodeId("gone".into())],
+            rows: vec![vec![
+                Value::Text("n1".into()),
+                Value::Null,
+                Value::Integer(-7),
+                Value::Real(0.1),
+                Value::Real(1e-7),
+                Value::Blob(vec![0, 255]),
+            ]],
+            edges: vec![("n1".into(), "n2".into(), Some("reads “this”".into()), true), ("n2".into(), "n1".into(), None, false)],
+        };
+        let json = snapshot.to_json().unwrap();
+        assert_eq!(
+            json,
+            r#"{"ids":["n1","gone"],"rows":[[{"Text":"n1"},"Null",{"Integer":-7},{"Real":0.1},{"Real":1e-7},{"Blob":[0,255]}]],"edges":[["n1","n2","reads “this”",true],["n2","n1",null,false]]}"#
+        );
+        assert_eq!(Snapshot::from_json(&json).unwrap(), snapshot);
+    }
+
+    #[test]
+    fn activity_reads_back_in_order_and_its_before_undoes_the_change() {
+        let (d, s) = store();
+        let board = s.board().clone();
+        let a = s.create_note("A", "", None).unwrap();
+        let empty = s.snapshot(&[]).unwrap().with_absent([a.id.clone()]);
+        let made = s.snapshot(std::slice::from_ref(&a.id)).unwrap();
+        s.update_text(&a.id, Some("A2"), None).unwrap();
+        let renamed = s.snapshot(std::slice::from_ref(&a.id)).unwrap();
+
+        assert_eq!(s.last_activity_seq().unwrap(), 0);
+        assert_eq!(s.log_activity(&board, "Created “A”", &empty, &made).unwrap(), 1);
+        assert_eq!(s.log_activity(&board, "Edited “A2”", &made, &renamed).unwrap(), 2);
+        assert_eq!(s.last_activity_seq().unwrap(), 2);
+
+        let other = Store::open(d.path()).unwrap();
+        let all = other.activity_after(0).unwrap();
+        assert_eq!(all.iter().map(|a| (a.seq, a.summary.as_str())).collect::<Vec<_>>(), [(1, "Created “A”"), (2, "Edited “A2”")]);
+        assert_eq!(all[0].board, board);
+        assert!(all[0].at > 1_600_000_000_000, "unix milliseconds");
+        assert_eq!((&all[1].before, &all[1].after), (&made, &renamed));
+        assert_eq!(other.activity_after(1).unwrap().iter().map(|a| a.seq).collect::<Vec<_>>(), [2]);
+        assert_eq!(other.recent_activity(5).unwrap().iter().map(|a| a.seq).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(other.recent_activity(1).unwrap().iter().map(|a| a.seq).collect::<Vec<_>>(), [2]);
+
+        other.restore(&all[1].before).unwrap();
+        assert_eq!(s.node(&a.id).unwrap().unwrap().title, "A");
+        other.restore(&all[0].before).unwrap();
+        assert_eq!(s.node(&a.id).unwrap(), None);
+    }
+
+    #[test]
+    fn the_activity_log_keeps_the_newest_200() {
+        let (_d, s) = store();
+        let board = s.board().clone();
+        let nothing = s.snapshot(&[]).unwrap();
+        for _ in 0..203 {
+            s.log_activity(&board, "Edited “A”", &nothing, &nothing).unwrap();
+        }
+        let kept = s.activity_after(0).unwrap();
+        assert_eq!((kept.len(), kept[0].seq, kept[199].seq), (200, 4, 203));
+        assert_eq!(s.last_activity_seq().unwrap(), 203);
     }
 
     #[test]
