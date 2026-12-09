@@ -9,8 +9,7 @@ use crate::card_text::{self, CHECKBOX, CODE_PAD, Marker};
 use crate::node_view;
 use crate::toolbar::{MENU_WIDTH, menu_heading};
 use crate::style::{
-    self, Colors, DRAG_OPACITY, DROP_LINE, ICON_DOTS_SIX_VERTICAL, ICON_X, TextStyle, Typography as _, len, radius,
-    space, text, weight,
+    self, Colors, DRAG_OPACITY, DROP_LINE, ICON_DOTS_SIX_VERTICAL, ICON_X, TextStyle, Typography as _, len, space, text, weight,
 };
 use crate::zoomed::zoomed;
 use gpui::{
@@ -130,7 +129,7 @@ impl Render for DragPreview {
             .min_w(len(space::L))
             .min_h(len(text::S.line))
             .px(len(space::XS))
-            .rounded(len(radius::S))
+            .rounded(len(c.radius.s))
             .bg(c.popup)
             .shadow(style::shadow_m(&c))
             .opacity(DRAG_OPACITY)
@@ -321,7 +320,7 @@ impl BlockEditor {
             .gap(len(space::XXS))
             .px(len(space::XS))
             .h(len(text::XS.line + space::XXS))
-            .rounded(len(radius::XS))
+            .rounded(len(c.radius.xs))
             .text_style(text::XS)
             .text_color(c.neutral_8)
             .cursor_pointer()
@@ -973,7 +972,7 @@ impl BlockEditor {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(len(radius::XS))
+            .rounded(len(c.radius.xs))
             .cursor_grab()
             .opacity(0.)
             .group_hover(group, |el| el.opacity(1.))
@@ -1068,7 +1067,7 @@ impl BlockEditor {
             Kind::Code { lang } => el
                 .relative()
                 .p(len(CODE_PAD))
-                .rounded(len(radius::S))
+                .rounded(len(c.radius.s))
                 .bg(c.neutral_3)
                 .when(!lang.is_empty(), |el| {
                     el.child(
@@ -1137,7 +1136,7 @@ impl BlockEditor {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(len(radius::XS))
+            .rounded(len(c.radius.xs))
             .bg(c.popup)
             .shadow(style::shadow_m(c))
             .cursor_pointer()
@@ -1165,8 +1164,8 @@ impl BlockEditor {
                 .w_full()
                 .max_w(len(w.min(PAGE_IMAGE_MAX_HEIGHT * w / h)))
                 .aspect_ratio(w / h)
-                .child(img(PathBuf::from(&block.text)).absolute().top_0().left_0().size_full().rounded(len(radius::S))),
-            None => div().relative().child(img(PathBuf::from(&block.text)).max_w_full().rounded(len(radius::S))),
+                .child(img(PathBuf::from(&block.text)).absolute().top_0().left_0().size_full().rounded(len(c.radius.s))),
+            None => div().relative().child(img(PathBuf::from(&block.text)).max_w_full().rounded(len(c.radius.s))),
         };
         let picture = div().flex_1().min_w_0().child(frame.child(remove));
         div().group(group).relative().flex_none().flex().pl(len(GUTTER)).child(grip).child(picture)
@@ -1211,7 +1210,7 @@ impl BlockEditor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(len(radius::XS))
+                .rounded(len(c.radius.xs))
                 .border_1()
                 .border_color(c.neutral_4)
                 .bg(c.popup)
@@ -1219,7 +1218,7 @@ impl BlockEditor {
             let row = div()
                 .id(("slash-row", ix))
                 .p(len(space::XS))
-                .rounded(len(radius::S))
+                .rounded(len(c.radius.s))
                 .flex()
                 .items_center()
                 .gap(len(space::XS))
@@ -1243,7 +1242,7 @@ impl BlockEditor {
             .flex_col()
             .gap(len(space::XXS))
             .p(len(space::XXS))
-            .rounded(len(radius::S))
+            .rounded(len(c.radius.s))
             .bg(c.popup)
             .shadow(style::shadow_m(c))
             .text_style(text::S)
