@@ -34,7 +34,7 @@ pub fn open_target(kind: &NodeKind) -> Option<OpenTarget> {
         NodeKind::File { path, .. } => Some(OpenTarget::Path(path.clone())),
         NodeKind::Image { shot, .. } => match shot {
             Shot::Ready { path, .. } => Some(OpenTarget::Path(path.clone())),
-            Shot::Pending | Shot::Capturing | Shot::Failed { .. } => None,
+            Shot::Pending | Shot::Capturing | Shot::NoPicture | Shot::Failed { .. } => None,
         },
     }
 }
@@ -62,6 +62,8 @@ mod tests {
             updated_at: 0,
             cover: None,
             origin: Default::default(),
+            content: None,
+            pdf: false,
         }
     }
 
