@@ -8,6 +8,7 @@ use crate::backdrop::{self, Backdrop};
 use crate::camera::Camera;
 use crate::canvas::{Canvas, Thinking};
 use crate::inbox;
+use crate::views;
 use crate::style::{
     self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MAP_TRIFOLD, ICON_MINUS,
     ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, ICON_TRAY, Typography as _, len, motion, space, text, weight,
@@ -76,6 +77,9 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             ("Pan", &["Space", "Drag"]),
             ("Zoom", &["⌘", "Scroll"]),
             ("Fit everything", &["⌘", "0"]),
+            ("Go to a saved view", &["⌥", "1–9"]),
+            ("Save the view in a slot", &["⌃", "⌥", "1–9"]),
+            ("Step through saved views", &["⌥", "←→"]),
         ],
     ),
 ];
@@ -91,6 +95,8 @@ pub struct Popovers<'a> {
     pub activity: Panel<'a>,
     /// The inbox: its count on the button, its list while open.
     pub inbox: inbox::Panel<'a>,
+    /// The saved views, listed above the right group while open.
+    pub views: views::Panel<'a>,
 }
 
 /// `viewport_height` bounds the shortcuts popover to the room between the bars.
@@ -107,7 +113,7 @@ pub fn render(
     cx: &mut Context<Canvas>,
 ) -> impl IntoElement {
     let c = style::colors(cx);
-    let Popovers { shortcuts: open, activity: panel, inbox: waiting } = popovers;
+    let Popovers { shortcuts: open, activity: panel, inbox: waiting, views: saved } = popovers;
     let shortcuts = control("shortcuts", &c, cx, |canvas, _, cx| canvas.toggle_shortcuts(cx))
         .when(open, |el| el.bg(c.neutral_3))
         .child(icon(ICON_KEYBOARD, c.neutral_10))
@@ -179,6 +185,14 @@ pub fn render(
         _ => None,
     };
 
+    let views_button = control("views", &c, cx, |canvas, window, cx| canvas.toggle_views(window, cx))
+        .when(saved.open, |el| el.bg(c.neutral_3))
+        .child("Views");
+    let views_list = saved.open.then(|| {
+        let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
+        let list = views::list(saved.views, saved.renaming, &c, cx).id("views-popover").flex_1().min_h_0().overflow_y_scrollbar();
+        surface(&c, room, Side::Right).w(px(VIEWS_WIDTH)).child(list)
+    });
     let zoom_out = control("zoom-out", &c, cx, |canvas, window, cx| {
         canvas.zoom_by(1.0 / ZOOM_STEP, window, cx)
     })
@@ -225,11 +239,11 @@ pub fn render(
                 .when(open, |el| el.child(popover(&c, room, cx)))
                 .when_some(panel.rows, |el, rows| {
                     let list = activity::list(rows, &c, cx).id("activity-popover").flex_1().min_h_0().overflow_y_scrollbar();
-                    el.child(surface(&c, room).child(list))
+                    el.child(surface(&c, room, Side::Left).child(list))
                 })
                 .when(waiting.open, |el| {
                     let list = inbox::list(waiting.items, &c, cx).id("inbox-popover").flex_1().min_h_0().overflow_y_scrollbar();
-                    el.child(surface(&c, room).child(list))
+                    el.child(surface(&c, room, Side::Left).child(list))
                 })
         }))
         // The side wrappers share the leftover room equally, so this group sits
@@ -254,12 +268,16 @@ pub fn render(
         .child(
             div().flex_1().min_w_0().flex().justify_end().child(
                 group(&c)
+                    .relative()
+                    .child(views_button)
+                    .child(vertical_separator(&c))
                     .child(zoom_out)
                     .child(level)
                     .child(zoom_in)
                     .child(vertical_separator(&c))
                     .child(fit)
-                    .child(map),
+                    .child(map)
+                    .children(views_list),
             ),
         )
 }
@@ -272,15 +290,27 @@ const UNSEEN_DOT: f32 = 6.;
 /// gap from the thumb, the same as its left padding.
 const SCROLLBAR_REACH: f32 = 12.;
 
+/// Which edge of its group a popover lines up with.
+enum Side {
+    Left,
+    Right,
+}
+
+/// Wide enough for a view's name beside its keys and its two buttons.
+const VIEWS_WIDTH: f32 = 300.;
+
 /// The theme's Popover: popup surface, radius M, elevation M, opening above
-/// the left group with the popover gap. Its content scrolls when the window
+/// its group with the popover gap. Its content scrolls when the window
 /// is too short for it.
-fn surface(c: &Colors, max_height: Pixels) -> Div {
+fn surface(c: &Colors, max_height: Pixels, side: Side) -> Div {
     // The surface is positioned; the content inside it scrolls. Wrapping the
     // positioned element itself in a scrollable would drop its positioning.
-    div()
-        .absolute()
-        .left_0()
+    let at = div().absolute();
+    let at = match side {
+        Side::Left => at.left_0(),
+        Side::Right => at.right_0(),
+    };
+    at
         .bottom(len(toolbar::GROUP_HEIGHT + space::S))
         .w(px(360.))
         .max_h(max_height)
@@ -299,7 +329,7 @@ fn surface(c: &Colors, max_height: Pixels) -> Div {
 /// Every shortcut, then the background and the appearance, with M padding
 /// and a visible scrollbar.
 fn popover(c: &Colors, max_height: Pixels, cx: &mut Context<Canvas>) -> impl IntoElement {
-    surface(c, max_height)
+    surface(c, max_height, Side::Left)
         .child(
             div()
                 .id("shortcuts-popover")
