@@ -382,6 +382,9 @@ fn images_files_and_groups() {
     assert_eq!(file["title"], "notes.txt");
     assert_eq!(file["source"], doc_path.to_string_lossy().as_ref());
     assert_eq!(file["preview"], "pending");
+    assert!(file.get("missing").is_none());
+    std::fs::remove_file(&doc_path).unwrap();
+    assert_eq!(s.call("get_node", json!({"id": file["id"]}))["missing"], true, "a file gone from disk says so");
 
     let a = s.call("create_note", json!({"title": "A", "body": ""}))["id"].as_str().unwrap().to_owned();
     let b = s.call("create_note", json!({"title": "B", "body": "", "near": a}))["id"].as_str().unwrap().to_owned();
