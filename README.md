@@ -22,7 +22,7 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/`, 
 - Cmd+V with a URL creates a link node. Headless Chrome captures a screenshot of the page and the title is fetched.
 - A link also saves the readable text of its page, so Cmd+K finds words that only the page has and Claude can read it. YouTube links show the video's thumbnail with a play button, tweets show their text, and PDF links and files get a thumbnail and are searched by their text.
 - Cmd+V with an image creates an image node. So does Cmd+V with an image URL, which downloads in the background. Drop an image file on the canvas to add it.
-- Drop any other file to add a file node. It points at the file and is never copied. A Quick Look thumbnail is the preview. Cmd-click opens a link in the browser and a file or image in its default app.
+- Drop any other file to add a file node. It points at the file and is never copied. A Quick Look thumbnail is the preview. When the file moves or is deleted, the card says so within a moment, and Locate… (or a Cmd-click) points it at the file's new place. Cmd-click opens a link in the browser and a file or image in its default app.
 - A note body supports checklists and code. `- [ ]` items draw checkboxes you click to toggle, with progress next to the title. Fenced blocks draw as code.
 - Cmd+G groups the selected nodes in a titled frame. Drag the header to move the frame and everything inside it. Deleting a group keeps its contents.
 - Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything.

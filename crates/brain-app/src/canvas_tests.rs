@@ -1096,6 +1096,36 @@ fn exporting_a_selected_group_writes_only_what_it_frames_under_its_name(cx: &mut
     assert_eq!(written, ["A.md", "Reading.canvas"]);
 }
 
+#[gpui::test]
+fn a_file_moved_on_disk_shows_as_missing_and_cmd_click_finds_it_again(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        let path = s.dir().join("notes.txt");
+        std::fs::write(&path, "hello").unwrap();
+        id = Some(s.create_file(&path, Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    let missing = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.missing.contains(&id));
+    let (old, new) = (b.other.dir().join("notes.txt"), b.other.dir().join("moved.txt"));
+    assert!(!missing(&mut b));
+
+    std::fs::rename(&old, &new).unwrap();
+    b.wait(450);
+    assert!(missing(&mut b), "noticed without the database changing");
+
+    b.click(at(150., 150.), CMD);
+    assert!(b.cx.did_prompt_for_paths(), "cmd-click asks where the file went");
+    b.cx.simulate_path_prompt_response(|_| Some(vec![new.clone()]));
+    b.cx.run_until_parked();
+    let node = b.other.node(&id).unwrap().unwrap();
+    assert_eq!((node.title.as_str(), &node.kind), ("moved.txt", &NodeKind::File { path: new.clone(), shot: Shot::Pending }));
+    assert!(!missing(&mut b));
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(b.other.node(&id).unwrap().unwrap().title, "notes.txt", "undo points it back");
+    assert!(missing(&mut b));
+}
+
 fn kinds(b: &Bench) -> Vec<NodeKind> {
     b.other.graph().unwrap().nodes.into_iter().map(|n| n.kind).collect()
 }

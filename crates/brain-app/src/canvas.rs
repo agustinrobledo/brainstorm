@@ -189,6 +189,8 @@ pub struct Canvas {
     ask_shown: bool,
     ask_appearance: usize,
     capture_running: Arc<AtomicBool>,
+    /// File nodes on this board whose file is no longer where they point.
+    missing: BTreeSet<NodeId>,
     focus: FocusHandle,
 }
 
@@ -295,8 +297,10 @@ impl Canvas {
             organizer: Arc::new(think::organize),
             failure_timer: None,
             capture_running: Arc::new(AtomicBool::new(false)),
+            missing: BTreeSet::new(),
             focus,
         };
+        this.check_files();
         this.restack();
         this.ensure_capture();
         Ok(this)
@@ -418,6 +422,45 @@ impl Canvas {
         // Checked on every tick, not only on change: a link queued while the
         // previous worker was exiting would otherwise wait forever.
         self.ensure_capture();
+        // Files move in Finder without the database changing.
+        if self.check_files() {
+            cx.notify();
+        }
+    }
+
+    /// Looks again for the file of every file node on the board. Returns
+    /// whether the set of missing ones changed.
+    fn check_files(&mut self) -> bool {
+        let missing: BTreeSet<NodeId> = self
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(&n.kind, NodeKind::File { path, .. } if !path.exists()))
+            .map(|n| n.id.clone())
+            .collect();
+        let changed = missing != self.missing;
+        self.missing = missing;
+        changed
+    }
+
+    /// Asks where the file of node `id` went and points the node there. Undoable.
+    pub fn locate_file(&mut self, id: &NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use this file".into()),
+        });
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| {
+                this.record(std::slice::from_ref(&id), window, cx, |store| store.relink_file(&id, &path).map(|_| vec![]));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Takes in what Claude did since the last look: each change becomes an
@@ -631,6 +674,7 @@ impl Canvas {
                 return;
             }
         }
+        self.check_files();
         for (id, rect) in held {
             self.set_rect(&id, rect);
         }
@@ -2100,6 +2144,9 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         if event.modifiers.platform {
+            if self.missing.contains(&id) {
+                return self.locate_file(&id, window, cx);
+            }
             if let Some(target) = self.node(&id).and_then(|n| kind::open_target(&n.kind)) {
                 kind::open(&target, cx);
             }
@@ -2655,6 +2702,7 @@ impl Render for Canvas {
                 reading: self.thinking.reads(&node.id),
                 fresh: self.freshness(&node.id, cx),
                 detail,
+                missing: self.missing.contains(&node.id),
             };
             let editor = in_card.filter(|e| e.id == node.id);
             let in_group = || self.graph.nodes.iter().any(|g| g.kind == NodeKind::Group && g.id != node.id && g.frames(node));
@@ -2676,7 +2724,7 @@ impl Render for Canvas {
             let look = zen::Look { ring: self.page_ring(&editor.id, look.ring), ..look };
             // The card as the canvas draws it, laid on the sheet while it is near the card.
             let face = zen::shows_face(look.openness).then(|| {
-                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false, fresh: 0.0, detail: 1.0 };
+                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false, fresh: 0.0, detail: 1.0, missing: false };
                 let at = Bounds::new(point(px(0.), px(0.)), card.size);
                 node_view::render(node, at, chrome, None, &self.layouts[&node.id].1, cx)
             });
