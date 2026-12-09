@@ -207,8 +207,11 @@ fn strip_tags(html: &str) -> String {
         at = gt + 1;
         let tag = &lower[lt + 1..gt];
         let name = tag.trim_start_matches('/').split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
-        if !tag.starts_with('/') && !tag.ends_with('/') && FURNITURE.contains(&name) {
-            at = after_element(&lower, name, at);
+        let opens = !tag.starts_with('/') && !tag.ends_with('/');
+        if opens && FURNITURE.contains(&name) {
+            at = after_element(&lower, name, at).unwrap_or(html.len());
+        } else if opens && !VOID.contains(&name) && is_hidden(tag) && let Some(end) = after_element(&lower, name, at) {
+            at = end;
         } else if BLOCKS.contains(&name) {
             out.push('\n');
         }
@@ -216,9 +219,20 @@ fn strip_tags(html: &str) -> String {
     tidy(&out)
 }
 
-/// Where the element `name`, whose open tag ends at `from`, ends. A script or
-/// style runs to its first close tag, since its text may hold tags of its own.
-fn after_element(lower: &str, name: &str, from: usize) -> usize {
+/// Elements with no content or close tag.
+const VOID: [&str; 14] =
+    ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+
+/// Whether an open tag (lowercased, without its brackets) hides its element.
+fn is_hidden(tag: &str) -> bool {
+    tag.split_whitespace().skip(1).any(|a| a == "hidden" || a.starts_with("hidden="))
+        || tag.replace(' ', "").contains("display:none")
+}
+
+/// Where the element `name`, whose open tag ends at `from`, ends; `None` when
+/// it is never closed. A script or style runs to its first close tag, since
+/// its text may hold tags of its own.
+fn after_element(lower: &str, name: &str, from: usize) -> Option<usize> {
     let close = format!("</{name}");
     let nests = !matches!(name, "script" | "style" | "noscript");
     let mut depth = 1;
@@ -228,13 +242,13 @@ fn after_element(lower: &str, name: &str, from: usize) -> usize {
         if lower[i..].starts_with(&close) {
             depth -= 1;
             if depth == 0 {
-                return lower[i..].find('>').map_or(lower.len(), |j| i + j + 1);
+                return Some(lower[i..].find('>').map_or(lower.len(), |j| i + j + 1));
             }
         } else if nests && open_tag(lower, name, i) == Some(i) && !lower[i..].split('>').next().is_some_and(|t| t.ends_with('/')) {
             depth += 1;
         }
     }
-    lower.len()
+    None
 }
 
 /// Newlines inside source text are spaces; only block tags break lines.
@@ -655,6 +669,12 @@ mod tests {
     fn readable_text_decodes_entities_once_and_keeps_stray_angle_brackets() {
         let html = "<body><p>Fish &amp; chips &lt;3 &#39;quoted&#39; &#x41;&nbsp;B &amp;lt; &bogus; 1 < 2</p><!-- <p>hidden</p> --></body>";
         assert_eq!(readable_text(html), "Fish & chips <3 'quoted' A B &lt; &bogus; 1 < 2");
+    }
+
+    #[test]
+    fn readable_text_skips_hidden_elements_but_not_an_unclosed_one() {
+        let html = "<body><p>Shown</p><span style=\"display: none\">{{Cite web}}</span><div hidden><p>Secret</p></div><input hidden><p>Also shown</p><p hidden>unclosed</body>";
+        assert_eq!(readable_text(html), "Shown\nAlso shown\nunclosed");
     }
 
     #[test]
