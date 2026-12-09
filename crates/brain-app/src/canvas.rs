@@ -14,7 +14,7 @@ use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
 use crate::bottom_bar;
-use crate::think::{self, Ask, Source, Thinker, Thought};
+use crate::think::{self, Ask, Question, Source, Thinker, Thought};
 use crate::top_bar;
 use crate::zen::{self, Exit, Zen};
 use crate::style::{self, Typography as _, len, space, text};
@@ -71,7 +71,9 @@ pub enum Thinking {
     Idle,
     /// The question menu is open.
     Choosing(crate::ask_field::Field),
-    Running { board: BoardId, anchor: Rect, sources: Vec<NodeId>, label: String },
+    /// `sources` are the cards Claude reads; `from` are the nodes the new notes link from,
+    /// which is the selected groups when only groups were selected.
+    Running { board: BoardId, anchor: Rect, sources: Vec<NodeId>, from: Vec<NodeId>, label: String },
     Failed(String),
 }
 
@@ -1080,13 +1082,12 @@ impl Canvas {
         }
     }
 
-    /// Enter in the question field: asks what was typed, if anything.
+    /// Enter in the question field: asks what was typed, or summarizes when nothing was.
     pub fn ask_typed_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Thinking::Choosing(field) = &self.thinking else { return };
         let text = field.input.read(cx).value().trim().to_owned();
-        if !text.is_empty() {
-            self.think(text, window, cx);
-        }
+        let question = if text.is_empty() { Question::Summary } else { Question::Free(text) };
+        self.think(question, window, cx);
     }
 
     /// The notes linked to `sources`, either way round, on this board: what an
@@ -1110,7 +1111,8 @@ impl Canvas {
     }
 
     /// Asks `question` about the selection in the background; the answer lands in `thought`.
-    pub fn think(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// When only groups are selected they are the subject: the notes link from them.
+    pub fn think(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.thinking, Thinking::Choosing(_)) {
             return;
         }
@@ -1118,14 +1120,27 @@ impl Canvas {
         let ids = drag_set(&self.graph.nodes, &self.selection);
         let sources: Vec<&Node> =
             self.graph.nodes.iter().filter(|n| ids.contains(&n.id) && n.kind != NodeKind::Group).collect();
-        let selected: Vec<Rect> =
-            self.graph.nodes.iter().filter(|n| self.selection.contains(&n.id)).map(|n| n.rect).collect();
-        let Some(anchor) = group_rect_around(&selected).filter(|_| !sources.is_empty()) else {
+        let selected: Vec<&Node> = self.graph.nodes.iter().filter(|n| self.selection.contains(&n.id)).collect();
+        let only_groups = !selected.is_empty() && selected.iter().all(|n| n.kind == NodeKind::Group);
+        if sources.is_empty() {
+            if only_groups {
+                self.fail("This group is empty".into(), window, cx);
+            }
             return cx.notify();
+        }
+        let rects: Vec<Rect> = selected.iter().map(|n| n.rect).collect();
+        // Selected groups are already frames; padding them again would push the notes away.
+        let anchor = if only_groups { rects.iter().copied().reduce(crate::camera::union) } else { group_rect_around(&rects) };
+        let Some(anchor) = anchor else { return cx.notify() };
+        let (groups, from) = if only_groups {
+            (selected.iter().map(|n| n.title.clone()).collect(), selected.iter().map(|n| n.id.clone()).collect())
+        } else {
+            (Vec::new(), sources.iter().map(|n| n.id.clone()).collect())
         };
-        let label = think::edge_label(&question);
+        let label = question.label();
         let ask = Ask {
             question,
+            groups,
             context: self.context_of(&sources),
             sources: sources.iter().map(|n| source_of(n)).collect(),
         };
@@ -1133,6 +1148,7 @@ impl Canvas {
             board: self.store.board().clone(),
             anchor,
             sources: sources.iter().map(|n| n.id.clone()).collect(),
+            from,
             label,
         };
         let thinker = self.thinker.clone();
@@ -1147,18 +1163,18 @@ impl Canvas {
     /// What Claude said: new notes beside the selection as one undo step, or a
     /// message in the bottom bar.
     fn thought(&mut self, answer: Result<Vec<Thought>>, window: &mut Window, cx: &mut Context<Self>) {
-        let Thinking::Running { board, anchor, sources, label } =
+        let Thinking::Running { board, anchor, from, label, .. } =
             std::mem::replace(&mut self.thinking, Thinking::Idle)
         else {
             return;
         };
         let placed = answer.and_then(|thoughts| {
-            let sizes = thought_sizes(&thoughts, sources.len(), window, cx);
-            let anchor = clear_of_label(anchor, &label, sources.len(), window, cx);
+            let sizes = thought_sizes(&thoughts, from.len(), window, cx);
+            let anchor = clear_of_label(anchor, &label, from.len(), window, cx);
             if &board == self.store.board() {
                 let mut error = None;
-                let created = self.record(&sources, window, cx, |store| {
-                    place(store, anchor, &thoughts, &sizes, &sources, &label).inspect_err(|e| error = Some(format!("{e:#}")))
+                let created = self.record(&from, window, cx, |store| {
+                    place(store, anchor, &thoughts, &sizes, &from, &label).inspect_err(|e| error = Some(format!("{e:#}")))
                         .or(Ok(Vec::new()))
                 });
                 return match error {
@@ -1169,7 +1185,7 @@ impl Canvas {
             // The user left the board meanwhile: write there so nothing is lost.
             let mut store = Store::open(self.store.dir())?;
             store.use_board(&board)?;
-            place(&store, anchor, &thoughts, &sizes, &sources, &label)?;
+            place(&store, anchor, &thoughts, &sizes, &from, &label)?;
             Ok(Vec::new())
         });
         match placed {
@@ -1177,20 +1193,25 @@ impl Canvas {
             Ok(created) => {
                 let new_notes = created.clone();
                 self.adopt(created, window, cx);
-                self.reveal(&sources, &new_notes, window, cx);
+                self.reveal(&from, &new_notes, window, cx);
             }
             Err(e) => {
                 let message = format!("{e:#}").lines().next().unwrap_or_default().to_owned();
-                self.thinking = Thinking::Failed(message);
-                self.failure_timer = Some(self.after(FAILURE_SHOWN, window, cx, |this, _, cx| {
-                    if matches!(this.thinking, Thinking::Failed(_)) {
-                        this.thinking = Thinking::Idle;
-                        cx.notify();
-                    }
-                }));
+                self.fail(message, window, cx);
             }
         }
         cx.notify();
+    }
+
+    /// Shows `message` in the bottom bar for a few seconds.
+    fn fail(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.thinking = Thinking::Failed(message);
+        self.failure_timer = Some(self.after(FAILURE_SHOWN, window, cx, |this, _, cx| {
+            if matches!(this.thinking, Thinking::Failed(_)) {
+                this.thinking = Thinking::Idle;
+                cx.notify();
+            }
+        }));
     }
 
     /// Brings the sources and the notes made from them into view, gliding
