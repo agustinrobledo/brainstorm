@@ -14,7 +14,8 @@ use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
 use crate::bottom_bar;
-use crate::think::{self, Ask, Question, Source, Thinker, Thought};
+use crate::arrange;
+use crate::think::{self, Ask, Organize, Organizer, Question, Source, Thinker, Thought, Topic};
 use crate::top_bar;
 use crate::zen::{self, Exit, Zen};
 use crate::style::{self, Typography as _, len, space, text};
@@ -47,6 +48,7 @@ actions!(
         ConnectSelected,
         GroupSelected,
         ThinkAboutSelection,
+        OrganizeByTopic,
         PasteClipboard,
         FitAll,
         TogglePalette,
@@ -65,6 +67,8 @@ const FILE_ROW_GAP: f32 = 40.0;
 /// Past this many sources the new notes sit by the selection without edges.
 const MAX_EDGE_SOURCES: usize = 4;
 const FAILURE_SHOWN: Duration = Duration::from_secs(6);
+/// Fewer loose notes than this have no topics worth finding.
+pub const MIN_LOOSE: usize = 3;
 
 /// Where a request to Claude is. Only one runs at a time.
 pub enum Thinking {
@@ -74,10 +78,17 @@ pub enum Thinking {
     /// `sources` are the cards Claude reads; `from` are the nodes the new notes link from,
     /// which is the selected groups when only groups were selected.
     Running { board: BoardId, anchor: Rect, sources: Vec<NodeId>, from: Vec<NodeId>, label: String },
+    /// Claude is sorting loose notes into topics on `board`.
+    Organizing { board: BoardId },
     Failed(String),
 }
 
 impl Thinking {
+    /// Whether a request to Claude is out.
+    pub fn is_running(&self) -> bool {
+        matches!(self, Thinking::Running { .. } | Thinking::Organizing { .. })
+    }
+
     /// Whether Claude is running over the card `id`.
     pub fn reads(&self, id: &NodeId) -> bool {
         matches!(self, Thinking::Running { sources, .. } if sources.contains(id))
@@ -93,6 +104,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-l", ConnectSelected, Some(CONTEXT)),
         KeyBinding::new("cmd-g", GroupSelected, Some(CONTEXT)),
         KeyBinding::new("cmd-j", ThinkAboutSelection, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-j", OrganizeByTopic, Some(CONTEXT)),
         KeyBinding::new("cmd-v", PasteClipboard, Some(CONTEXT)),
         KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
@@ -136,6 +148,7 @@ pub struct Canvas {
     shortcuts_open: bool,
     thinking: Thinking,
     thinker: Thinker,
+    organizer: Organizer,
     /// Clears `Thinking::Failed`; replaced with each failure so an old one cannot cut a new one short.
     failure_timer: Option<Task<()>>,
     ask_shown: bool,
@@ -217,6 +230,7 @@ impl Canvas {
             ask_shown: false,
             ask_appearance: 0,
             thinker: Arc::new(think::claude),
+            organizer: Arc::new(think::organize),
             failure_timer: None,
             capture_running: Arc::new(AtomicBool::new(false)),
             focus,
@@ -1055,6 +1069,107 @@ impl Canvas {
         self.toggle_ask_field(window, cx);
     }
 
+    /// The notes organizing would work on: the loose notes of the selection, or
+    /// every loose note on the board when nothing is selected. A note is loose
+    /// when no group frames it.
+    fn loose_notes(&self) -> Vec<&Node> {
+        let nodes = &self.graph.nodes;
+        nodes
+            .iter()
+            .filter(|n| n.kind != NodeKind::Group)
+            .filter(|n| self.selection.is_empty() || self.selection.contains(&n.id))
+            .filter(|n| !nodes.iter().any(|g| g.frames(n)))
+            .collect()
+    }
+
+    /// Whether the ask field offers to organize.
+    pub fn can_organize(&self) -> bool {
+        self.loose_notes().len() >= MIN_LOOSE
+    }
+
+    fn organize_by_topic(&mut self, _: &OrganizeByTopic, window: &mut Window, cx: &mut Context<Self>) {
+        self.organize(window, cx);
+    }
+
+    /// Asks Claude to sort the loose notes in scope into topics; the answer lands in `organized`.
+    pub fn organize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() || self.thinking.is_running() {
+            return;
+        }
+        self.close_ask_field(window, cx);
+        if self.typing_in_field() {
+            return;
+        }
+        let loose = self.loose_notes();
+        if loose.len() < MIN_LOOSE {
+            return self.fail("Nothing loose to organize".into(), window, cx);
+        }
+        let ids: Vec<NodeId> = loose.iter().map(|n| n.id.clone()).collect();
+        let request = Organize { notes: loose.iter().map(|n| source_of(n)).collect() };
+        self.thinking = Thinking::Organizing { board: self.store.board().clone() };
+        self.failure_timer = None;
+        let organizer = self.organizer.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = cx.background_executor().spawn(async move { organizer(&request) }).await;
+            this.update_in(cx, |this, window, cx| this.organized(answer, ids, window, cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// What Claude found: the notes of each topic moved into a new group, all as one undo step.
+    /// Nothing happens when the user has left the board meanwhile.
+    fn organized(&mut self, answer: Result<Vec<Topic>>, ids: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
+        let Thinking::Organizing { board } = std::mem::replace(&mut self.thinking, Thinking::Idle) else { return };
+        cx.notify();
+        if &board != self.store.board() {
+            return;
+        }
+        let topics = match answer {
+            Ok(topics) => topics,
+            Err(e) => {
+                let message = format!("{e:#}").lines().next().unwrap_or_default().to_owned();
+                return self.fail(message, window, cx);
+            }
+        };
+        // Notes the user deleted while Claude ran are gone from their topics.
+        let topics: Vec<(String, Vec<&Node>)> = topics
+            .into_iter()
+            .map(|t| (t.title, t.notes.iter().filter_map(|&i| self.node(ids.get(i)?)).collect::<Vec<_>>()))
+            .filter(|(_, notes)| notes.len() >= 2)
+            .collect();
+        if topics.is_empty() {
+            return self.fail("Claude found no topics".into(), window, cx);
+        }
+        let moved: Vec<NodeId> = topics.iter().flat_map(|(_, notes)| notes.iter().map(|n| n.id.clone())).collect();
+        let stationary: Vec<Rect> =
+            self.graph.nodes.iter().filter(|n| !moved.contains(&n.id)).map(|n| n.rect).collect();
+        let current: Vec<Vec<Rect>> = topics.iter().map(|(_, notes)| notes.iter().map(|n| n.rect).collect()).collect();
+        let arranged = arrange::arrange(&current, &stationary);
+        let titles: Vec<String> = topics.iter().map(|(title, _)| title.clone()).collect();
+        let note_ids: Vec<Vec<NodeId>> =
+            topics.iter().map(|(_, notes)| notes.iter().map(|n| n.id.clone()).collect()).collect();
+        let created = self.record(&moved, window, cx, |store| {
+            for (ids, rects) in note_ids.iter().zip(&arranged.notes) {
+                for (id, &rect) in ids.iter().zip(rects) {
+                    store.set_rect(id, rect)?;
+                }
+            }
+            let mut groups = Vec::new();
+            for (title, &rect) in titles.iter().zip(&arranged.groups) {
+                let group = store.create_group(title, rect)?;
+                store.set_origin(&group.id, Origin::Claude)?;
+                groups.push(group.id);
+            }
+            Ok(groups)
+        });
+        if created.is_empty() {
+            return;
+        }
+        self.adopt(created.clone(), window, cx);
+        self.reveal(&[], &created, window, cx);
+    }
+
     /// Opens the question menu over a non-empty selection; a second call closes it.
     /// Does nothing while a request is running or another field has the keyboard,
     /// and with nothing selected.
@@ -1065,7 +1180,7 @@ impl Canvas {
         if self.editing.is_some()
             || self.typing_in_field()
             || self.selection.is_empty()
-            || matches!(self.thinking, Thinking::Running { .. })
+            || self.thinking.is_running()
         {
             return;
         }
@@ -2060,6 +2175,7 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::connect_selected))
             .on_action(cx.listener(Self::group_selected))
             .on_action(cx.listener(Self::think_about_selection))
+            .on_action(cx.listener(Self::organize_by_topic))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::fit_all))
             .on_action(cx.listener(Self::select_all))
@@ -2160,7 +2276,7 @@ impl Render for Canvas {
             .children(self.palette.as_ref().map(|p| palette::render(p, cx)))
             .children(crate::boards::overlay(self, cx))
             .children(match &self.thinking {
-                Thinking::Choosing(field) => Some(crate::ask_field::render(field, cx)),
+                Thinking::Choosing(field) => Some(crate::ask_field::render(field, self.can_organize(), cx)),
                 _ => None,
             })
     }

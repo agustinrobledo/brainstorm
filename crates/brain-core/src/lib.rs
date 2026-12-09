@@ -220,7 +220,7 @@ pub struct Graph {
 }
 
 /// Clear space kept between a placed node and its neighbors.
-const GAP: f32 = 40.0;
+pub const GAP: f32 = 40.0;
 /// How many slots out from the anchor `free_spot_near` looks, each way.
 const SEARCH_STEPS: i32 = 12;
 
