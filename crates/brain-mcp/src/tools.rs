@@ -74,6 +74,11 @@ impl Registry {
                     }, "required": ["query"]}), search),
                 tool("get_node", "Read one node on any board in full (complete markdown body) plus its neighbors: id, title, edge label and direction (out = this node points at it, in = it points at this node). `via: \"mention\"` marks an edge made by a `[[Title]]` in the body.",
                     json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}), get_node),
+                tool("get_neighborhood", "Read the context around one node without loading the whole board: the nodes within `depth` hops (default 2, max 3) of it, each with kind, title, `distance` (0 is the node itself) and a short body preview, plus the edges between them. Edges count in either direction. A group and each node it frames are one hop apart; nodes reached that way are marked `via: \"group\"`. Prefer it to list_nodes on a big board and to repeated get_node calls; use get_node when you need a node's full body. Capped at 60 nodes, nearest first; `truncated` is true when it cut some off.",
+                    json!({"type": "object", "properties": {
+                        "node": {"type": "string", "description": "Id of the node to center on."},
+                        "depth": {"type": "integer", "default": 2, "minimum": 1, "maximum": 3}
+                    }, "required": ["node"]}), get_neighborhood),
                 tool("list_nodes", "The map of one board: every node (id, kind, title) and every edge on it. Defaults to the board the user has open in the app. Call this first in a session to learn what exists and what to link new ideas to.",
                     json!({"type": "object", "properties": {"board": board.clone()}}), list_nodes),
                 tool("list_boards", "Every board (a separate canvas): id, name, node count, and which one the user has open in the app (`active`). New nodes go on the active board unless you pass `board`.",
@@ -337,6 +342,68 @@ fn get_node(ctx: &mut Ctx, a: IdArgs) -> Result<Value> {
     let mut v = full(ctx, &node)?;
     v["neighbors"] = json!(neighbors);
     Ok(v)
+}
+
+#[derive(Deserialize)]
+struct NeighborhoodArgs {
+    node: String,
+    depth: Option<usize>,
+}
+
+const NEIGHBORHOOD_CAP: usize = 60;
+
+fn get_neighborhood(ctx: &mut Ctx, a: NeighborhoodArgs) -> Result<Value> {
+    let center = require(ctx, &a.node)?;
+    ctx.store.use_board(&center.board)?;
+    let boards = ctx.store.boards()?;
+    let g = ctx.store.graph()?;
+    let depth = a.depth.unwrap_or(2).clamp(1, 3);
+
+    let by_edge = |id: &NodeId| -> Vec<&NodeId> {
+        g.edges.iter().filter_map(|e| if &e.from == id { Some(&e.to) } else if &e.to == id { Some(&e.from) } else { None }).collect()
+    };
+    let by_group = |id: &NodeId| -> Vec<&NodeId> {
+        let Some(node) = g.nodes.iter().find(|n| &n.id == id) else { return Vec::new() };
+        g.nodes.iter().filter(|n| node.frames(n) || n.frames(node)).map(|n| &n.id).collect()
+    };
+
+    let mut seen: Vec<(NodeId, usize, bool)> = vec![(center.id.clone(), 0, false)];
+    let mut truncated = false;
+    let mut next = 0;
+    while next < seen.len() {
+        let (id, dist, _) = seen[next].clone();
+        next += 1;
+        if dist == depth {
+            continue;
+        }
+        let edge_hops = by_edge(&id).into_iter().map(|o| (o, false));
+        let group_hops = by_group(&id).into_iter().map(|o| (o, true));
+        for (other, via_group) in edge_hops.chain(group_hops) {
+            if seen.iter().any(|(s, ..)| s == other) {
+                continue;
+            }
+            if seen.len() == NEIGHBORHOOD_CAP {
+                truncated = true;
+                continue;
+            }
+            seen.push((other.clone(), dist + 1, via_group));
+        }
+    }
+
+    let included = |id: &NodeId| seen.iter().any(|(s, ..)| s == id);
+    let nodes: Vec<Value> = seen
+        .iter()
+        .filter_map(|(id, dist, via_group)| {
+            let n = g.nodes.iter().find(|n| &n.id == id)?;
+            let mut v = json!({"id": n.id, "kind": kind_source(n).0, "title": n.title, "distance": dist, "preview": preview_text(&n.body)});
+            if *via_group {
+                v["via"] = json!("group");
+            }
+            Some(v)
+        })
+        .collect();
+    let edges: Vec<Value> = g.edges.iter().filter(|e| included(&e.from) && included(&e.to)).map(edge).collect();
+    Ok(json!({"center": center.id, "board": board_name(&boards, &center.board), "nodes": nodes, "edges": edges, "truncated": truncated}))
 }
 
 #[derive(Deserialize)]
