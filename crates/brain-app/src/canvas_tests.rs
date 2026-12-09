@@ -3231,3 +3231,87 @@ fn far_out_groups_and_loose_cards_show_their_titles_and_close_up_they_do_not(cx:
     assert!(b.cx.debug_bounds("far-label Research").is_none(), "close up the frame's own header shows it");
     assert!(b.cx.debug_bounds("far-label Loose").is_none());
 }
+
+fn rect_of(b: &Bench, id: &NodeId) -> Rect {
+    b.other.node(id).unwrap().unwrap().rect
+}
+
+fn drag_with(b: &mut Bench, from: Point<Pixels>, to: Point<Pixels>, modifiers: Modifiers) {
+    b.cx.simulate_mouse_move(from, None, NONE);
+    b.press(from, NONE, 1);
+    b.cx.simulate_mouse_move(to, MouseButton::Left, modifiers);
+    b.cx.simulate_mouse_up(to, MouseButton::Left, modifiers);
+}
+
+#[gpui::test]
+fn a_dragged_note_snaps_to_a_neighbours_edge_unless_control_is_held(cx: &mut TestAppContext) {
+    let (mut b, a, moving) = {
+        let mut ids = None;
+        let b = open(cx, |s| ids = Some(two_notes(s)));
+        let (a, moving) = ids.unwrap();
+        (b, a, moving)
+    };
+    let left = rect_of(&b, &a).x;
+    let start = rect_of(&b, &moving);
+    let grab = at(start.x + 30., start.y + 30.);
+    // B sits at x 500; dropping it 4 px right of A's left edge, 300 px lower.
+    let off = left + 4. - start.x;
+    drag_with(&mut b, grab, grab + point(px(off), px(300.)), NONE);
+    assert_eq!(rect_of(&b, &moving).x, left, "it snapped onto A's left edge");
+
+    let now = rect_of(&b, &moving);
+    let grab = at(now.x + 30., now.y + 30.);
+    drag_with(&mut b, grab, grab + point(px(4.), px(0.)), Modifiers { control: true, ..NONE });
+    assert_eq!(rect_of(&b, &moving).x, left + 4., "⌃ drags freely");
+}
+
+#[gpui::test]
+fn option_command_left_lines_up_left_edges_as_one_undo_step(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        let (a, c) = two_notes(s);
+        s.set_rect(&c, Rect { x: 500., y: 400., w: 280., h: 120. }).unwrap();
+        ids = Some((a, c));
+    });
+    let (a, c) = ids.unwrap();
+    b.canvas.update(b.cx, |canvas, _| canvas.selection = BTreeSet::from([a.clone(), c.clone()]));
+    b.cx.simulate_keystrokes("alt-cmd-left");
+    assert_eq!(rect_of(&b, &c).x, rect_of(&b, &a).x);
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(rect_of(&b, &c).x, 500.);
+}
+
+#[gpui::test]
+fn aligning_a_group_takes_its_cards_with_it(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        let inside = s.create_note("Inside", "", Some((1040., 340.))).unwrap().id;
+        let group = s.create_group("Frame", Rect { x: 1000., y: 300., w: 400., h: 300. }).unwrap().id;
+        let lone = s.create_note("Lone", "", Some((0., 0.))).unwrap().id;
+        ids = Some((inside, group, lone));
+    });
+    let (inside, group, lone) = ids.unwrap();
+    b.canvas.update(b.cx, |canvas, _| canvas.selection = BTreeSet::from([group.clone(), lone.clone(), inside.clone()]));
+    assert_eq!(b.canvas.read_with(b.cx, |canvas, _| canvas.arrange_count()), 2, "the card in the selected group is not a unit of its own");
+    b.cx.simulate_keystrokes("alt-cmd-up");
+    assert_eq!(rect_of(&b, &group).y, 0.);
+    assert_eq!(rect_of(&b, &inside).y, 40., "it kept its place in the frame");
+}
+
+#[gpui::test]
+fn distributing_three_notes_evens_their_gaps(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        let a = s.create_note("A", "", Some((0., 0.))).unwrap().id;
+        let m = s.create_note("M", "", Some((400., 0.))).unwrap().id;
+        let z = s.create_note("Z", "", Some((1200., 0.))).unwrap().id;
+        ids = Some((a, m, z));
+    });
+    let (a, m, z) = ids.unwrap();
+    b.canvas.update_in(b.cx, |canvas, window, cx| {
+        canvas.selection = BTreeSet::from([a.clone(), m.clone(), z.clone()]);
+        canvas.distribute_selection(Axis::X, window, cx);
+    });
+    let (ra, rm, rz) = (rect_of(&b, &a), rect_of(&b, &m), rect_of(&b, &z));
+    assert_eq!(rm.x - (ra.x + ra.w), rz.x - (rm.x + rm.w));
+}

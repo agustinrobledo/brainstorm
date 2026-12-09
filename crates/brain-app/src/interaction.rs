@@ -1,3 +1,4 @@
+use crate::align::Guide;
 use crate::camera::World;
 use crate::minimap::Map;
 use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Rect};
@@ -17,6 +18,8 @@ pub enum Interaction {
         /// A press that never moves collapses the selection to this node on release.
         pressed: NodeId,
         moved: bool,
+        /// The lines the dragged nodes snapped to, to draw while the drag lasts.
+        guides: Vec<Guide>,
     },
     Marquee {
         start: World,
