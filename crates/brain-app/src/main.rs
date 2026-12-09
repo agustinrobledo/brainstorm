@@ -11,6 +11,7 @@ mod history;
 mod interaction;
 mod kind;
 mod ask_field;
+mod backdrop;
 mod node_view;
 mod palette;
 mod style;

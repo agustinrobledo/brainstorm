@@ -28,11 +28,16 @@ pub mod space {
     pub const L: f32 = 31.0;
 }
 
-pub mod radius {
-    pub const XS: f32 = 4.0;
-    pub const S: f32 = 7.0;
-    pub const M: f32 = 11.0;
+/// Corner radii: XS for tags and chips, S for controls, M for cards and
+/// popovers. Each backdrop brings its own scale; this is Dots'.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Radii {
+    pub xs: f32,
+    pub s: f32,
+    pub m: f32,
 }
+
+pub const RADII: Radii = Radii { xs: 4.0, s: 7.0, m: 11.0 };
 
 /// The theme's motion: `animation` in GUI.md.
 pub mod motion {
@@ -130,6 +135,17 @@ pub struct Colors {
     pub backdrop: Hsla,
     /// Shadow color: neutral-1 in dark, neutral-10 in light.
     pub shadow: Hsla,
+    /// The canvas: neutral-1, or the chosen backdrop's own color.
+    pub canvas: Hsla,
+    /// Marks drawn straight on the canvas (connections, their labels, group
+    /// frames): at least 4.5:1 against `canvas`, since the labels are text.
+    pub ink: Hsla,
+    /// The backdrop's fine marks (dots, fine grid lines).
+    pub grain: Hsla,
+    /// The backdrop's heavy marks (major lines, crosses, guides).
+    pub rule: Hsla,
+    /// Not a color, but it changes with the backdrop the same way.
+    pub radius: Radii,
 }
 
 pub fn transparent(color: Hsla) -> Hsla {
@@ -157,6 +173,11 @@ fn dark() -> Colors {
         popup: hex(0x1c2026),
         backdrop: transparent(neutral_1),
         shadow: neutral_1,
+        canvas: neutral_1,
+        ink: hex(0x7e848a),
+        grain: hex(0x393e43),
+        rule: hex(0x393e43),
+        radius: RADII,
     }
 }
 
@@ -168,20 +189,35 @@ fn light() -> Colors {
         neutral_4: hex(0xe5e7eb),
         neutral_5: hex(0xc8ced5),
         neutral_6: hex(0x9ca2a9),
-        neutral_7: hex(0x787e84),
+        // Muted text: 4.5:1 on white.
+        neutral_7: hex(0x6c7278),
         neutral_8: hex(0x51565c),
         neutral_10,
-        color_1: hex(0xff6fff),
+        // The brand pink, deepened so selection rings and lit connections
+        // hold 3:1 on pale pages, and white text on it holds 4.5:1.
+        color_1: hex(0xb81fb8),
         error: hex(0xfc032d),
         on_color_1: hex(0xfbfbfc),
         popup: hex(0xffffff),
         backdrop: transparent(neutral_10),
         shadow: neutral_10,
+        canvas: hex(0xffffff),
+        ink: hex(0x6e737a),
+        grain: hex(0xe5e7eb),
+        rule: hex(0xe5e7eb),
+        radius: RADII,
     }
 }
 
 pub fn colors(cx: &App) -> Colors {
-    if cx.theme().mode.is_dark() { dark() } else { light() }
+    colors_for(cx.theme().mode, crate::backdrop::chosen(cx))
+}
+
+/// The colors `backdrop` would give the app in `mode`.
+pub fn colors_for(mode: ThemeMode, backdrop: crate::backdrop::Backdrop) -> Colors {
+    let mut c = if mode.is_dark() { dark() } else { light() };
+    backdrop.dress(&mut c, mode.is_dark());
+    c
 }
 
 /// Elevation M: a contact layer and an ambient layer at 12% strength.
@@ -246,14 +282,16 @@ pub enum Appearance {
 struct ChosenAppearance(Appearance);
 impl Global for ChosenAppearance {}
 
+
 pub fn appearance(cx: &App) -> Appearance {
     cx.try_global::<ChosenAppearance>().map_or(Appearance::System, |c| c.0)
 }
 
-/// Applies the appearance saved last time (System until one is picked) and
-/// keeps following macOS while it is System.
+/// Applies the appearance and backdrop saved last time (System and Dots until
+/// picked) and keeps following macOS while it is System.
 pub fn follow_saved_appearance(window: &mut Window, cx: &mut App) {
     cx.set_global(ChosenAppearance(saved_appearance()));
+    crate::backdrop::load(cx);
     resolve(window, cx);
     window
         .observe_window_appearance(|window, cx| {
@@ -286,7 +324,8 @@ pub fn apply_appearance(choice: Appearance, window: &Window, cx: &mut App) {
     resolve(window, cx);
 }
 
-fn resolve(window: &Window, cx: &mut App) {
+/// Settles the mode from Appearance and dresses the theme in the backdrop.
+pub fn resolve(window: &Window, cx: &mut App) {
     let mode = match appearance(cx) {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
@@ -297,6 +336,9 @@ fn resolve(window: &Window, cx: &mut App) {
     };
     if cx.theme().mode != mode {
         set_mode(mode, cx);
+    } else {
+        // Same mode, but another backdrop changes the canvas, neutrals and corners.
+        apply(cx);
     }
 }
 
@@ -318,8 +360,8 @@ fn apply(cx: &mut App) {
     let c = colors(cx);
     Theme::update(cx, |theme| {
         theme.font_family = SharedString::from(family);
-        theme.radius = px(radius::S);
-        theme.radius_lg = px(radius::M);
+        theme.radius = px(c.radius.s);
+        theme.radius_lg = px(c.radius.m);
         theme.shadow = false;
         theme.background = c.neutral_1;
         theme.foreground = c.neutral_10;

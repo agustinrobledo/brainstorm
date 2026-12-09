@@ -2,7 +2,7 @@
 //! keycap used wherever a shortcut is shown.
 
 use crate::canvas::Canvas;
-use crate::style::{Colors, Typography as _, len, radius, space, text, weight};
+use crate::style::{Colors, Typography as _, len, space, text, weight};
 use gpui::{
     ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, svg,
@@ -20,7 +20,7 @@ pub fn group(c: &Colors) -> Div {
         .items_stretch()
         .gap(len(space::XXS))
         .p(len(space::XXS))
-        .rounded(len(radius::S))
+        .rounded(len(c.radius.s))
         .bg(c.neutral_1)
 }
 
@@ -52,7 +52,7 @@ pub fn pressable(
         .gap(len(space::XS))
         .px(len(space::XS))
         .py(len(space::XXS))
-        .rounded(len(radius::S))
+        .rounded(len(c.radius.s))
         .text_style(text::S)
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_10)
@@ -84,7 +84,7 @@ pub fn keycap(key: impl Into<SharedString>, fill: gpui::Hsla, c: &Colors) -> Div
         .flex()
         .justify_center()
         .px(len(space::XXS))
-        .rounded(len(radius::XS))
+        .rounded(len(c.radius.xs))
         .bg(fill)
         .text_style(text::XS)
         .font_weight(weight::MEDIUM)
