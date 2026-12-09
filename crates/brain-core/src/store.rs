@@ -1,5 +1,5 @@
 use crate::{
-    Board, BoardId, CLAIM_TIMEOUT_SECS, Edge, FILE_SIZE, Graph, IMAGE_SIZE, Job, LINK_SIZE,
+    Board, BoardId, INBOX, CLAIM_TIMEOUT_SECS, Edge, FILE_SIZE, Graph, IMAGE_SIZE, Job, LINK_SIZE,
     NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect, Shot, mentions,
 };
 use anyhow::{Context, Result, bail};
@@ -370,6 +370,10 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         migrate(&conn)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO boards (id, name, created_at) VALUES (?1, 'Inbox', ?2)",
+            params![INBOX, now()],
+        )?;
         let mut store = Self { conn, dir: dir.to_path_buf(), board: BoardId(String::new()) };
         store.board = store.active_board()?;
         Ok(store)
@@ -414,6 +418,7 @@ impl Store {
         let saved: Option<String> =
             self.conn.query_row("SELECT value FROM meta WHERE key = 'active_board'", [], |r| r.get(0)).optional()?;
         if let Some(saved) = saved.map(BoardId)
+            && !saved.is_inbox()
             && self.board_exists(&saved)?
         {
             return Ok(saved);
@@ -424,8 +429,12 @@ impl Store {
         }
     }
 
-    /// Looks at `board` and records it as the one the user has open.
+    /// Looks at `board` and records it as the one the user has open. The
+    /// inbox is never open.
     pub fn set_active_board(&mut self, board: &BoardId) -> Result<()> {
+        if board.is_inbox() {
+            bail!("the inbox cannot be the open board");
+        }
         self.use_board(board)?;
         self.conn.execute(
             "INSERT INTO meta (key, value) VALUES ('active_board', ?1) \
@@ -435,11 +444,11 @@ impl Store {
         Ok(())
     }
 
-    /// Every board, oldest first.
+    /// Every board, oldest first. The inbox is not one of them.
     pub fn boards(&self) -> Result<Vec<Board>> {
-        let mut stmt = self.conn.prepare("SELECT id, name FROM boards ORDER BY created_at, id")?;
+        let mut stmt = self.conn.prepare("SELECT id, name FROM boards WHERE id != ?1 ORDER BY created_at, id")?;
         let boards = stmt
-            .query_map([], |r| Ok(Board { id: BoardId(r.get(0)?), name: r.get(1)? }))?
+            .query_map([INBOX], |r| Ok(Board { id: BoardId(r.get(0)?), name: r.get(1)? }))?
             .collect::<Result<_, _>>()?;
         Ok(boards)
     }
@@ -454,6 +463,9 @@ impl Store {
     }
 
     pub fn rename_board(&self, board: &BoardId, name: &str) -> Result<()> {
+        if board.is_inbox() {
+            bail!("the inbox cannot be renamed");
+        }
         let n = self.conn.execute("UPDATE boards SET name = ?2 WHERE id = ?1", params![board.0, name.trim()])?;
         if n == 0 {
             bail!("board {board} not found");
@@ -467,10 +479,14 @@ impl Store {
         Ok(n as usize)
     }
 
-    /// Deletes `board` and every node on it. The last board cannot go. A
+    /// Deletes `board` and every node on it. The last board and the inbox
+    /// cannot go. A
     /// store looking at it, or a deleted active board, moves to the oldest
     /// board left.
     pub fn delete_board(&mut self, board: &BoardId) -> Result<()> {
+        if board.is_inbox() {
+            bail!("the inbox cannot be deleted");
+        }
         if self.boards()?.len() <= 1 {
             bail!("the last board cannot be deleted");
         }
@@ -498,6 +514,34 @@ impl Store {
         )?;
         let edges = stmt.query_map([&board.0], row_to_edge)?.collect::<Result<_, _>>()?;
         Ok(Graph { nodes, edges })
+    }
+
+    /// What waits in the inbox, newest first.
+    pub fn inbox(&self) -> Result<Vec<Node>> {
+        let mut stmt = self.conn.prepare(&format!("{SELECT_NODE} WHERE board = ?1 ORDER BY created_at DESC, id DESC"))?;
+        Ok(stmt.query_map([INBOX], row_to_node)?.collect::<Result<_, _>>()?)
+    }
+
+    /// Moves a node to `board` with its top-left at `at`. Edges stay inside
+    /// one board, so it leaves its own behind and takes up the `[[mentions]]`
+    /// of its new board.
+    pub fn place(&self, id: &NodeId, board: &BoardId, at: (f32, f32)) -> Result<Node> {
+        if board.is_inbox() {
+            bail!("a node cannot be placed in the inbox");
+        }
+        if !self.board_exists(board)? {
+            bail!("board {board} not found");
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let n = tx.execute(
+            "UPDATE nodes SET board = ?2, x = ?3, y = ?4, updated_at = ?5 WHERE id = ?1",
+            params![id.0, board.0, at.0, at.1, now()],
+        )?;
+        ensure_found(n, id)?;
+        tx.execute("DELETE FROM edges WHERE src = ?1 OR dst = ?1", [&id.0])?;
+        self.sync_mentions_on_board(board)?;
+        tx.commit()?;
+        Ok(self.node(id)?.expect("just placed"))
     }
 
     pub fn node(&self, id: &NodeId) -> Result<Option<Node>> {
@@ -1533,6 +1577,72 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         assert!(s.delete_board(&first).is_err());
         s.rename_board(&first, "  Home ").unwrap();
         assert_eq!(s.boards().unwrap()[0].name, "Home");
+    }
+
+    #[test]
+    fn the_inbox_is_hidden_from_boards_and_cannot_be_deleted_or_opened() {
+        let (d, mut s) = store();
+        let inbox = BoardId::inbox();
+        assert!(s.boards().unwrap().iter().all(|b| !b.id.is_inbox()));
+        assert!(s.delete_board(&inbox).is_err());
+        assert!(s.set_active_board(&inbox).is_err());
+        assert!(s.rename_board(&inbox, "Elsewhere").is_err());
+        assert_eq!(s.boards().unwrap().len(), 1);
+        let only = s.board().clone();
+        assert!(s.delete_board(&only).is_err(), "the inbox is not a spare board");
+
+        s.conn.execute("UPDATE meta SET value = 'inbox' WHERE key = 'active_board'", []).unwrap();
+        assert_eq!(Store::open(d.path()).unwrap().board(), &only);
+    }
+
+    #[test]
+    fn the_inbox_lists_newest_first_and_leaves_boards_alone() {
+        let (_d, mut s) = store();
+        let home = s.board().clone();
+        s.use_board(&BoardId::inbox()).unwrap();
+        let a = s.create_note("A", "", None).unwrap();
+        let b = s.create_note("B", "", None).unwrap();
+        s.use_board(&home).unwrap();
+        assert_eq!(s.inbox().unwrap().iter().map(|n| n.id.clone()).collect::<Vec<_>>(), [b.id, a.id]);
+        assert!(s.graph().unwrap().nodes.is_empty());
+    }
+
+    #[test]
+    fn placing_moves_a_node_to_the_board_and_links_its_mentions_there() {
+        let (_d, mut s) = store();
+        let home = s.board().clone();
+        let rust = s.create_note("Rust", "", Some((10.0, 20.0))).unwrap();
+        s.use_board(&BoardId::inbox()).unwrap();
+        let note = s.create_note("Plan", "Learn [[rust]]", None).unwrap();
+        s.use_board(&home).unwrap();
+
+        let placed = s.place(&note.id, &home, (300.0, 400.0)).unwrap();
+        assert_eq!((placed.board.clone(), placed.rect.x, placed.rect.y), (home.clone(), 300.0, 400.0));
+        assert!(s.inbox().unwrap().is_empty());
+        let edges = s.graph().unwrap().edges;
+        assert_eq!((edges.len(), edges[0].from.clone(), edges[0].to.clone()), (1, note.id.clone(), rust.id));
+        assert!(s.place(&note.id, &BoardId::inbox(), (0.0, 0.0)).is_err());
+    }
+
+    #[test]
+    fn restoring_the_snapshot_of_a_placed_node_puts_it_back_in_the_inbox() {
+        let (_d, mut s) = store();
+        let home = s.board().clone();
+        s.create_note("Rust", "", None).unwrap();
+        s.use_board(&BoardId::inbox()).unwrap();
+        let note = s.create_note("Plan", "Learn [[rust]]", None).unwrap();
+        s.use_board(&home).unwrap();
+
+        let before = s.snapshot(std::slice::from_ref(&note.id)).unwrap();
+        s.place(&note.id, &home, (5.0, 5.0)).unwrap();
+        let after = s.snapshot(std::slice::from_ref(&note.id)).unwrap();
+        s.restore(&before).unwrap();
+        assert_eq!(s.node(&note.id).unwrap().unwrap().board, BoardId::inbox());
+        assert!(s.graph().unwrap().edges.is_empty());
+
+        s.restore(&after).unwrap();
+        assert_eq!(s.node(&note.id).unwrap().unwrap().board, home);
+        assert_eq!(s.graph().unwrap().edges.len(), 1);
     }
 
     #[test]
