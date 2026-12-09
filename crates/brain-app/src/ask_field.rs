@@ -4,10 +4,10 @@
 use crate::bottom_bar;
 use crate::canvas::Canvas;
 use crate::style::{self, Typography as _, len, space, text};
-use crate::toolbar::{FIELD_WIDTH, menu_heading};
+use crate::toolbar::{FIELD_WIDTH, control, keycap, menu_heading};
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 
@@ -31,7 +31,7 @@ impl Field {
     }
 }
 
-pub fn render(field: &Field, cx: &mut Context<Canvas>) -> impl IntoElement {
+pub fn render(field: &Field, organizable: bool, cx: &mut Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
     div()
         .absolute()
@@ -65,5 +65,21 @@ pub fn render(field: &Field, cx: &mut Context<Canvas>) -> impl IntoElement {
                         .bg(c.neutral_3)
                         .child(Input::new(&field.input).appearance(false).text_style(text::S)),
                 )
+                .when(organizable, |el| {
+                    el.child(
+                        control("organize-by-topic", &c, cx, |canvas, window, cx| canvas.organize(window, cx))
+                            .mt(len(space::XXS))
+                            .justify_between()
+                            .child("Organize by topic")
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(len(space::XXS))
+                                    .child(keycap("⌘", c.neutral_3, &c))
+                                    .child(keycap("⇧", c.neutral_3, &c))
+                                    .child(keycap("J", c.neutral_3, &c)),
+                            ),
+                    )
+                })
         )
 }
