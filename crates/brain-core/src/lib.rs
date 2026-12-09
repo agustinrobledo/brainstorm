@@ -329,6 +329,85 @@ pub fn grow_frames(nodes: &mut [Node], id: &NodeId, old: Rect) -> Vec<NodeId> {
     }
     grown
 }
+
+/// Makes room for nodes that grew, given each one's id and rect before it
+/// grew. A grown node that now covers a node it did not cover before pushes
+/// that node down by as much as its bottom moved, so the gap between them
+/// stays what it was. A pushed group carries everything it frames, and the
+/// groups around a grown or pushed node grow to keep framing it
+/// (`grow_frames`). Pushed nodes and grown groups push in turn. Nodes in
+/// `fixed` (in the user's hand) never move. Returns every node this moved or
+/// grew, a grown one among them when something above pushed it.
+pub fn make_room(nodes: &mut [Node], grown: &[(NodeId, Rect)], fixed: &[NodeId]) -> Vec<NodeId> {
+    let mut changed: Vec<NodeId> = Vec::new();
+    let mark = |changed: &mut Vec<NodeId>, id: &NodeId| {
+        if !changed.contains(id) {
+            changed.push(id.clone());
+        }
+    };
+    let mut queue = grown.to_vec();
+    // Every push moves something down, so this only guards against a bug.
+    let mut budget = 64 * (nodes.len() + 1);
+    while let Some((id, old)) = queue.pop() {
+        budget = budget.saturating_sub(1);
+        if budget == 0 {
+            break;
+        }
+        let before: Vec<(NodeId, Rect)> = nodes.iter().map(|n| (n.id.clone(), n.rect)).collect();
+        let was = |id: &NodeId| before.iter().find(|(n, _)| n == id).map(|(_, r)| *r);
+        for g in grow_frames(nodes, &id, old) {
+            if let Some(r) = was(&g) {
+                queue.push((g.clone(), r));
+            }
+            mark(&mut changed, &g);
+        }
+        let Some(new) = nodes.iter().find(|n| n.id == id).map(|n| n.rect) else { continue };
+        let drop = (new.y + new.h) - (old.y + old.h);
+        if drop <= 0.0 {
+            continue;
+        }
+        let hit: Vec<&Node> = nodes
+            .iter()
+            .filter(|n| {
+                n.id != id
+                    && !fixed.contains(&n.id)
+                    && overlaps(new, n.rect)
+                    && !overlaps(old, n.rect)
+                    && !(n.kind == NodeKind::Group && n.rect.encloses(old))
+            })
+            .collect();
+        // A node inside a pushed group rides along with it, not on its own.
+        let pushed: Vec<NodeId> = hit
+            .iter()
+            .filter(|n| !hit.iter().any(|g| g.frames(n)))
+            .map(|n| n.id.clone())
+            .collect();
+        let mut riders: Vec<NodeId> = Vec::new();
+        for p in &pushed {
+            let Some(frame) = nodes.iter().find(|n| &n.id == p) else { continue };
+            for n in nodes.iter().filter(|n| frame.frames(n) && n.id != id && !fixed.contains(&n.id)) {
+                if !pushed.contains(&n.id) && !riders.contains(&n.id) {
+                    riders.push(n.id.clone());
+                }
+            }
+        }
+        for n in nodes.iter_mut() {
+            if pushed.contains(&n.id) || riders.contains(&n.id) {
+                n.rect.y += drop;
+            }
+        }
+        for p in &pushed {
+            if let Some(r) = was(p) {
+                queue.push((p.clone(), r));
+            }
+            mark(&mut changed, p);
+        }
+        for r in &riders {
+            mark(&mut changed, r);
+        }
+    }
+    changed
+}
 /// Space above the children, where the group's title row sits.
 pub const GROUP_HEADER: f32 = 56.0;
 pub const CLAIM_TIMEOUT_SECS: i64 = 120;
@@ -360,7 +439,7 @@ fn adopt_old_dir(old: &Path, new: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{NOTE_SIZE, Node, NodeId, NodeKind, Rect, adopt_old_dir, free_spot_near, group_rect_around, grow_frames, overlaps};
+    use super::{NOTE_SIZE, Node, NodeId, NodeKind, Rect, adopt_old_dir, free_spot_near, group_rect_around, grow_frames, make_room, overlaps};
 
     fn node(id: &str, kind: NodeKind, rect: Rect) -> Node {
         let id = NodeId(id.into());
@@ -397,6 +476,67 @@ mod tests {
         let mut nodes = vec![node("g", NodeKind::Group, group), node("card", NodeKind::Note, Rect { h: 90.0, ..card })];
         assert!(grow_frames(&mut nodes, &NodeId("card".into()), card).is_empty());
         assert_eq!(nodes[0].rect, group);
+    }
+
+    fn id(s: &str) -> NodeId {
+        NodeId(s.into())
+    }
+
+    #[test]
+    fn a_card_that_grows_pushes_the_cards_below_it_and_keeps_the_gap() {
+        // Two links placed 40 apart at the stored height, then fitted 88 taller.
+        let first = Rect { x: 0.0, y: 0.0, w: 320.0, h: 260.0 };
+        let second = Rect { x: 0.0, y: 300.0, w: 320.0, h: 260.0 };
+        let third = Rect { x: 0.0, y: 600.0, w: 320.0, h: 260.0 };
+        let aside = Rect { x: 400.0, y: 300.0, w: 320.0, h: 260.0 };
+        let mut nodes = vec![
+            node("first", NodeKind::Note, Rect { h: 348.0, ..first }),
+            node("second", NodeKind::Note, second),
+            node("third", NodeKind::Note, third),
+            node("aside", NodeKind::Note, aside),
+        ];
+        let mut moved = make_room(&mut nodes, &[(id("first"), first)], &[]);
+        moved.sort();
+        assert_eq!(moved, [id("second"), id("third")]);
+        assert_eq!(nodes[1].rect, Rect { y: 388.0, ..second });
+        assert_eq!(nodes[2].rect, Rect { y: 688.0, ..third }, "the push carries on down the column");
+        assert_eq!(nodes[3].rect, aside, "a card beside it stays put");
+    }
+
+    #[test]
+    fn growth_leaves_alone_what_it_already_covered_and_what_the_user_holds() {
+        let card = Rect { x: 0.0, y: 0.0, w: 320.0, h: 260.0 };
+        let under = Rect { x: 100.0, y: 200.0, w: 100.0, h: 100.0 };
+        let held = Rect { x: 0.0, y: 300.0, w: 320.0, h: 100.0 };
+        let mut nodes = vec![
+            node("card", NodeKind::Note, Rect { h: 400.0, ..card }),
+            node("under", NodeKind::Note, under),
+            node("held", NodeKind::Note, held),
+        ];
+        assert!(make_room(&mut nodes, &[(id("card"), card)], &[id("held")]).is_empty());
+        assert_eq!((nodes[1].rect, nodes[2].rect), (under, held));
+    }
+
+    #[test]
+    fn a_pushed_group_carries_its_children_and_a_framing_group_grows_instead() {
+        let card = Rect { x: 0.0, y: 0.0, w: 280.0, h: 180.0 };
+        let around = Rect { x: -24.0, y: -56.0, w: 328.0, h: 260.0 };
+        let below = Rect { x: -24.0, y: 244.0, w: 328.0, h: 260.0 };
+        let child = Rect { x: 0.0, y: 300.0, w: 280.0, h: 180.0 };
+        let mut nodes = vec![
+            node("around", NodeKind::Group, around),
+            node("below", NodeKind::Group, below),
+            node("child", NodeKind::Note, child),
+            node("card", NodeKind::Note, Rect { h: 300.0, ..card }),
+        ];
+        let mut moved = make_room(&mut nodes, &[(id("card"), card)], &[]);
+        moved.sort();
+        assert_eq!(moved, [id("around"), id("below"), id("child")]);
+        assert_eq!(nodes[0].rect, Rect { h: 380.0, ..around });
+        // The framing group's bottom moved 120, and the group under it with it.
+        assert_eq!(nodes[1].rect, Rect { y: 364.0, ..below });
+        assert_eq!(nodes[2].rect, Rect { y: 420.0, ..child });
+        assert!(nodes[1].frames(&nodes[2]));
     }
 
     #[test]
