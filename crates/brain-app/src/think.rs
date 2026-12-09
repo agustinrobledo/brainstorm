@@ -43,8 +43,27 @@ pub struct Source {
     pub link: Option<String>,
 }
 
+/// What is asked of the notes. An empty question in the field means `Summary`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Question {
+    Summary,
+    Free(String),
+}
+
+impl Question {
+    /// The text its edges carry.
+    pub fn label(&self) -> String {
+        match self {
+            Question::Summary => "Summary".into(),
+            Question::Free(text) => edge_label(text),
+        }
+    }
+}
+
 pub struct Ask {
-    pub question: String,
+    pub question: Question,
+    /// Titles of the selected groups the sources sit inside; empty when notes were selected directly.
+    pub groups: Vec<String>,
     pub sources: Vec<Source>,
     /// Notes linked to the sources, so asking about an answer continues its thread.
     pub context: Vec<Source>,
@@ -59,17 +78,32 @@ pub struct Thought {
 pub type Thinker = Arc<dyn Fn(&Ask) -> Result<Vec<Thought>> + Send + Sync>;
 
 pub fn prompt(ask: &Ask) -> String {
-    let mut text = format!(
+    let mut text = String::from(
         "These are notes from the user's canvas, a personal second brain.\n\
-         Write in the same language as the notes.\n\
-         Write atomic, short notes: a title of at most 6 words and a body of at most about 60 words. \
-         Bodies are markdown; `- [ ]` checklists are allowed, with at most 4 bullets or items per note. \
-         If the answer needs more, split it into separate notes.\n\
-         Do not restate the notes below.\n\n\
-         Task: Answer the user's question about these notes: \"{}\". \
-         Prefer one note; use more only when the answer naturally has distinct parts.\n",
-        ask.question
+         Write in the same language as the notes.\n",
     );
+    match &ask.question {
+        Question::Free(question) => text.push_str(&format!(
+            "Write atomic, short notes: a title of at most 6 words and a body of at most about 60 words. \
+             Bodies are markdown; `- [ ]` checklists are allowed, with at most 4 bullets or items per note. \
+             If the answer needs more, split it into separate notes.\n\
+             Do not restate the notes below.\n\n\
+             Task: Answer the user's question about these notes: \"{question}\". \
+             Prefer one note; use more only when the answer naturally has distinct parts.\n"
+        )),
+        Question::Summary => text.push_str(
+            "Bodies are markdown.\n\
+             Do not restate the notes below.\n\n\
+             Task: Write exactly one note that synthesizes these notes. \
+             Its title states the synthesis in at most 6 words. \
+             Its body is at most about 80 words and names the main threads and how they relate.\n",
+        ),
+    }
+    if !ask.groups.is_empty() {
+        let titles: Vec<String> = ask.groups.iter().map(|t| format!("\"{t}\"")).collect();
+        let noun = if titles.len() == 1 { "group" } else { "groups" };
+        text.push_str(&format!("\nThese notes are inside the {noun} {}.\n", titles.join(", ")));
+    }
     for (i, source) in ask.sources.iter().enumerate() {
         text.push_str(&format!("\n--- Note {}: {}\n", i + 1, source.title));
         if let Some(link) = &source.link {
@@ -196,7 +230,8 @@ mod tests {
 
     fn ask() -> Ask {
         Ask {
-            question: "What are the weak points?".into(),
+            question: Question::Free("What are the weak points?".into()),
+            groups: Vec::new(),
             context: Vec::new(),
             sources: vec![
                 Source { title: "Remote work".into(), body: "Teams ship faster apart.".into(), link: None },
@@ -244,6 +279,21 @@ mod tests {
         for limit in ["at most 6 words", "about 60 words", "at most 4 bullets or items", "split it into separate notes"] {
             assert!(text.contains(limit), "missing {limit:?} in {text}");
         }
+    }
+
+    #[test]
+    fn a_summary_prompt_asks_for_one_note_and_names_the_group() {
+        let mut ask = ask();
+        ask.question = Question::Summary;
+        ask.groups = vec!["Research".into()];
+        let text = prompt(&ask);
+        for part in ["exactly one note", "at most 6 words", "about 80 words", "same language", "These notes are inside the group \"Research\"."] {
+            assert!(text.contains(part), "missing {part:?} in {text}");
+        }
+        assert!(text.find("inside the group").unwrap() < text.find("--- Note 1").unwrap());
+        assert!(!prompt(&self::ask()).contains("inside the group"));
+        assert_eq!(Question::Summary.label(), "Summary");
+        assert_eq!(Question::Free("  Why?  ".into()).label(), "Why?");
     }
 
     fn context_note(title: &str, body: &str) -> Source {

@@ -1,5 +1,5 @@
 //! The popover that opens on ⌘J: a heading and one field for any question about
-//! the selection. Enter asks it.
+//! the selection. Enter asks it, or summarizes the selection when the field is empty.
 
 use crate::bottom_bar;
 use crate::canvas::Canvas;
@@ -19,7 +19,7 @@ pub struct Field {
 
 impl Field {
     pub fn new(window: &mut Window, cx: &mut Context<Canvas>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask anything about this…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask anything, or press Enter to summarize"));
         let _subscription =
             cx.subscribe_in(&input, window, |canvas, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
