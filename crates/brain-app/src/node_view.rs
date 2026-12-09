@@ -28,6 +28,8 @@ pub struct Chrome {
     pub dimmed: bool,
     /// Claude is reading this card: it glows.
     pub reading: bool,
+    /// Claude just made or changed this card: it glows this strongly, 0 to 1.
+    pub fresh: f32,
     /// The title is being carried in from a link and must not show twice.
     pub hide_title: bool,
 }
@@ -63,7 +65,7 @@ pub fn render(
         .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY));
     let t = Parts { node, editor, layout, hide_title: chrome.hide_title };
     if node.kind == NodeKind::Group {
-        return glowing(group_frame(placed, lit, &t, &c), chrome.reading, Vec::new(), &c);
+        return glowing(group_frame(placed, lit, &t, &c), &chrome, Vec::new(), &c);
     }
 
     let mut shadows = style::shadow_m(&c);
@@ -93,30 +95,36 @@ pub fn render(
             card.child(file_preview(shot, &t, &c)).child(footer(&t, file_row(path, &c, cx), &c, cx))
         }
     };
-    glowing(card, chrome.reading, shadows, &c)
+    glowing(card, &chrome, shadows, &c)
 }
 
 /// Claude is reading this card: a glow in the selection color pulses around
-/// it. A shadow, so it sits outside the card where the selection ring cannot
-/// cover it, shifts no layout and takes no presses. `base` is the card's own
-/// shadows, which the animation must restate.
-fn glowing(el: Div, reading: bool, base: Vec<BoxShadow>, c: &Colors) -> AnyElement {
-    if !reading {
-        return el.shadow(base).into_any_element();
-    }
+/// it. Claude just changed it: the same glow, steady, at the strength the
+/// canvas gives. A shadow, so it sits outside the card where the selection
+/// ring cannot cover it, shifts no layout and takes no presses. `base` is the
+/// card's own shadows, which the animation must restate.
+fn glowing(el: Div, chrome: &Chrome, mut base: Vec<BoxShadow>, c: &Colors) -> AnyElement {
     let color = c.color_1;
-    el.with_animation("reading", motion::pulse(), move |el, t| {
-        let mut shadows = base.clone();
-        shadows.push(BoxShadow {
-            color: color.opacity(READING_GLOW_MIN + (READING_GLOW_MAX - READING_GLOW_MIN) * t),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(space::M),
-            spread_radius: px(READING_GLOW_SPREAD),
-            inset: false,
-        });
-        el.shadow(shadows)
-    })
-    .into_any_element()
+    let glow = move |opacity: f32| BoxShadow {
+        color: color.opacity(opacity),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(space::M),
+        spread_radius: px(READING_GLOW_SPREAD),
+        inset: false,
+    };
+    if chrome.reading {
+        return el
+            .with_animation("reading", motion::pulse(), move |el, t| {
+                let mut shadows = base.clone();
+                shadows.push(glow(READING_GLOW_MIN + (READING_GLOW_MAX - READING_GLOW_MIN) * t));
+                el.shadow(shadows)
+            })
+            .into_any_element();
+    }
+    if chrome.fresh > 0.0 {
+        base.push(glow(READING_GLOW_MAX * chrome.fresh));
+    }
+    el.shadow(base).into_any_element()
 }
 
 const READING_GLOW_MIN: f32 = 0.15;

@@ -1,3 +1,4 @@
+mod activity;
 mod block_editor;
 mod blocks;
 mod boards;

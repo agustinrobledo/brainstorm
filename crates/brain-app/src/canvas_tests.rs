@@ -2508,6 +2508,8 @@ fn organizing_groups_the_loose_notes_by_topic_in_one_undo_step(cx: &mut TestAppC
     groups.sort();
     assert_eq!(selected, groups, "the new groups are selected");
     assert!(is_idle(&mut b));
+    let logged: Vec<String> = b.other.recent_activity(5).unwrap().into_iter().map(|a| a.summary).collect();
+    assert_eq!(logged, ["Organized 5 notes into 2 topics"]);
 
     b.cx.simulate_keystrokes("cmd-z");
     assert_eq!(stored_rects(&b), before);
@@ -2636,4 +2638,180 @@ fn an_answer_for_a_board_the_user_left_changes_nothing_and_shows_no_error(cx: &m
     });
     assert_eq!(b.other.graph_of(&first).unwrap().nodes.len(), before);
     assert!(is_idle(&mut b));
+}
+
+/// What the MCP server does for a `create_note`: the write, then its row of activity.
+fn claude_creates(store: &Store, title: &str, at: (f32, f32)) -> NodeId {
+    let before = store.snapshot(&[]).unwrap();
+    let node = store.create_note(title, "", Some(at)).unwrap();
+    store.set_origin(&node.id, Origin::Claude).unwrap();
+    let before = before.with_absent([node.id.clone()]);
+    let after = store.snapshot(before.ids()).unwrap();
+    store.log_activity(store.board(), &format!("Created “{title}”"), &before, &after).unwrap();
+    node.id
+}
+
+fn shown_titles(b: &mut Bench) -> Vec<String> {
+    let mut titles: Vec<String> = b.canvas.read_with(b.cx, |c, _| c.graph.nodes.iter().map(|n| n.title.clone()).collect());
+    titles.sort();
+    titles
+}
+
+fn freshness(b: &mut Bench, id: &NodeId) -> f32 {
+    b.canvas.read_with(b.cx, |c, cx| c.freshness(id, cx))
+}
+
+#[gpui::test]
+fn a_note_claude_adds_appears_fresh_and_undoes_after_the_users_own_change(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("backspace");
+    assert_eq!(b.titles(), ["B"]);
+
+    let made = claude_creates(&b.other, "From Claude", (100., 400.));
+    b.wait(450);
+    assert_eq!(shown_titles(&mut b), ["B", "From Claude"]);
+    assert_eq!(freshness(&mut b, &made), 1.0);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.activity_unseen));
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(b.titles(), ["B"], "the first undo takes back what Claude did");
+    b.cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(b.titles(), ["B", "From Claude"]);
+    assert_eq!(b.other.node(&made).unwrap().unwrap().origin, Origin::Claude);
+    b.cx.simulate_keystrokes("cmd-z cmd-z");
+    assert_eq!(b.titles(), ["A", "B"], "the second takes back the user's delete");
+}
+
+#[gpui::test]
+fn what_claude_did_before_the_app_opened_is_listed_but_not_undone(cx: &mut TestAppContext) {
+    let mut old = None;
+    let mut b = open(cx, |s| {
+        two_notes(s);
+        old = Some(claude_creates(s, "Old", (100., 400.)));
+    });
+    b.other.set_rect(&old.clone().unwrap(), Rect { x: 100., y: 500., w: 280., h: 180. }).unwrap();
+    b.wait(450);
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(b.titles(), ["A", "B", "Old"]);
+    assert_eq!(freshness(&mut b, &old.unwrap()), 0.0);
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.activity_unseen));
+
+    b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
+    let listed: Vec<String> =
+        b.canvas.read_with(b.cx, |c, _| c.activity.as_ref().unwrap().iter().map(|row| row.summary.clone()).collect());
+    assert_eq!(listed, ["Created “Old”"]);
+}
+
+#[gpui::test]
+fn an_answer_is_logged_once_and_is_still_one_undo_step(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, bb) = ids.unwrap();
+    b.drag(at(150., 150.), at(170., 170.));
+    assert_eq!(b.other.node(&a).unwrap().unwrap().rect.x, 120.);
+
+    thinking_with(&mut b, |_| Ok(thoughts(&["Objection"])));
+    ask_about_everything(&mut b, "What is missing?");
+    b.wait(50);
+    // Another process writes, so the next poll looks for activity.
+    b.other.update_text(&bb, None, Some("touched")).unwrap();
+    b.wait(450);
+
+    let logged: Vec<String> = b.other.activity_after(0).unwrap().into_iter().map(|row| row.summary).collect();
+    assert_eq!(logged, ["Answered “What is missing?”"]);
+    assert_eq!(b.titles(), ["A", "B", "Objection"]);
+    let answer = b.other.graph().unwrap().nodes.into_iter().find(|n| n.title == "Objection").unwrap().id;
+    assert_eq!(freshness(&mut b, &answer), 0.0, "the user watched it arrive");
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.activity_unseen));
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(b.titles(), ["A", "B"]);
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(b.other.node(&a).unwrap().unwrap().rect.x, 100., "the next undo is the drag, not the answer again");
+}
+
+#[gpui::test]
+fn a_fresh_mark_holds_fades_and_is_dropped(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let made = claude_creates(&b.other, "From Claude", (100., 400.));
+    b.wait(400);
+    assert_eq!(freshness(&mut b, &made), 1.0);
+    b.wait(1900);
+    assert_eq!(freshness(&mut b, &made), 1.0);
+    b.wait(600);
+    assert_eq!(freshness(&mut b, &made), 0.5);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.fresh_timer.is_some()));
+    b.wait(600);
+    assert_eq!(freshness(&mut b, &made), 0.0);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.fresh.is_empty() && c.fresh_timer.is_none()), "nothing is left repainting");
+}
+
+#[gpui::test]
+fn with_less_motion_a_fresh_mark_stays_whole_then_goes(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.update(|_, cx| cx.set_reduce_motion(true));
+    let made = claude_creates(&b.other, "From Claude", (100., 400.));
+    b.wait(400);
+    b.wait(2900);
+    assert_eq!(freshness(&mut b, &made), 1.0);
+    b.wait(200);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.fresh.is_empty() && c.fresh_timer.is_none()));
+}
+
+#[gpui::test]
+fn pressing_a_row_of_activity_selects_its_nodes_and_brings_them_into_view(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let far = claude_creates(&b.other, "Far", (5000., 4000.));
+    let other_board = b.other.create_board("Other").unwrap().id;
+    let mut there = Store::open(b._dir.path()).unwrap();
+    there.use_board(&other_board).unwrap();
+    let elsewhere = claude_creates(&there, "Elsewhere", (0., 0.));
+    b.wait(450);
+
+    b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
+    let rows: Vec<(i64, String)> =
+        b.canvas.read_with(b.cx, |c, _| c.activity.as_ref().unwrap().iter().map(|row| (row.seq, row.summary.clone())).collect());
+    assert_eq!(rows, [(2, "Created “Elsewhere”".to_owned()), (1, "Created “Far”".to_owned())]);
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.activity_unseen), "opening the list is looking at it");
+
+    b.canvas.update_in(b.cx, |c, window, cx| c.show_activity(1, window, cx));
+    b.wait(400);
+    b.assert_selected(&[&far]);
+    let (camera, rect, open) = b.canvas.read_with(b.cx, |c, _| (c.camera, c.node(&far).unwrap().rect, c.activity.is_some()));
+    assert_ne!(camera, Camera::default());
+    let on = camera.rect_to_screen(rect);
+    assert!(on.left() >= px(0.) && on.right() <= px(1920.) && on.top() >= px(0.) && on.bottom() <= px(1080.), "{on:?}");
+    assert!(!open, "the list gets out of the way");
+
+    b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
+    b.canvas.update_in(b.cx, |c, window, cx| c.show_activity(2, window, cx));
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.board_id().clone()), other_board);
+    b.assert_selected(&[&elsewhere]);
+}
+
+#[gpui::test]
+fn escape_a_press_outside_and_the_shortcuts_each_close_the_activity_list(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    b.click(at(150., 150.), NONE);
+    let is_open = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.activity.is_some());
+
+    b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
+    assert!(is_open(&mut b));
+    b.cx.simulate_keystrokes("escape");
+    assert!(!is_open(&mut b));
+    b.assert_selected(&[&a]);
+
+    b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
+    b.click(at(900., 600.), NONE);
+    assert!(!is_open(&mut b));
+
+    b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
+    b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
+    assert!(!is_open(&mut b));
+    b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
+    assert!(b.canvas.read_with(b.cx, |c, _| c.activity.is_some() && !c.shortcuts_open), "one popover at a time");
 }

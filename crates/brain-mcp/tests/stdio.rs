@@ -129,6 +129,96 @@ fn everything_the_create_tools_make_is_claudes() {
     }
 }
 
+fn summaries(home: &std::path::Path) -> Vec<String> {
+    let store = brain_core::Store::open(home).unwrap();
+    store.activity_after(0).unwrap().into_iter().map(|a| a.summary).collect()
+}
+
+#[test]
+fn each_write_logs_one_activity_and_reads_log_none() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+
+    let a = s.call("create_note", json!({"title": "Ownership", "body": "One owner."}));
+    assert_eq!(summaries(home.path()), ["Created “Ownership”"]);
+
+    s.call("update_node", json!({"id": a["id"], "title": "Owning"}));
+    assert_eq!(summaries(home.path()), ["Created “Ownership”", "Edited “Owning”"]);
+
+    s.call("get_node", json!({"id": a["id"]}));
+    s.call("list_nodes", json!({}));
+    s.call("search", json!({"query": "own"}));
+    s.call("list_boards", json!({}));
+    s.call("create_board", json!({"name": "Research"}));
+    let missing = s.request("tools/call", json!({"name": "update_node", "arguments": {"id": "nope", "title": "x"}}));
+    assert_eq!(missing["result"]["isError"], true);
+    assert_eq!(summaries(home.path()).len(), 2, "reads, a new board and a failed write log nothing");
+
+    s.call("delete_node", json!({"id": a["id"]}));
+    assert_eq!(summaries(home.path()), ["Created “Ownership”", "Edited “Owning”", "Deleted “Owning”"]);
+}
+
+#[test]
+fn every_write_tool_says_what_it_did() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+    let picture = home.path().join("cover.png");
+    std::fs::write(&picture, png(4, 2)).unwrap();
+
+    let a = s.call("create_note", json!({"title": "A", "body": ""}));
+    let b = s.call("create_note", json!({"title": "B", "body": ""}));
+    s.call("add_link", json!({"url": "example.com", "title": "Example"}));
+    s.call("add_image", json!({"path": picture}));
+    s.call("add_file", json!({"path": picture}));
+    s.call("create_group", json!({"title": "Letters", "node_ids": [a["id"], b["id"]]}));
+    s.call("set_cover", json!({"id": a["id"], "path": picture}));
+    s.call("set_cover", json!({"id": a["id"]}));
+    s.call("connect", json!({"from": a["id"], "to": b["id"]}));
+    s.call("disconnect", json!({"from": a["id"], "to": b["id"]}));
+    s.call("disconnect", json!({"from": a["id"], "to": b["id"]}));
+
+    assert_eq!(
+        summaries(home.path()),
+        [
+            "Created “A”",
+            "Created “B”",
+            "Added link “Example”",
+            "Added image",
+            "Added file “cover.png”",
+            "Grouped 2 notes in “Letters”",
+            "Set the cover of “A”",
+            "Removed the cover of “A”",
+            "Connected “A” to “B”",
+            "Disconnected “A” from “B”",
+        ],
+        "the second disconnect changed nothing"
+    );
+}
+
+#[test]
+fn restoring_the_before_of_a_create_removes_the_node_and_its_edges() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+    let a = s.call("create_note", json!({"title": "A", "body": ""}));
+    s.call("create_note", json!({"title": "B", "body": "", "connect_to": [{"id": a["id"], "label": "extends"}]}));
+
+    let store = brain_core::Store::open(home.path()).unwrap();
+    let created = store.activity_after(0).unwrap().pop().unwrap();
+    assert_eq!(created.summary, "Created “B”");
+    assert_eq!(created.board, *store.board());
+    assert_eq!(store.graph().unwrap().edges.len(), 1);
+
+    store.restore(&created.before).unwrap();
+    let g = store.graph().unwrap();
+    assert_eq!(g.nodes.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["A"]);
+    assert_eq!(g.edges, vec![]);
+
+    store.restore(&created.after).unwrap();
+    let g = store.graph().unwrap();
+    assert_eq!(g.nodes.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+    assert_eq!(g.edges[0].label.as_deref(), Some("extends"));
+}
+
 #[test]
 fn boards_scope_new_nodes_and_list_nodes() {
     let home = tempfile::tempdir().unwrap();

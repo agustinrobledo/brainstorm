@@ -1,3 +1,4 @@
+use crate::activity::{self, Panel};
 use crate::block_editor::ImageSource;
 use crate::blocks::BlockId;
 use crate::camera::{Camera, World};
@@ -22,7 +23,7 @@ use crate::style::{self, Typography as _, len, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
-    Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
+    Activity, Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
     Store, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
@@ -38,7 +39,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 actions!(
     canvas,
@@ -132,6 +133,16 @@ pub struct Canvas {
     cameras: HashMap<BoardId, Camera>,
     pub board_menu: Menu,
     history: History,
+    /// The newest activity row already in `history`.
+    seen_activity: i64,
+    /// Nodes Claude just made or changed, and when: each glows, then its mark is dropped.
+    fresh: HashMap<NodeId, Instant>,
+    /// Repaints while anything is fresh.
+    fresh_timer: Option<Task<()>>,
+    /// The activity list's rows, newest first, while it is open.
+    activity: Option<Vec<Activity>>,
+    /// Activity arrived since the list was last open.
+    activity_unseen: bool,
     edit_session: u64,
     selection: BTreeSet<NodeId>,
     selected_edge: Option<(NodeId, NodeId)>,
@@ -204,6 +215,8 @@ impl Canvas {
 
         let mut this = Self {
             seen_version: store.data_version()?,
+            // Starts at the newest row: what Claude did before is not this session's to undo.
+            seen_activity: store.last_activity_seq()?,
             store,
             graph,
             raised: Vec::new(),
@@ -213,6 +226,10 @@ impl Canvas {
             cameras: HashMap::new(),
             board_menu: Menu::Closed,
             history: History::default(),
+            fresh: HashMap::new(),
+            fresh_timer: None,
+            activity: None,
+            activity_unseen: false,
             edit_session: 0,
             selection: BTreeSet::new(),
             selected_edge: None,
@@ -344,6 +361,7 @@ impl Canvas {
             Ok(version) if version != self.seen_version => {
                 self.seen_version = version;
                 self.reload(window, cx);
+                self.absorb_activity(window, cx);
             }
             Ok(_) => {}
             Err(e) => eprintln!("brain: reading data_version: {e:#}"),
@@ -351,6 +369,92 @@ impl Canvas {
         // Checked on every tick, not only on change: a link queued while the
         // previous worker was exiting would otherwise wait forever.
         self.ensure_capture();
+    }
+
+    /// Takes in what Claude did since the last look: each change becomes an
+    /// undo step, in the order it happened, and the nodes it left glow.
+    fn absorb_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = match self.store.activity_after(self.seen_activity) {
+            Ok(rows) => rows,
+            Err(e) => return eprintln!("brain: reading activity: {e:#}"),
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        for row in rows {
+            self.seen_activity = row.seq;
+            self.fresh.extend(row.after.present().into_iter().map(|id| (id, now)));
+            self.history.push(Step { before: row.before, after: row.after, board: row.board, typing: None });
+        }
+        if self.fresh_timer.is_none() {
+            self.fresh_timer = Some(cx.spawn_in(window, async move |this, cx| {
+                while let Ok(Some(wait)) = this.update_in(cx, |this, _, cx| this.fresh_step(cx)) {
+                    cx.background_executor().timer(wait).await;
+                }
+            }));
+        }
+        match self.activity {
+            Some(_) => self.load_activity(),
+            None => self.activity_unseen = true,
+        }
+        cx.notify();
+    }
+
+    /// Drops the marks whose glow is over and repaints the rest. Returns how
+    /// long until the glow next changes, or `None` once nothing is fresh.
+    fn fresh_step(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        let now = cx.background_executor().now();
+        let still = cx.reduce_motion();
+        let age = |at: &Instant| now.saturating_duration_since(*at);
+        self.fresh.retain(|_, at| activity::glow(age(at), still).is_some());
+        cx.notify();
+        let wait = self.fresh.values().map(|at| activity::steady(age(at), still).unwrap_or(GLIDE_FRAME)).min();
+        if wait.is_none() {
+            self.fresh_timer = None;
+        }
+        wait
+    }
+
+    /// How strongly `id` glows as fresh, 0 when it is not.
+    fn freshness(&self, id: &NodeId, cx: &App) -> f32 {
+        let now = cx.background_executor().now();
+        let glow = |at: &Instant| activity::glow(now.saturating_duration_since(*at), cx.reduce_motion());
+        self.fresh.get(id).and_then(glow).unwrap_or(0.0)
+    }
+
+    fn load_activity(&mut self) {
+        self.activity = Some(self.store.recent_activity(activity::SHOWN).unwrap_or_else(|e| {
+            eprintln!("brain: reading activity: {e:#}");
+            Vec::new()
+        }));
+    }
+
+    /// Opens the list of what Claude changed, or closes it.
+    pub fn toggle_activity(&mut self, cx: &mut Context<Self>) {
+        if self.activity.take().is_none() {
+            self.shortcuts_open = false;
+            self.activity_unseen = false;
+            self.load_activity();
+        }
+        cx.notify();
+    }
+
+    /// A row of the list was pressed: goes to its board, selects the nodes the
+    /// change left that are still there, and brings them into view.
+    pub fn show_activity(&mut self, seq: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.activity.take().and_then(|rows| rows.into_iter().find(|row| row.seq == seq)) else {
+            return;
+        };
+        if self.boards.iter().any(|b| b.id == row.board) {
+            self.switch_board(&row.board, window, cx);
+        }
+        let ids: Vec<NodeId> = row.after.present().into_iter().filter(|id| self.node(id).is_some()).collect();
+        self.selected_edge = None;
+        self.raise(&ids);
+        self.reveal(&ids, &[], window, cx);
+        self.selection = ids.into_iter().collect();
+        cx.notify();
     }
 
     /// Replaces the snapshot with the store's, keeping whatever the user is
@@ -446,6 +550,8 @@ impl Canvas {
         cx: &mut Context<Self>,
         write: impl FnOnce(&Store) -> Result<Vec<NodeId>>,
     ) -> Vec<NodeId> {
+        // What Claude did up to now happened before this write: it goes under it.
+        self.absorb_activity(window, cx);
         let before = self.store.snapshot(ids);
         let created = write(&self.store).unwrap_or_else(|e| {
             eprintln!("brain: {e:#}");
@@ -635,6 +741,7 @@ impl Canvas {
         if note {
             // The bar that opens them is hidden while the page is up.
             self.shortcuts_open = false;
+            self.activity = None;
             self.zen = if cx.reduce_motion() {
                 Zen::Open
             } else {
@@ -987,6 +1094,8 @@ impl Canvas {
             self.close_palette(window, cx);
         } else if self.shortcuts_open {
             self.toggle_shortcuts(cx);
+        } else if self.activity.take().is_some() {
+            cx.notify();
         } else if self.editing.is_some() {
             self.leave_editing(window, cx);
         } else {
@@ -1166,6 +1275,8 @@ impl Canvas {
         if created.is_empty() {
             return;
         }
+        let topics = if created.len() == 1 { "topic" } else { "topics" };
+        self.log_last_step(&format!("Organized {} notes into {} {topics}", moved.len(), created.len()));
         self.adopt(created.clone(), window, cx);
         self.reveal(&[], &created, window, cx);
     }
@@ -1294,7 +1405,12 @@ impl Canvas {
                 });
                 return match error {
                     Some(e) => Err(anyhow::anyhow!(e)),
-                    None => Ok(created),
+                    None => {
+                        if !created.is_empty() {
+                            self.log_last_step(&format!("Answered “{label}”"));
+                        }
+                        Ok(created)
+                    }
                 };
             }
             // The user left the board meanwhile: write there so nothing is lost.
@@ -1327,6 +1443,16 @@ impl Canvas {
                 cx.notify();
             }
         }));
+    }
+
+    /// Logs the step `record` just pushed as Claude's. It is in `history`
+    /// already, so `absorb_activity` must not take it in again.
+    fn log_last_step(&mut self, summary: &str) {
+        let Some(step) = self.history.last() else { return };
+        match self.store.log_activity(&step.board, summary, &step.before, &step.after) {
+            Ok(seq) => self.seen_activity = seq,
+            Err(e) => eprintln!("brain: logging activity: {e:#}"),
+        }
     }
 
     /// Brings the sources and the notes made from them into view, gliding
@@ -1517,11 +1643,13 @@ impl Canvas {
 
     pub fn toggle_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.shortcuts_open = !self.shortcuts_open;
+        self.activity = None;
         cx.notify();
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcuts_open = false;
+        self.activity = None;
         self.end_trip(cx);
         self.stop_editing(window, cx);
         self.finish_label(window, cx);
@@ -2088,6 +2216,7 @@ impl Render for Canvas {
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
                 dimmed: spotlight.as_ref().is_some_and(|s| !s.contains(&node.id)),
                 reading: self.thinking.reads(&node.id),
+                fresh: self.freshness(&node.id, cx),
             };
             let editor = in_card.filter(|e| e.id == node.id);
             cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));
@@ -2105,7 +2234,7 @@ impl Render for Canvas {
             let look = zen::Look { ring: self.page_ring(&editor.id, look.ring), ..look };
             // The card as the canvas draws it, laid on the sheet while it is near the card.
             let face = zen::shows_face(look.openness).then(|| {
-                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false };
+                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false, fresh: 0.0 };
                 let at = Bounds::new(point(px(0.), px(0.)), card.size);
                 node_view::render(node, at, chrome, None, &self.layouts[&node.id].1, cx)
             });
@@ -2243,6 +2372,7 @@ impl Render for Canvas {
                         .opacity(1.0 - cover)
                         .child(bottom_bar::render(
                             self.shortcuts_open,
+                            Panel { rows: self.activity.as_deref(), unseen: self.activity_unseen },
                             &self.thinking,
                             ask,
                             camera.zoom,
