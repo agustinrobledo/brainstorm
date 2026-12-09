@@ -293,6 +293,8 @@ impl Render for CaptureView {
                 .flex()
                 .items_center()
                 .gap(len(space::XS))
+                // Where the field's text was, so the check replaces it in place.
+                .px(len(space::XS))
                 .text_style(text::S)
                 .text_color(c.neutral_10)
                 .child(icon(ICON_CHECK, c.neutral_10))
