@@ -5,8 +5,8 @@
 //! coordinates stay window coordinates.
 
 use crate::canvas::Canvas;
-use crate::style::{self, ICON_MAGNIFYING_GLASS, len, space, text, weight};
-use crate::toolbar::{CONTROL_HEIGHT, icon, keycap, pressable};
+use crate::style::{self, ICON_MAGNIFYING_GLASS, Typography as _, len, space, text, weight};
+use crate::toolbar::{CONTROL_HEIGHT, icon, keycap};
 use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
     Styled as _, div, linear_color_stop, linear_gradient, point, px, transparent_black,
@@ -30,6 +30,9 @@ pub fn traffic_lights() -> Point<Pixels> {
 /// Room gpui-component's title bar keeps for the traffic lights, mirrored
 /// on the right so the trigger sits in the middle of the window.
 const LIGHTS_WIDTH: f32 = 80.;
+
+/// The search field's width at rest; open, it widens to the palette's.
+pub const TRIGGER_WIDTH: f32 = 320.;
 
 /// The separator after the traffic lights, XS from them: a 1px line as tall
 /// as Body S type, on the bar's center line.
@@ -55,12 +58,32 @@ pub fn fade(cx: &gpui::Context<Canvas>) -> impl IntoElement {
 
 pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
-    // Looks like the Autocomplete input it opens: neutral-3 fill, muted placeholder.
-    let trigger = pressable("jump", &c, cx, |canvas, window, cx| canvas.open_palette(window, cx))
-        .w(px(320.))
+    // The resting state of the palette's input, which opens right on top of
+    // it: same fill, icon, placeholder and line. It behaves like a field too:
+    // an I-beam, and the press itself focuses it, with no pressed-button shift.
+    let trigger = div()
+        .id("jump")
+        .flex()
+        .items_center()
+        .gap(len(space::XS))
+        .px(len(space::XS))
+        .py(len(space::XXS))
+        .w(px(TRIGGER_WIDTH))
+        .rounded(len(c.radius.s))
         .bg(c.neutral_3)
+        .text_style(text::S)
         .font_weight(weight::REGULAR)
         .text_color(c.neutral_7)
+        .cursor_text()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|canvas, _, window, cx| {
+                // Also keeps the title bar from turning the press into a window move.
+                window.prevent_default();
+                cx.stop_propagation();
+                canvas.open_palette(window, cx);
+            }),
+        )
         .child(icon(ICON_MAGNIFYING_GLASS, c.neutral_7))
         .child(div().flex_1().truncate().child("Search every board…"))
         .child(
@@ -91,7 +114,7 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
                     .flex()
                     .justify_center()
                     .pr(px(LIGHTS_WIDTH))
-                    .child(trigger.rounded(len(c.radius.s))),
+                    .child(trigger),
             ),
         )
         .child(
