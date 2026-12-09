@@ -2,18 +2,21 @@
 //! Shortcuts opens a popover listing every shortcut; in the center, Ask Claude
 //! opens the ask field; on the right, the zoom controls. Presses on the bar never reach the canvas.
 
+use crate::backdrop::{self, Backdrop};
+use crate::camera::Camera;
 use crate::canvas::{Canvas, Thinking};
 use crate::style::{
     self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MINUS,
-    ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, Typography as _, len, motion, radius, space, text, weight,
+    ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, Typography as _, len, motion, space, text, weight,
 };
 use crate::top_bar;
 use crate::toolbar::{self, MENU_WIDTH, control, group, icon, keycap, pressable, vertical_separator};
 use gpui::{
     Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Styled as _, Window, div, ease_out_quint, linear_color_stop,
+    ParentElement as _, Pixels, SharedString, Styled as _, Window, canvas, div, ease_out_quint, linear_color_stop,
     linear_gradient, prelude::FluentBuilder as _, px,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::scroll::ScrollableElement as _;
 
 /// The bar's groups and the S of room around them.
@@ -157,8 +160,8 @@ pub fn render(
         .p(len(space::S))
         .bg(linear_gradient(
             0.,
-            linear_color_stop(c.neutral_1, 0.5),
-            linear_color_stop(c.neutral_1.opacity(0.), 1.),
+            linear_color_stop(c.canvas, 0.5),
+            linear_color_stop(c.canvas.opacity(0.), 1.),
         ))
         .flex()
         .items_end()
@@ -179,7 +182,7 @@ pub fn render(
                     .truncate()
                     .px(len(space::XS))
                     .py(len(space::XXS))
-                    .rounded(len(radius::S))
+                    .rounded(len(c.radius.s))
                     .bg(c.popup)
                     .shadow(style::shadow_m(&c))
                     .text_style(text::S)
@@ -221,7 +224,7 @@ fn popover(c: &Colors, max_height: Pixels, cx: &mut Context<Canvas>) -> impl Int
         .overflow_hidden()
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .rounded(len(radius::M))
+        .rounded(len(c.radius.m))
         .bg(c.popup)
         .shadow(style::shadow_m(c))
         .text_style(text::S)
@@ -238,9 +241,61 @@ fn popover(c: &Colors, max_height: Pixels, cx: &mut Context<Canvas>) -> impl Int
                 .pr(len(space::M + SCROLLBAR_REACH))
                 .child(div().text_style(text::M).font_weight(weight::MEDIUM).child("Shortcuts"))
                 .children(GROUPS.iter().map(|(name, rows)| shortcut_group(name, rows, c)))
+                .child(backdrops(c, cx))
                 .child(appearance(c, cx))
                 .overflow_y_scrollbar(),
         )
+}
+
+/// How tall a backdrop's preview is.
+const SWATCH_HEIGHT: f32 = 40.;
+/// Backdrop tiles in a row of the popover.
+const PER_ROW: usize = 3;
+
+/// One tile per backdrop: a live preview of the material over its name, the
+/// chosen one ringed in color-1.
+fn backdrops(c: &Colors, cx: &mut Context<Canvas>) -> Div {
+    let chosen = backdrop::chosen(cx);
+    let mode = cx.theme().mode;
+    let mut tiles = Backdrop::ALL.into_iter().map(|material| {
+        // Each preview as the canvas would look with it, whichever is chosen now.
+        let look = style::colors_for(mode, material);
+        let preview = canvas(|_, _, _| {}, move |bounds, _, window, _| {
+            let camera = Camera { offset: gpui::point(px(-7.), px(-5.)), zoom: 0.5 };
+            backdrop::paint(material, &camera, bounds, &look, window);
+        })
+        .size_full();
+        pressable(SharedString::from(material.label()), c, cx, move |_, window, cx| {
+            backdrop::choose(material, window, cx);
+            cx.notify();
+        })
+        .flex_1()
+        .min_w_0()
+        .flex_col()
+        .items_stretch()
+        .gap(len(space::XXS))
+        .p(len(space::XXS))
+        .hover(|el| el.bg(c.neutral_3))
+        .child(
+            div()
+                .h(px(SWATCH_HEIGHT))
+                .rounded(len(look.radius.s))
+                .overflow_hidden()
+                .border_1()
+                .border_color(c.neutral_4)
+                .when(chosen == material, |el| el.shadow(vec![style::ring(c.color_1)]))
+                .child(preview),
+        )
+        .child(div().text_style(text::XS).text_center().truncate().child(material.label()))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(len(space::XXS))
+        .child(header("Background", c))
+        .children((0..Backdrop::ALL.len().div_ceil(PER_ROW)).map(|_| {
+            div().flex().gap(len(space::XXS)).children(tiles.by_ref().take(PER_ROW))
+        }))
 }
 
 /// A single-choice Toggle group: toolbar controls with XXS between them,
@@ -248,7 +303,10 @@ fn popover(c: &Colors, max_height: Pixels, cx: &mut Context<Canvas>) -> impl Int
 fn appearance(c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let chosen = style::appearance(cx);
     let mut option = |id: &'static str, label: &'static str, path, choice: Appearance| {
-        control(id, c, cx, move |_, window, cx| style::choose_appearance(choice, window, cx))
+        control(id, c, cx, move |_, window, cx| {
+            style::choose_appearance(choice, window, cx);
+            cx.notify();
+        })
             .flex_1()
             .justify_center()
             .when(chosen == choice, |el| el.bg(c.neutral_3))

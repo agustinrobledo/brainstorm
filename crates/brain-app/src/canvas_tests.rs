@@ -8,7 +8,7 @@ use crate::interaction::MIN_NODE_SIZE;
 use brain_core::Shot;
 use gpui::{
     ClipboardItem, Entity, FileDropEvent, Image, ImageFormat, Modifiers,
-    TestAppContext, VisualTestContext,
+    TestAppContext, VisualTestContext, size,
 };
 use gpui_component::Root;
 use tempfile::TempDir;

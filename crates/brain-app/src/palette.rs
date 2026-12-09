@@ -1,6 +1,6 @@
 use crate::canvas::Canvas;
 use crate::toolbar;
-use crate::style::{self, Typography as _, len, radius, space, text, weight};
+use crate::style::{self, Typography as _, len, space, text, weight};
 use brain_core::{Board, Graph, Hit, MATCH_END, MATCH_START, Node, NodeKind, Store};
 use gpui::{
     AppContext as _, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement,
@@ -108,7 +108,7 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .gap(len(space::XXS))
                 .p(len(space::XXS))
                 .overflow_hidden()
-                .rounded(len(radius::S))
+                .rounded(len(c.radius.s))
                 .bg(c.popup)
                 .shadow(style::shadow_m(&c))
                 .text_style(text::S)
@@ -117,7 +117,7 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .child(
                     div()
                         .p(len(space::S))
-                        .rounded(len(radius::S))
+                        .rounded(len(c.radius.s))
                         .bg(c.neutral_3)
                         .child(Input::new(&palette.input).appearance(false).text_style(text::S)),
                 )
@@ -143,7 +143,7 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                     div()
                         .id(("palette-row", ix))
                         .p(len(space::XS))
-                        .rounded(len(radius::S))
+                        .rounded(len(c.radius.s))
                         .flex()
                         .flex_col()
                         .cursor_pointer()

@@ -17,7 +17,7 @@ use crate::bottom_bar;
 use crate::think::{self, Ask, Source, Thinker, Thought};
 use crate::top_bar;
 use crate::zen::{self, Exit, Zen};
-use crate::style::{self, Typography as _, len, radius, space, text};
+use crate::style::{self, Typography as _, len, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
@@ -28,7 +28,7 @@ use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, PinchEvent, Pixels, PlatformInput, Point, Render, ScrollEvent, Styled as _,
-    Task, Window, actions, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
+    Task, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp};
 use std::collections::{BTreeSet, HashMap};
@@ -60,7 +60,6 @@ const CONTEXT: &str = "Canvas";
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 const DRAG_THRESHOLD: f32 = 3.0;
-const GRID_STEP: f32 = 24.0;
 /// Clear space between nodes created side by side from one drop.
 const FILE_ROW_GAP: f32 = 40.0;
 /// Past this many sources the new notes sit by the selection without edges.
@@ -1860,26 +1859,6 @@ fn is_url(text: &str) -> bool {
         && !text.contains(char::is_whitespace)
 }
 
-fn paint_grid(camera: &Camera, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
-    let mut step = GRID_STEP * camera.zoom;
-    // Zoomed far out, drop every other dot instead of drawing a solid haze.
-    while step < 14.0 {
-        step *= 2.0;
-    }
-    let first = |offset: Pixels| f32::from(offset).rem_euclid(step);
-    let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-    let mut y = first(camera.offset.y);
-    while y < height {
-        let mut x = first(camera.offset.x);
-        while x < width {
-            let dot = Bounds::new(bounds.origin + point(px(x - 1.0), px(y - 1.0)), size(px(2.), px(2.)));
-            window.paint_quad(fill(dot, color).corner_radii(px(1.)));
-            x += step;
-        }
-        y += step;
-    }
-}
-
 /// How often a glide steps: about 60 frames a second.
 const GLIDE_FRAME: Duration = Duration::from_millis(16);
 
@@ -1918,25 +1897,26 @@ impl Render for Canvas {
                         .flex_none()
                         .whitespace_nowrap()
                         .px(len(space::XXS))
-                        .rounded(len(radius::XS))
-                        .bg(c.neutral_1)
+                        .rounded(len(c.radius.xs))
+                        .bg(c.canvas)
                         .text_style(text::XS)
-                        .text_color(c.neutral_7)
+                        .text_color(c.ink)
                         .when(strength == Strength::Dimmed, |el| el.opacity(style::DIM_OPACITY))
                         .child(label),
                 )
             })
             .collect();
 
+        let material = crate::backdrop::chosen(cx);
         let backdrop = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                paint_grid(&camera, bounds, c.neutral_4, window);
+                crate::backdrop::paint(material, &camera, bounds, &c, window);
                 for Wire { curve, strength, .. } in &curves {
                     let (color, width) = match strength {
                         Strength::Lit => (c.color_1, 2.0),
-                        Strength::Plain => (c.neutral_5, 1.5),
-                        Strength::Dimmed => (c.neutral_5.opacity(style::DIM_OPACITY), 1.5),
+                        Strength::Plain => (c.ink, 1.5),
+                        Strength::Dimmed => (c.ink.opacity(style::DIM_OPACITY), 1.5),
                     };
                     curve.paint(&camera, color, px(width), window);
                 }
@@ -2011,8 +1991,8 @@ impl Render for Canvas {
                         .w(px(180.))
                         .px(len(space::XS))
                         .py(len(space::XXS))
-                        .rounded(len(radius::XS))
-                        .bg(c.neutral_1)
+                        .rounded(len(c.radius.xs))
+                        .bg(c.canvas)
                         .border_1()
                         .border_color(c.color_1)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2048,7 +2028,7 @@ impl Render for Canvas {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(c.neutral_1)
+            .bg(c.canvas)
             .text_color(c.neutral_10)
             .cursor(self.cursor())
             .track_focus(&self.focus)
@@ -2111,7 +2091,7 @@ impl Render for Canvas {
                         .items_center()
                         .justify_center()
                         .text_style(text::S)
-                        .text_color(c.neutral_7)
+                        .text_color(c.ink)
                         .child("Double-click anywhere to write a note, or paste a link with ⌘V"),
                 )
             })

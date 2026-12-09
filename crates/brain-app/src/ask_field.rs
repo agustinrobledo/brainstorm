@@ -3,7 +3,7 @@
 
 use crate::bottom_bar;
 use crate::canvas::Canvas;
-use crate::style::{self, Typography as _, len, radius, space, text};
+use crate::style::{self, Typography as _, len, space, text};
 use crate::toolbar::{FIELD_WIDTH, menu_heading};
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -51,7 +51,7 @@ pub fn render(field: &Field, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .p(len(space::XXS))
-                .rounded(len(radius::S))
+                .rounded(len(c.radius.s))
                 .bg(c.popup)
                 .shadow(style::shadow_m(&c))
                 .text_style(text::S)
@@ -61,7 +61,7 @@ pub fn render(field: &Field, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .child(
                     div()
                         .p(len(space::S))
-                        .rounded(len(radius::S))
+                        .rounded(len(c.radius.s))
                         .bg(c.neutral_3)
                         .child(Input::new(&field.input).appearance(false).text_style(text::S)),
                 )

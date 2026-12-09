@@ -5,7 +5,7 @@
 //! coordinates stay window coordinates.
 
 use crate::canvas::Canvas;
-use crate::style::{self, ICON_MAGNIFYING_GLASS, len, radius, space, text, weight};
+use crate::style::{self, ICON_MAGNIFYING_GLASS, len, space, text, weight};
 use crate::toolbar::{CONTROL_HEIGHT, icon, keycap, pressable};
 use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
@@ -48,8 +48,8 @@ pub fn fade(cx: &gpui::Context<Canvas>) -> impl IntoElement {
         .h(len(HEIGHT + space::L))
         .bg(linear_gradient(
             180.,
-            linear_color_stop(c.neutral_1, 0.35),
-            linear_color_stop(c.neutral_1.opacity(0.), 1.),
+            linear_color_stop(c.canvas, 0.35),
+            linear_color_stop(c.canvas.opacity(0.), 1.),
         ))
 }
 
@@ -91,7 +91,7 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
                     .flex()
                     .justify_center()
                     .pr(px(LIGHTS_WIDTH))
-                    .child(trigger.rounded(len(radius::S))),
+                    .child(trigger.rounded(len(c.radius.s))),
             ),
         )
         .child(
