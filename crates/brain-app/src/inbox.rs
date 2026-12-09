@@ -15,13 +15,6 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// What the bottom bar shows of the inbox.
-pub struct Panel<'a> {
-    /// Everything waiting, newest first.
-    pub items: &'a [Node],
-    pub open: bool,
-}
-
 /// The item whose row is being dragged.
 #[derive(Clone)]
 pub struct InboxDrag(pub NodeId);
