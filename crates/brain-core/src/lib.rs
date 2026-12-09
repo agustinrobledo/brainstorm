@@ -82,6 +82,21 @@ pub struct Board {
     pub name: String,
 }
 
+/// The highest slot a saved view can take: one per key from 1 to 9.
+pub const VIEW_SLOTS: u8 = 9;
+
+/// A named camera position on a board, kept in one of `VIEW_SLOTS` slots.
+/// It holds the world point at the middle of the window and the zoom, so it
+/// shows the same place whatever size the window is.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct View {
+    pub slot: u8,
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub zoom: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Rect {
     pub x: f32,

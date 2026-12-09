@@ -23,6 +23,7 @@ mod style;
 mod think;
 mod toolbar;
 mod trip;
+mod views;
 mod top_bar;
 mod zen;
 mod zoomed;
