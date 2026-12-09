@@ -647,6 +647,7 @@ dependencies = [
  "imagesize",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
  "ureq",
  "uuid",

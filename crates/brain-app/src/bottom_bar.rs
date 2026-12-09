@@ -1,12 +1,14 @@
 //! The bottom bar: three toolbar groups floating over the canvas. On the left,
-//! Shortcuts opens a popover listing every shortcut; in the center, Ask Claude
+//! Shortcuts opens a popover listing every shortcut and Activity one listing
+//! what Claude changed; in the center, Ask Claude
 //! opens the ask field; on the right, the zoom controls. Presses on the bar never reach the canvas.
 
+use crate::activity::{self, Panel};
 use crate::backdrop::{self, Backdrop};
 use crate::camera::Camera;
 use crate::canvas::{Canvas, Thinking};
 use crate::style::{
-    self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MINUS,
+    self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MINUS,
     ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, Typography as _, len, motion, space, text, weight,
 };
 use crate::top_bar;
@@ -75,8 +77,10 @@ const ENTER_RISE: f32 = 6.;
 /// `ask` is the appearance of the Ask Claude button, or `None` while it is
 /// not on the bar: it plays its entrance once per appearance. `thinking`
 /// pairs the button with its open ask field, shows it running, and floats a failure above it.
+/// `panel` is Claude's activity: its list while open, and whether to mark the button.
 pub fn render(
     open: bool,
+    panel: Panel,
     thinking: &Thinking,
     ask: Option<usize>,
     zoom: f32,
@@ -88,6 +92,13 @@ pub fn render(
         .when(open, |el| el.bg(c.neutral_3))
         .child(icon(ICON_KEYBOARD, c.neutral_10))
         .child("Shortcuts");
+    let mark = div().relative().flex_none().child(icon(ICON_CLOCK_COUNTER_CLOCKWISE, c.neutral_10)).when(panel.unseen, |el| {
+        el.child(div().absolute().top(len(-UNSEEN_DOT / 2.)).right(len(-UNSEEN_DOT / 2.)).size(len(UNSEEN_DOT)).rounded_full().bg(c.color_1))
+    });
+    let activity = control("activity", &c, cx, |canvas, _, cx| canvas.toggle_activity(cx))
+        .when(panel.rows.is_some(), |el| el.bg(c.neutral_3))
+        .child(mark)
+        .child("Activity");
 
     let running = thinking.is_running();
     let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_ask_field(window, cx);
@@ -171,11 +182,19 @@ pub fn render(
         .flex()
         .items_end()
         .justify_between()
-        .child(div().flex_1().min_w_0().flex().justify_start().child(group(&c).relative().child(shortcuts).when(open, |el| {
-            // Room between the top bar and the popover's anchor, less an S margin.
-            let reserved = top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.;
-            el.child(popover(&c, viewport_height - px(reserved), cx))
-        })))
+        .child(div().flex_1().min_w_0().flex().justify_start().child({
+            // Room between the top bar and a popover's anchor, less an S margin.
+            let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
+            group(&c)
+                .relative()
+                .child(shortcuts)
+                .child(activity)
+                .when(open, |el| el.child(popover(&c, room, cx)))
+                .when_some(panel.rows, |el, rows| {
+                    let list = activity::list(rows, &c, cx).id("activity-popover").flex_1().min_h_0().overflow_y_scrollbar();
+                    el.child(surface(&c, room).child(list))
+                })
+        }))
         // The side wrappers share the leftover room equally, so this group sits
         // at the bar's center, right under the ask field.
         .children(center)
@@ -207,15 +226,18 @@ pub fn render(
         )
 }
 
+/// The dot on the Activity button while there is activity not yet looked at.
+const UNSEEN_DOT: f32 = 6.;
+
 /// How far in from the popover's right edge the scrollbar thumb reaches
 /// (gpui-base: 4px inset plus the 8px active thumb). The content keeps an M
 /// gap from the thumb, the same as its left padding.
 const SCROLLBAR_REACH: f32 = 12.;
 
-/// The theme's Popover: popup surface, radius M, M padding, elevation M,
-/// opening above its trigger with the popover gap.
-/// Scrolls, with a visible scrollbar, when the window is too short for it.
-fn popover(c: &Colors, max_height: Pixels, cx: &mut Context<Canvas>) -> impl IntoElement {
+/// The theme's Popover: popup surface, radius M, elevation M, opening above
+/// the left group with the popover gap. Its content scrolls when the window
+/// is too short for it.
+fn surface(c: &Colors, max_height: Pixels) -> Div {
     // The surface is positioned; the content inside it scrolls. Wrapping the
     // positioned element itself in a scrollable would drop its positioning.
     div()
@@ -234,6 +256,12 @@ fn popover(c: &Colors, max_height: Pixels, cx: &mut Context<Canvas>) -> impl Int
         .shadow(style::shadow_m(c))
         .text_style(text::S)
         .text_color(c.neutral_10)
+}
+
+/// Every shortcut, then the background and the appearance, with M padding
+/// and a visible scrollbar.
+fn popover(c: &Colors, max_height: Pixels, cx: &mut Context<Canvas>) -> impl IntoElement {
+    surface(c, max_height)
         .child(
             div()
                 .id("shortcuts-popover")
