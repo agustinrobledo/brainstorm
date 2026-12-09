@@ -18,14 +18,15 @@ pub enum Align {
 impl Align {
     pub const ALL: [Align; 6] = [Align::Left, Align::CenterX, Align::Right, Align::Top, Align::Middle, Align::Bottom];
 
+    /// Its name under the menu's Align heading.
     pub fn label(self) -> &'static str {
         match self {
-            Align::Left => "Align left edges",
-            Align::CenterX => "Align centers across",
-            Align::Right => "Align right edges",
-            Align::Top => "Align top edges",
-            Align::Middle => "Align centers down",
-            Align::Bottom => "Align bottom edges",
+            Align::Left => "Left",
+            Align::CenterX => "Center",
+            Align::Right => "Right",
+            Align::Top => "Top",
+            Align::Middle => "Middle",
+            Align::Bottom => "Bottom",
         }
     }
 }
