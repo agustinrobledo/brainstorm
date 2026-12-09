@@ -1029,6 +1029,26 @@ impl Store {
         Ok(self.node(&id)?.expect("just inserted"))
     }
 
+    /// Points the file node `id` at `path` instead, for a file that moved.
+    /// A title that was the old file's name becomes the new one's; one the
+    /// user wrote stays. The thumbnail and text are read again from the new file.
+    pub fn relink_file(&self, id: &NodeId, path: &Path) -> Result<()> {
+        let path = std::path::absolute(path)?;
+        if !path.is_file() {
+            bail!("{} is not a file", path.display());
+        }
+        let node = self.node(id)?.with_context(|| format!("node {id} not found"))?;
+        let NodeKind::File { path: old, .. } = &node.kind else { bail!("only a file node points at a file") };
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let title = if node.title == name(old) { name(&path) } else { node.title.clone() };
+        self.conn.execute(
+            "UPDATE nodes SET source = ?2, title = ?3, shot_state = 'pending', shot_detail = NULL, \
+             shot_claimed_at = NULL, aspect = NULL, content = NULL, updated_at = ?4 WHERE id = ?1",
+            params![id.0, path.to_string_lossy(), title, now()],
+        )?;
+        Ok(())
+    }
+
     pub fn create_group(&self, title: &str, rect: Rect) -> Result<Node> {
         let id = NodeId::new();
         let t = now();
@@ -1951,6 +1971,32 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(11_016), (2000, 2, 29));
         assert_eq!(civil(20_796), (2026, 12, 9));
+    }
+
+    #[test]
+    fn a_moved_file_is_relinked_renamed_only_if_its_title_was_the_name_and_captured_again() {
+        let (d, s) = store();
+        let (old, new) = (d.path().join("draft.txt"), d.path().join("final.txt"));
+        std::fs::write(&old, "words").unwrap();
+        let file = s.create_file(&old, None).unwrap();
+        s.claim_capture().unwrap();
+        s.finish_capture(&file.id, Ok(None), None, Some("words")).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+
+        assert!(s.relink_file(&file.id, &old).is_err(), "the old path is gone");
+        s.relink_file(&file.id, &new).unwrap();
+        let node = s.node(&file.id).unwrap().unwrap();
+        assert_eq!((node.title.as_str(), node.content), ("final.txt", None));
+        assert_eq!(node.kind, NodeKind::File { path: new.clone(), shot: Shot::Pending });
+
+        s.update_text(&file.id, Some("Contract"), None).unwrap();
+        let moved = d.path().join("moved.txt");
+        std::fs::rename(&new, &moved).unwrap();
+        s.relink_file(&file.id, &moved).unwrap();
+        assert_eq!(s.node(&file.id).unwrap().unwrap().title, "Contract");
+
+        let note = s.create_note("n", "", None).unwrap();
+        assert!(s.relink_file(&note.id, &moved).is_err(), "a note points at nothing");
     }
 
     #[test]

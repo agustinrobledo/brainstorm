@@ -337,7 +337,11 @@ fn kind_source(n: &Node) -> (&'static str, Option<String>) {
 
 fn brief(boards: &[Board], n: &Node) -> Value {
     let (kind, source) = kind_source(n);
-    json!({"id": n.id, "kind": kind, "title": n.title, "source": source, "board": board_name(boards, &n.board)})
+    let mut v = json!({"id": n.id, "kind": kind, "title": n.title, "source": source, "board": board_name(boards, &n.board)});
+    if matches!(&n.kind, NodeKind::File { path, .. } if !path.exists()) {
+        v["missing"] = json!(true);
+    }
+    v
 }
 
 fn edge(e: &Edge) -> Value {

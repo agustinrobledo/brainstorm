@@ -45,7 +45,7 @@ Nodes live on boards, one canvas each. Before every call the server follows the 
 - `create_note` adds an atomic markdown note, optionally linked to existing nodes. Fenced code renders as code and `- [ ]` items as a checklist. `[[Exact Title]]` in the body links to that node on the same board.
 - `add_link` saves a web page and captures a screenshot and its readable text in the background. Needs Chrome, except for YouTube videos (thumbnail and title), tweets (their text) and PDFs (thumbnail and text), which do not use it.
 - `add_image` adds an image from a `url` (downloaded in the background) or a local `path` (copied).
-- `add_file` references a file on disk and fetches a Quick Look thumbnail in the background.
+- `add_file` references a file on disk and fetches a Quick Look thumbnail in the background. A file node whose file is no longer there carries `"missing": true`.
 - `create_group` frames existing nodes, all on one board, in a titled group.
 - `update_node` changes the title, replaces the body, or appends a paragraph. `[[Exact Title]]` mentions are kept in sync as edges.
 - `connect` and `disconnect` manage labelled edges between nodes on the same board.
