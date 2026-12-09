@@ -964,13 +964,63 @@ fn a_file_card_holds_a_placeholder_then_fits_its_thumbnail_up_to_a_square(cx: &m
         assert_eq!(b.other.claim_capture().unwrap().map(|(claimed, _)| claimed), Some(id.clone()));
         let thumb = b.other.shot_path(&id, "png");
         std::fs::write(&thumb, png(w, h)).unwrap();
-        b.other.finish_capture(&id, Ok(thumb), None).unwrap();
+        b.other.finish_capture(&id, Ok(Some(thumb)), None, None).unwrap();
         b.wait(450);
     };
     finish(&mut b, 100, 50);
     assert_eq!(drawn_height(&mut b, &id), 120. + footer, "a wide thumbnail keeps its shape");
     finish(&mut b, 100, 300);
     assert_eq!(drawn_height(&mut b, &id), 240. + footer, "a tall page is cut to a square");
+}
+
+#[gpui::test]
+fn a_tweet_card_has_no_picture_and_is_as_tall_as_its_text_up_to_a_clip(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        id = Some(s.create_link("https://x.com/jack/status/20", None, "", Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    let finish = |b: &mut Bench, text: Option<&str>| {
+        b.other.recapture(&id).unwrap();
+        b.other.claim_capture().unwrap();
+        b.other.finish_capture(&id, Ok(None), Some("jack on X"), text).unwrap();
+        b.wait(450);
+    };
+    // The one-line title in its padding, the button row and the bottom padding: no picture, no separator.
+    let bare = (21. + 26. + 21.) + 54. + 21.;
+    finish(&mut b, None);
+    assert_eq!(drawn_height(&mut b, &id), bare);
+
+    finish(&mut b, Some("just setting up my twttr"));
+    assert_eq!(drawn_height(&mut b, &id), bare + 10. + 22., "one line of text under the title");
+
+    let long = vec!["a line of a long thread"; 40].join("\n");
+    finish(&mut b, Some(&long));
+    assert_eq!(drawn_height(&mut b, &id), bare + 10. + 7. * 22. + 6. * 10., "clipped like a note body: seven paragraphs and their gaps fit in ten lines");
+    assert_eq!(b.other.node(&id).unwrap().unwrap().body, "", "the text is never the annotation");
+}
+
+#[gpui::test]
+fn a_link_card_keeps_a_wide_picture_whole_and_cuts_a_tall_one_to_a_square(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        id = Some(s.create_link("https://example.com/paper.pdf", None, "", Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    // Separator, the one-line title in its padding, the button row and the bottom padding.
+    let footer = 5. + (21. + 26. + 21.) + 54. + 21.;
+    let finish = |b: &mut Bench, w, h| {
+        b.other.recapture(&id).unwrap();
+        b.other.claim_capture().unwrap();
+        let shot = b.other.shot_path(&id, "png");
+        std::fs::write(&shot, png(w, h)).unwrap();
+        b.other.finish_capture(&id, Ok(Some(shot)), None, None).unwrap();
+        b.wait(450);
+    };
+    finish(&mut b, 1280, 800);
+    assert_eq!(drawn_height(&mut b, &id), 200. + footer, "a page capture keeps its shape");
+    finish(&mut b, 100, 300);
+    assert_eq!(drawn_height(&mut b, &id), 320. + footer, "a tall first page is cut to a square");
 }
 
 #[gpui::test]
