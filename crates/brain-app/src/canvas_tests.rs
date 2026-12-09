@@ -1881,7 +1881,7 @@ fn thinking_about_two_notes_adds_linked_selected_notes_as_one_undo_step(cx: &mut
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, bb) = ids.unwrap();
     thinking_with(&mut b, |ask| {
-        assert_eq!(ask.question, "What are the weak points?");
+        assert_eq!(ask.question, Question::Free("What are the weak points?".into()));
         let titles: Vec<_> = ask.sources.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["A", "B"]);
         Ok(thoughts(&["Objection", "Gap"]))
@@ -2109,7 +2109,7 @@ fn the_button_stays_while_a_request_runs_with_nothing_selected(cx: &mut TestAppC
     let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
     b.click(at(150., 150.), NONE);
     b.canvas.update(b.cx, |c, cx| {
-        c.thinking = Thinking::Running { board, anchor: Rect { x: 0., y: 0., w: 10., h: 10. }, sources: vec![a], label: String::new() };
+        c.thinking = Thinking::Running { board, anchor: Rect { x: 0., y: 0., w: 10., h: 10. }, sources: vec![a], from: Vec::new(), label: String::new() };
         c.selection.clear();
         cx.notify();
     });
@@ -2127,7 +2127,7 @@ fn only_the_cards_claude_is_reading_pulse_and_only_while_it_runs(cx: &mut TestAp
     let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
     let mut thinking = Thinking::Idle;
     assert!(!thinking.reads(&a));
-    thinking = Thinking::Running { board, anchor: Rect { x: 0., y: 0., w: 10., h: 10. }, sources: vec![a.clone()], label: String::new() };
+    thinking = Thinking::Running { board, anchor: Rect { x: 0., y: 0., w: 10., h: 10. }, sources: vec![a.clone()], from: Vec::new(), label: String::new() };
     assert!(thinking.reads(&a));
     assert!(!thinking.reads(&bb));
     assert!(!Thinking::Failed("x".into()).reads(&a));
@@ -2172,6 +2172,7 @@ fn cmd_j_while_a_request_runs_does_nothing(cx: &mut TestAppContext) {
             board,
             anchor: Rect { x: 0., y: 0., w: 10., h: 10. },
             sources: vec![a],
+            from: Vec::new(),
             label: String::new(),
         };
     });
@@ -2190,7 +2191,8 @@ fn a_thought_that_arrives_after_a_board_switch_lands_on_its_own_board(cx: &mut T
         c.thinking = Thinking::Running {
             board: first.clone(),
             anchor: Rect { x: 76., y: 44., w: 728., h: 148. },
-            sources: vec![a, bb],
+            sources: vec![a.clone(), bb.clone()],
+            from: vec![a, bb],
             label: "Why?".into(),
         };
         c.switch_board(&second, window, cx);
@@ -2211,7 +2213,11 @@ fn asked_questions(b: &mut Bench) -> Asked {
     let log = seen.clone();
     thinking_with(b, move |ask| {
         let context = ask.context.iter().map(|c| c.title.clone()).collect();
-        log.lock().unwrap().push((ask.question.clone(), context));
+        let question = match &ask.question {
+            Question::Summary => "<summary>".to_owned(),
+            Question::Free(text) => text.clone(),
+        };
+        log.lock().unwrap().push((question, context));
         Ok(thoughts(&["Answer"]))
     });
     seen
@@ -2270,15 +2276,97 @@ fn a_long_question_labels_every_edge_with_its_shortened_form(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn enter_in_an_empty_question_field_asks_nothing(cx: &mut TestAppContext) {
+fn enter_in_an_empty_question_field_summarizes_the_selected_notes(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, bb) = ids.unwrap();
+    let seen = asked_questions(&mut b);
+    b.cx.simulate_keystrokes("cmd-a cmd-j");
+    b.cx.simulate_input("   ");
+    b.cx.simulate_keystrokes("enter");
+    b.wait(50);
+    assert_eq!(seen.lock().unwrap()[0].0, "<summary>");
+    let graph = b.other.graph().unwrap();
+    let note = graph.nodes.iter().find(|n| n.title == "Answer").expect("the summary note exists");
+    let mut edges: Vec<_> = graph.edges.iter().map(|e| (e.from.clone(), e.to.clone(), e.label.clone())).collect();
+    edges.sort_by(|x, y| x.0.cmp(&y.0));
+    let mut expected = vec![(a, note.id.clone(), Some("Summary".to_owned())), (bb, note.id.clone(), Some("Summary".to_owned()))];
+    expected.sort_by(|x, y| x.0.cmp(&y.0));
+    assert_eq!(edges, expected);
+}
+
+/// Seeds `framed_pair` and selects its group by the header.
+fn select_framed_group(cx: &mut TestAppContext) -> (Bench<'_>, NodeId) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(framed_pair(s)));
+    let (_, _, frame) = ids.unwrap();
+    b.click(at(400., 260.), NONE);
+    b.assert_selected(&[&frame]);
+    (b, frame)
+}
+
+#[gpui::test]
+fn enter_in_an_empty_field_summarizes_a_selected_group_from_the_group(cx: &mut TestAppContext) {
+    let (mut b, frame) = select_framed_group(cx);
+    let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = prompts.clone();
+    thinking_with(&mut b, move |ask| {
+        let titles: Vec<String> = ask.sources.iter().map(|s| s.title.clone()).collect();
+        record.lock().unwrap().push((ask.question.clone(), titles, think::prompt(ask)));
+        Ok(thoughts(&["Synthesis"]))
+    });
+    b.cx.simulate_keystrokes("cmd-j enter");
+    b.wait(50);
+
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].0, Question::Summary);
+    assert_eq!(prompts[0].1, ["A", "B"]);
+    assert!(prompts[0].2.contains("These notes are inside the group \"Pair\"."),"{}", prompts[0].2);
+
+    let graph = b.other.graph().unwrap();
+    let group = graph.nodes.iter().find(|n| n.id == frame).unwrap().rect;
+    let note = graph.nodes.iter().find(|n| n.title == "Synthesis").expect("one new note");
+    assert_eq!(graph.nodes.len(), 4);
+    assert!(!crate::interaction::intersects(note.rect, group), "{:?} sits inside {group:?}", note.rect);
+    assert_eq!(graph.edges.len(), 1);
+    assert_eq!((&graph.edges[0].from, &graph.edges[0].to), (&frame, &note.id));
+    assert_eq!(graph.edges[0].label.as_deref(), Some("Summary"));
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(b.titles(), ["A", "B", "Pair"]);
+    assert_eq!(b.other.graph().unwrap().edges.len(), 0);
+}
+
+#[gpui::test]
+fn a_free_question_on_a_group_links_from_the_group_with_the_question(cx: &mut TestAppContext) {
+    let (mut b, frame) = select_framed_group(cx);
+    let seen = asked_questions(&mut b);
+    b.cx.simulate_keystrokes("cmd-j");
+    b.cx.simulate_input("What is missing?");
+    b.cx.simulate_keystrokes("enter");
+    b.wait(50);
+    assert_eq!(seen.lock().unwrap()[0].0, "What is missing?");
+    let graph = b.other.graph().unwrap();
+    assert_eq!(graph.edges.len(), 1);
+    assert_eq!(graph.edges[0].from, frame);
+    assert_eq!(graph.edges[0].label.as_deref(), Some("What is missing?"));
+}
+
+#[gpui::test]
+fn summarizing_an_empty_group_says_so_and_asks_nothing(cx: &mut TestAppContext) {
+    let mut id = None;
     let mut b = open(cx, |s| {
-        two_notes(s);
+        id = Some(s.create_group("Empty", Rect { x: 76., y: 244., w: 400., h: 200. }).unwrap().id);
     });
     let seen = asked_questions(&mut b);
-    b.cx.simulate_keystrokes("cmd-a cmd-j enter");
+    b.click(at(300., 260.), NONE);
+    b.assert_selected(&[&id.unwrap()]);
+    b.cx.simulate_keystrokes("cmd-j enter");
     b.wait(50);
     assert!(seen.lock().unwrap().is_empty());
-    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Choosing(_))));
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Failed(m) if m == "This group is empty")));
+    assert_eq!(b.titles(), ["Empty"]);
 }
 
 #[gpui::test]
