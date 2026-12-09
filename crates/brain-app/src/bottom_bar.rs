@@ -1,15 +1,16 @@
 //! The bottom bar: three toolbar groups floating over the canvas. On the left,
-//! Shortcuts opens a popover listing every shortcut and Activity one listing
-//! what Claude changed; in the center, Ask Claude
+//! Shortcuts opens a popover listing every shortcut, Activity one listing
+//! what Claude changed and Inbox one listing what waits for a place; in the center, Ask Claude
 //! opens the ask field; on the right, the zoom controls. Presses on the bar never reach the canvas.
 
 use crate::activity::{self, Panel};
 use crate::backdrop::{self, Backdrop};
 use crate::camera::Camera;
 use crate::canvas::{Canvas, Thinking};
+use crate::inbox;
 use crate::style::{
     self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MINUS,
-    ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, Typography as _, len, motion, space, text, weight,
+    ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, ICON_TRAY, Typography as _, len, motion, space, text, weight,
 };
 use crate::top_bar;
 use crate::toolbar::{self, MENU_WIDTH, control, group, icon, keycap, pressable, vertical_separator};
@@ -62,6 +63,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
         "Navigate",
         &[
             ("Search every board", &["⌘", "K"]),
+            ("Open the inbox", &["⌘", "I"]),
             ("Switch board", &["⌘", "1–9"]),
             ("Pan", &["Space", "Drag"]),
             ("Zoom", &["⌘", "Scroll"]),
@@ -78,9 +80,11 @@ const ENTER_RISE: f32 = 6.;
 /// not on the bar: it plays its entrance once per appearance. `thinking`
 /// pairs the button with its open ask field, shows it running, and floats a failure above it.
 /// `panel` is Claude's activity: its list while open, and whether to mark the button.
+/// `waiting` is the inbox: its count on the button, its list while open.
 pub fn render(
     open: bool,
     panel: Panel,
+    waiting: inbox::Panel,
     thinking: &Thinking,
     ask: Option<usize>,
     zoom: f32,
@@ -99,6 +103,15 @@ pub fn render(
         .when(panel.rows.is_some(), |el| el.bg(c.neutral_3))
         .child(mark)
         .child("Activity");
+
+    let count = waiting.items.len();
+    let inbox_button = control("inbox", &c, cx, |canvas, _, cx| canvas.toggle_inbox(cx))
+        .when(waiting.open, |el| el.bg(c.neutral_3))
+        .child(icon(ICON_TRAY, c.neutral_10))
+        .child("Inbox")
+        .when(count > 0, |el| {
+            el.child(div().text_style(text::XS).text_color(c.neutral_7).font_features(style::tabular()).child(count.to_string()))
+        });
 
     let running = thinking.is_running();
     let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_ask_field(window, cx);
@@ -189,9 +202,14 @@ pub fn render(
                 .relative()
                 .child(shortcuts)
                 .child(activity)
+                .child(inbox_button)
                 .when(open, |el| el.child(popover(&c, room, cx)))
                 .when_some(panel.rows, |el, rows| {
                     let list = activity::list(rows, &c, cx).id("activity-popover").flex_1().min_h_0().overflow_y_scrollbar();
+                    el.child(surface(&c, room).child(list))
+                })
+                .when(waiting.open, |el| {
+                    let list = inbox::list(waiting.items, &c, cx).id("inbox-popover").flex_1().min_h_0().overflow_y_scrollbar();
                     el.child(surface(&c, room).child(list))
                 })
         }))
