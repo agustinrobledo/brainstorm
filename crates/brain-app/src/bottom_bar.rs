@@ -4,6 +4,8 @@
 //! opens the ask field; on the right, the zoom controls and the minimap's switch. Presses on the bar never reach the canvas.
 
 use crate::activity::{self, Panel};
+use crate::align::{Align, Axis};
+use crate::boards;
 use crate::backdrop::{self, Backdrop};
 use crate::camera::Camera;
 use crate::canvas::{Canvas, Thinking};
@@ -14,7 +16,7 @@ use crate::style::{
     ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, ICON_TRAY, Typography as _, len, motion, space, text, weight,
 };
 use crate::top_bar;
-use crate::toolbar::{self, MENU_WIDTH, control, group, icon, keycap, pressable, vertical_separator};
+use crate::toolbar::{self, MENU_WIDTH, control, group, icon, keycap, menu_heading, pressable, vertical_separator};
 use gpui::{
     Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, SharedString, Styled as _, Window, canvas, div, ease_out_quint, linear_color_stop,
@@ -64,6 +66,8 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             ("Link from a note", &["[[Title]]"]),
             ("Label a connection", &["Double-click line"]),
             ("Group the selection", &["⌘", "G"]),
+            ("Align the selection's edges", &["⌥", "⌘", "←↑↓→"]),
+            ("Move without snapping", &["⌃", "Drag"]),
             ("Ask Claude about the selection", &["⌘", "J"]),
             ("Organize loose notes by topic", &["⌘", "Shift", "J"]),
         ],
@@ -84,6 +88,13 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
     ),
 ];
 
+/// The Arrange button, shown beside Ask Claude while two or more nodes are
+/// selected: whether its menu is open, and how many units it lines up.
+pub struct Arrange {
+    pub open: bool,
+    pub count: usize,
+}
+
 /// How far the Ask Claude button rises as it appears.
 const ENTER_RISE: f32 = 6.;
 
@@ -97,6 +108,8 @@ pub struct Popovers<'a> {
     pub inbox: inbox::Panel<'a>,
     /// The saved views, listed above the right group while open.
     pub views: views::Panel<'a>,
+    /// The Arrange button while two or more nodes are selected.
+    pub arrange: Option<Arrange>,
 }
 
 /// `viewport_height` bounds the shortcuts popover to the room between the bars.
@@ -113,7 +126,7 @@ pub fn render(
     cx: &mut Context<Canvas>,
 ) -> impl IntoElement {
     let c = style::colors(cx);
-    let Popovers { shortcuts: open, activity: panel, inbox: waiting, views: saved } = popovers;
+    let Popovers { shortcuts: open, activity: panel, inbox: waiting, views: saved, arrange } = popovers;
     let shortcuts = control("shortcuts", &c, cx, |canvas, _, cx| canvas.toggle_shortcuts(cx))
         .when(open, |el| el.bg(c.neutral_3))
         .child(icon(ICON_KEYBOARD, c.neutral_10))
@@ -165,8 +178,20 @@ pub fn render(
                     .child(keycap("J", c.neutral_4, &c)),
             )
         });
+    let arrange_button = arrange.map(|arrange| {
+        let button = control("arrange", &c, cx, |canvas, _, cx| canvas.toggle_arrange(cx))
+            .when(arrange.open, |el| el.bg(c.neutral_3))
+            .child("Arrange");
+        let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
+        let menu = arrange.open.then(|| surface(&c, room, Side::Left).w(px(MENU_WIDTH)).child(arrange_menu(arrange.count, &c, cx)));
+        (button, menu)
+    });
     let center = ask.map(|appearance| {
-        let center = group(&c).flex_none().child(ask_button);
+        let center = group(&c).flex_none().relative().map(|el| match arrange_button {
+            Some((button, menu)) => el.child(button).child(vertical_separator(&c)).children(menu),
+            None => el,
+        });
+        let center = center.child(ask_button);
         if cx.reduce_motion() {
             return center.into_any_element();
         }
@@ -289,6 +314,53 @@ const UNSEEN_DOT: f32 = 6.;
 /// (gpui-base: 4px inset plus the 8px active thumb). The content keeps an M
 /// gap from the thumb, the same as its left padding.
 const SCROLLBAR_REACH: f32 = 12.;
+
+/// Lines up the selection: the six alignments, then even spacing, which
+/// needs three or more.
+fn arrange_menu(count: usize, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+    let keys = |how: Align| match how {
+        Align::Left => Some("←"),
+        Align::Right => Some("→"),
+        Align::Top => Some("↑"),
+        Align::Bottom => Some("↓"),
+        Align::CenterX | Align::Middle => None,
+    };
+    let mut menu = div().flex().flex_col().p(len(space::XXS)).child(menu_heading("Align", true, c));
+    for (ix, how) in Align::ALL.into_iter().enumerate() {
+        menu = menu.child(
+            boards::item(("align", ix), c, cx, move |canvas, window, cx| canvas.align_selection(how, window, cx))
+                .child(div().flex_1().min_w_0().truncate().child(how.label()))
+                .children(keys(how).map(|arrow| {
+                    div()
+                        .flex_none()
+                        .ml(len(space::S))
+                        .flex()
+                        .gap(len(space::XXS))
+                        .child(keycap("⌥", c.neutral_3, c))
+                        .child(keycap("⌘", c.neutral_3, c))
+                        .child(keycap(arrow, c.neutral_3, c))
+                })),
+        );
+    }
+    menu = menu.child(menu_heading("Distribute", false, c));
+    for (ix, (axis, label)) in [(Axis::X, "Horizontally"), (Axis::Y, "Vertically")].into_iter().enumerate() {
+        menu = menu.child(if count >= 3 {
+            boards::item(("distribute", ix), c, cx, move |canvas, window, cx| canvas.distribute_selection(axis, window, cx))
+                .child(label)
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .p(len(space::XS))
+                .text_color(c.neutral_6)
+                .child(div().flex_1().child(label))
+                .child(div().flex_none().ml(len(space::S)).text_style(text::XS).child("Needs 3"))
+                .into_any_element()
+        });
+    }
+    menu
+}
 
 /// Which edge of its group a popover lines up with.
 enum Side {

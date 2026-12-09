@@ -18,6 +18,7 @@ use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
 use crate::bottom_bar::{self, Popovers};
+use crate::align::{self, Align, Axis};
 use crate::arrange;
 use crate::think::{self, Ask, Organize, Organizer, Question, Source, Thinker, Thought, Topic};
 use crate::top_bar;
@@ -67,6 +68,8 @@ const CONTEXT: &str = "Canvas";
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 const DRAG_THRESHOLD: f32 = 3.0;
+/// How near, in screen pixels, a dragged selection's edge or center must come to another's to snap to it.
+const SNAP_REACH: f32 = 6.0;
 /// Clear space between nodes created side by side from one drop.
 const FILE_ROW_GAP: f32 = 40.0;
 /// Past this many sources the new notes sit by the selection without edges.
@@ -154,6 +157,8 @@ pub struct Canvas {
     /// The open board's saved views, by slot.
     views: Vec<View>,
     views_open: bool,
+    /// The Arrange menu is open.
+    arrange_open: bool,
     /// The view last jumped to, where ⌥← and ⌥→ step from.
     view_at: Option<u8>,
     renaming_view: Option<views::Renaming>,
@@ -250,6 +255,7 @@ impl Canvas {
             inbox_open: false,
             views: saved_views,
             views_open: false,
+            arrange_open: false,
             view_at: None,
             renaming_view: None,
             edit_session: 0,
@@ -1187,7 +1193,7 @@ impl Canvas {
             self.renaming_view = None;
             self.focus.focus(window, cx);
             cx.notify();
-        } else if std::mem::take(&mut self.views_open) {
+        } else if std::mem::take(&mut self.views_open) || std::mem::take(&mut self.arrange_open) {
             cx.notify();
         } else if self.shortcuts_open {
             self.toggle_shortcuts(cx);
@@ -1255,6 +1261,61 @@ impl Canvas {
     }
 
     /// Frames the selection in a new group and puts the cursor in its name.
+    /// What lining up the selection moves, one unit per selected node, each
+    /// with the nodes it frames. A node framed by a selected group moves with
+    /// the group, not on its own.
+    fn arrange_units(&self) -> Vec<(Rect, Vec<NodeId>)> {
+        let selected: Vec<&Node> = self.graph.nodes.iter().filter(|n| self.selection.contains(&n.id)).collect();
+        selected
+            .iter()
+            .filter(|n| !selected.iter().any(|g| g.frames(n)))
+            .map(|n| (n.rect, drag_set(&self.graph.nodes, &BTreeSet::from([n.id.clone()])).into_iter().collect()))
+            .collect()
+    }
+
+    /// How many units the selection lines up as; the Arrange menu shows from two.
+    pub fn arrange_count(&self) -> usize {
+        self.arrange_units().len()
+    }
+
+    pub fn toggle_arrange(&mut self, cx: &mut Context<Self>) {
+        self.arrange_open = !self.arrange_open;
+        cx.notify();
+    }
+
+    pub fn align_selection(&mut self, how: Align, window: &mut Window, cx: &mut Context<Self>) {
+        let units = self.arrange_units();
+        let moves = align::align(&units.iter().map(|(r, _)| *r).collect::<Vec<_>>(), how);
+        self.line_up(&units, &moves, window, cx);
+    }
+
+    pub fn distribute_selection(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        let units = self.arrange_units();
+        let moves = align::distribute(&units.iter().map(|(r, _)| *r).collect::<Vec<_>>(), axis);
+        self.line_up(&units, &moves, window, cx);
+    }
+
+    /// Moves each unit and what it frames by its move, as one undo step.
+    fn line_up(&mut self, units: &[(Rect, Vec<NodeId>)], moves: &[(f32, f32)], window: &mut Window, cx: &mut Context<Self>) {
+        self.arrange_open = false;
+        let mut placed: Vec<(NodeId, Rect)> = Vec::new();
+        for ((_, ids), &(dx, dy)) in units.iter().zip(moves) {
+            if (dx, dy) == (0., 0.) {
+                continue;
+            }
+            for id in ids {
+                if let Some(r) = self.node(id).map(|n| n.rect).filter(|_| !placed.iter().any(|(p, _)| p == id)) {
+                    placed.push((id.clone(), Rect { x: r.x + dx, y: r.y + dy, ..r }));
+                }
+            }
+        }
+        if placed.is_empty() {
+            return cx.notify();
+        }
+        let ids: Vec<NodeId> = placed.iter().map(|(id, _)| id.clone()).collect();
+        self.record(&ids, window, cx, |store| placed.iter().try_for_each(|(id, rect)| store.set_rect(id, *rect)).map(|_| vec![]));
+    }
+
     fn group_selected(&mut self, _: &GroupSelected, window: &mut Window, cx: &mut Context<Self>) {
         let rects: Vec<Rect> = self
             .graph
@@ -1838,6 +1899,7 @@ impl Canvas {
         self.activity = None;
         self.inbox_open = false;
         self.views_open = false;
+        self.arrange_open = false;
         self.finish_renaming_view(window, cx);
         self.end_trip(cx);
         self.stop_editing(window, cx);
@@ -1944,7 +2006,7 @@ impl Canvas {
             .map(|n| (n.id.clone(), n.rect))
             .collect();
         self.interaction =
-            Interaction::DraggingNodes { start: p, origins, pressed: id, moved: false };
+            Interaction::DraggingNodes { start: p, origins, pressed: id, moved: false, guides: Vec::new() };
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1975,12 +2037,29 @@ impl Canvas {
                 self.glide = None;
                 self.camera = minimap::centered(self.camera, map.to_world(event.position), window.viewport_size());
             }
-            Interaction::DraggingNodes { start, origins, moved, .. } => {
-                let (dx, dy) = (p.x - start.x, p.y - start.y);
+            Interaction::DraggingNodes { start, origins, moved, guides, .. } => {
+                let (mut dx, mut dy) = (p.x - start.x, p.y - start.y);
                 if !*moved && dx.hypot(dy) * zoom < DRAG_THRESHOLD {
                     return;
                 }
                 *moved = true;
+                guides.clear();
+                // Snaps to what is on screen; ⌃ moves freely.
+                if !event.modifiers.control
+                    && let Some(held) = origins.iter().map(|(_, r)| *r).reduce(crate::camera::union)
+                {
+                    let shown = minimap::shown(self.camera, window.viewport_size());
+                    let others: Vec<Rect> = self
+                        .graph
+                        .nodes
+                        .iter()
+                        .filter(|n| !origins.iter().any(|(id, _)| *id == n.id) && crate::interaction::intersects(n.rect, shown))
+                        .map(|n| n.rect)
+                        .collect();
+                    let (sx, sy, lines) = align::snap(Rect { x: held.x + dx, y: held.y + dy, ..held }, &others, SNAP_REACH / zoom);
+                    (dx, dy) = (dx + sx, dy + sy);
+                    *guides = lines;
+                }
                 for (id, origin) in origins.iter() {
                     if let Some(node) = self.graph.nodes.iter_mut().find(|n| &n.id == id) {
                         node.rect = Rect { x: origin.x + dx, y: origin.y + dy, ..*origin };
@@ -2076,6 +2155,18 @@ impl Canvas {
             return;
         }
         let m = keys.modifiers;
+        if m.alt && m.platform && !m.shift && !m.control && !typing {
+            let how = match keys.key.as_str() {
+                "left" => Some(Align::Left),
+                "right" => Some(Align::Right),
+                "up" => Some(Align::Top),
+                "down" => Some(Align::Bottom),
+                _ => None,
+            };
+            if let Some(how) = how {
+                return self.align_selection(how, window, cx);
+            }
+        }
         if m.alt && !m.platform && !m.shift && !typing {
             if let Some(slot) = views::slot_of_key(&keys.key) {
                 if m.control { self.save_view(slot, window, cx) } else { self.go_to_view(slot, window, cx) }
@@ -2360,6 +2451,7 @@ impl Render for Canvas {
             }
         }
         let ask = self.sync_ask_button();
+        let arrange_count = self.arrange_count();
         let camera = self.camera;
         let c = style::colors(cx);
         let viewport = Bounds::new(Point::default(), window.viewport_size());
@@ -2499,6 +2591,23 @@ impl Render for Canvas {
             trip.ghost(now, self.title_spot(&trip.to, now, viewport.size)?)
         });
 
+        let guides: Vec<_> = match &self.interaction {
+            Interaction::DraggingNodes { guides, .. } => guides
+                .iter()
+                .map(|g| {
+                    let (a, b) = if g.vertical {
+                        (World { x: g.at, y: g.from }, World { x: g.at, y: g.to })
+                    } else {
+                        (World { x: g.from, y: g.at }, World { x: g.to, y: g.at })
+                    };
+                    let (a, b) = (camera.to_screen(a), camera.to_screen(b));
+                    let line = div().absolute().left(a.x).top(a.y).bg(c.color_1);
+                    if g.vertical { line.w(px(1.)).h(b.y - a.y) } else { line.h(px(1.)).w(b.x - a.x) }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+
         let marquee = match &self.interaction {
             Interaction::Marquee { start, current, .. } => {
                 let area = camera.rect_to_screen(rect_between(*start, *current));
@@ -2581,6 +2690,7 @@ impl Render for Canvas {
             ))
             .children(far_labels)
             .children(handles)
+            .children(guides)
             .children(marquee)
             .when(self.graph.nodes.is_empty(), |el| {
                 el.child(
@@ -2611,6 +2721,7 @@ impl Render for Canvas {
                                 activity: Panel { rows: self.activity.as_deref(), unseen: self.activity_unseen },
                                 inbox: inbox::Panel { items: &self.inbox, open: self.inbox_open },
                                 views: views::Panel { views: &self.views, open: self.views_open, renaming: self.renaming_view.as_ref() },
+                                arrange: (arrange_count >= 2).then_some(bottom_bar::Arrange { open: self.arrange_open, count: arrange_count }),
                             },
                             &self.thinking,
                             ask,
