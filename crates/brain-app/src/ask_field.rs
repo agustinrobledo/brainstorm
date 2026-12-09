@@ -4,7 +4,7 @@
 use crate::bottom_bar;
 use crate::canvas::Canvas;
 use crate::style::{self, Typography as _, len, radius, space, text};
-use crate::toolbar::{MENU_WIDTH, menu_heading};
+use crate::toolbar::{FIELD_WIDTH, menu_heading};
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Styled as _, Subscription, Window, div, px,
@@ -47,7 +47,7 @@ pub fn render(field: &Field, cx: &mut Context<Canvas>) -> impl IntoElement {
         }))
         .child(
             div()
-                .w(px(MENU_WIDTH))
+                .w(px(FIELD_WIDTH))
                 .flex()
                 .flex_col()
                 .p(len(space::XXS))

@@ -1,4 +1,5 @@
 use crate::canvas::Canvas;
+use crate::toolbar;
 use crate::style::{self, Typography as _, len, radius, space, text, weight};
 use brain_core::{Board, Graph, Hit, MATCH_END, MATCH_START, Node, NodeKind, Store};
 use gpui::{
@@ -101,7 +102,7 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
         )
         .child(
             div()
-                .w(px(520.))
+                .w(px(toolbar::FIELD_WIDTH))
                 .flex()
                 .flex_col()
                 .gap(len(space::XXS))
