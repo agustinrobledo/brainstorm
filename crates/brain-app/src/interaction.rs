@@ -177,6 +177,7 @@ mod tests {
             origin: Default::default(),
             cover: None,
             content: None,
+            pdf: false,
         }
     }
 

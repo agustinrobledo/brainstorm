@@ -63,6 +63,7 @@ mod tests {
             cover: None,
             origin: Default::default(),
             content: None,
+            pdf: false,
         }
     }
 

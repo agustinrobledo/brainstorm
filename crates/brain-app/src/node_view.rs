@@ -548,7 +548,7 @@ fn link_row(t: &Parts, url: &str, failed: bool, c: &Colors, cx: &mut Context<Can
     let target = OpenTarget::Url(url.to_owned());
     let id = t.node.id.clone();
     footer_row(c)
-        .when(Source::of(url) == Source::Pdf, |el| el.child(chip("PDF", c)))
+        .when(t.node.pdf || Source::of(url) == Source::Pdf, |el| el.child(chip("PDF", c)))
         .child(div().flex_1().truncate().child(host_of(url).to_owned()))
         .when(failed, |el| {
             el.child(button("retry", "Retry", None, c).on_click(cx.listener(
