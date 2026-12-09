@@ -470,6 +470,7 @@ pub const ICON_LINK: &str = "icons/link.svg";
 pub const ICON_PENCIL_SIMPLE: &str = "icons/pencil-simple.svg";
 pub const ICON_TRASH: &str = "icons/trash.svg";
 pub const ICON_CLOCK_COUNTER_CLOCKWISE: &str = "icons/clock-counter-clockwise.svg";
+pub const ICON_WARNING_CIRCLE: &str = "icons/warning-circle.svg";
 pub const ICON_PLAY: &str = "icons/play.svg";
 /// Digits of one width, so a count does not shift its neighbors as it changes.
 pub fn tabular() -> gpui::FontFeatures {
@@ -487,6 +488,7 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_CORNERS_OUT, include_bytes!("../assets/icons/corners-out.svg")),
     (ICON_MAGNIFYING_GLASS, include_bytes!("../assets/icons/magnifying-glass.svg")),
     (ICON_SUN, include_bytes!("../assets/icons/sun.svg")),
+    (ICON_WARNING_CIRCLE, include_bytes!("../assets/icons/warning-circle.svg")),
     (ICON_MOON, include_bytes!("../assets/icons/moon.svg")),
     (ICON_CIRCLE_HALF, include_bytes!("../assets/icons/circle-half.svg")),
     (ICON_CHECK, include_bytes!("../assets/icons/check.svg")),
