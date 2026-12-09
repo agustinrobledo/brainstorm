@@ -10,11 +10,12 @@ use crate::editor::{Editor, Field};
 use crate::interaction::{
     Hit, Interaction, drag_set, hit_test, marquee_hits, rect_between, resized,
 };
+use crate::inbox::{self, InboxDrag};
 use crate::kind;
 use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
-use crate::bottom_bar;
+use crate::bottom_bar::{self, Popovers};
 use crate::arrange;
 use crate::think::{self, Ask, Organize, Organizer, Question, Source, Thinker, Thought, Topic};
 use crate::top_bar;
@@ -53,6 +54,7 @@ actions!(
         PasteClipboard,
         FitAll,
         TogglePalette,
+        ToggleInbox,
         SelectAll,
         Undo,
         Redo
@@ -109,6 +111,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-v", PasteClipboard, Some(CONTEXT)),
         KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
+        KeyBinding::new("cmd-i", ToggleInbox, Some(CONTEXT)),
         KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
@@ -143,6 +146,9 @@ pub struct Canvas {
     activity: Option<Vec<Activity>>,
     /// Activity arrived since the list was last open.
     activity_unseen: bool,
+    /// What waits in the inbox, newest first.
+    inbox: Vec<Node>,
+    inbox_open: bool,
     edit_session: u64,
     selection: BTreeSet<NodeId>,
     selected_edge: Option<(NodeId, NodeId)>,
@@ -198,6 +204,7 @@ impl Canvas {
         }
         let graph = store.graph()?;
         let boards = store.boards()?;
+        let inbox = store.inbox()?;
         let mut camera = Camera::default();
         camera.fit(graph.nodes.iter().map(|n| n.rect), window.viewport_size());
         let focus = cx.focus_handle();
@@ -230,6 +237,8 @@ impl Canvas {
             fresh_timer: None,
             activity: None,
             activity_unseen: false,
+            inbox,
+            inbox_open: false,
             edit_session: 0,
             selection: BTreeSet::new(),
             selected_edge: None,
@@ -438,6 +447,7 @@ impl Canvas {
     pub fn toggle_activity(&mut self, cx: &mut Context<Self>) {
         if self.activity.take().is_none() {
             self.shortcuts_open = false;
+            self.inbox_open = false;
             self.activity_unseen = false;
             self.load_activity();
         }
@@ -450,6 +460,9 @@ impl Canvas {
         let Some(row) = self.activity.take().and_then(|rows| rows.into_iter().find(|row| row.seq == seq)) else {
             return;
         };
+        if row.board.is_inbox() {
+            return self.open_inbox(cx);
+        }
         if self.boards.iter().any(|b| b.id == row.board) {
             self.switch_board(&row.board, window, cx);
         }
@@ -459,6 +472,47 @@ impl Canvas {
         self.reveal(&ids, &[], window, cx);
         self.selection = ids.into_iter().collect();
         cx.notify();
+    }
+
+    /// Opens or closes the list of what waits for a place.
+    pub fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
+        if self.inbox_open {
+            self.inbox_open = false;
+            cx.notify();
+        } else {
+            self.open_inbox(cx);
+        }
+    }
+
+    fn open_inbox(&mut self, cx: &mut Context<Self>) {
+        self.inbox_open = true;
+        self.shortcuts_open = false;
+        self.activity = None;
+        cx.notify();
+    }
+
+    /// Puts an inbox item on the open board as one undo step and selects it.
+    /// `at` is where its center goes; without it the item takes the middle of
+    /// the view, or the nearest free spot when that is taken. The list stays
+    /// open for the next one.
+    pub fn place_inbox_item(&mut self, id: &NodeId, at: Option<World>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(size) = self.inbox.iter().find(|n| &n.id == id).map(|n| (n.rect.w, n.rect.h)) else { return };
+        let (w, h) = size;
+        let center = at.unwrap_or_else(|| self.camera.to_world(Bounds::new(Point::default(), window.viewport_size()).center()));
+        let top_left = match at {
+            Some(_) => (center.x - w / 2.0, center.y - h / 2.0),
+            None => {
+                let centered = Rect { x: center.x - w / 2.0, y: center.y - h / 2.0, w, h };
+                let occupied: Vec<Rect> = self.graph.nodes.iter().map(|n| n.rect).collect();
+                arrange::place(size, centered, &occupied)
+            }
+        };
+        let board = self.store.board().clone();
+        self.record(std::slice::from_ref(id), window, cx, |store| {
+            store.place(id, &board, top_left)?;
+            Ok(Vec::new())
+        });
+        self.adopt(vec![id.clone()], window, cx);
     }
 
     /// Replaces the snapshot with the store's, keeping whatever the user is
@@ -478,6 +532,10 @@ impl Canvas {
             && let Err(e) = self.store.active_board().and_then(|b| self.store.use_board(&b))
         {
             eprintln!("brain: finding a board: {e:#}");
+        }
+        match self.store.inbox() {
+            Ok(inbox) => self.inbox = inbox,
+            Err(e) => eprintln!("brain: loading inbox: {e:#}"),
         }
         match self.store.graph() {
             Ok(graph) => self.graph = graph,
@@ -746,6 +804,7 @@ impl Canvas {
             // The bar that opens them is hidden while the page is up.
             self.shortcuts_open = false;
             self.activity = None;
+            self.inbox_open = false;
             self.zen = if cx.reduce_motion() {
                 Zen::Open
             } else {
@@ -1073,6 +1132,11 @@ impl Canvas {
         if self.node(id).is_none()
             && let Ok(Some(node)) = self.store.node(id)
         {
+            // An inbox item has no place to fly to: its list is where it is.
+            if node.board.is_inbox() {
+                self.close_palette(window, cx);
+                return self.open_inbox(cx);
+            }
             self.switch_board(&node.board, window, cx);
         }
         if let Some(node) = self.node(id) {
@@ -1098,7 +1162,7 @@ impl Canvas {
             self.close_palette(window, cx);
         } else if self.shortcuts_open {
             self.toggle_shortcuts(cx);
-        } else if self.activity.take().is_some() {
+        } else if self.activity.take().is_some() || std::mem::take(&mut self.inbox_open) {
             cx.notify();
         } else if self.editing.is_some() {
             self.leave_editing(window, cx);
@@ -1648,12 +1712,14 @@ impl Canvas {
     pub fn toggle_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.shortcuts_open = !self.shortcuts_open;
         self.activity = None;
+        self.inbox_open = false;
         cx.notify();
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcuts_open = false;
         self.activity = None;
+        self.inbox_open = false;
         self.end_trip(cx);
         self.stop_editing(window, cx);
         self.finish_label(window, cx);
@@ -2314,6 +2380,7 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::fit_all))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::toggle_palette))
+            .on_action(cx.listener(|this, _: &ToggleInbox, _, cx| this.toggle_inbox(cx)))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.palette_move(false, cx)))
@@ -2341,6 +2408,10 @@ impl Render for Canvas {
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 let at = this.camera.to_world(window.mouse_position());
                 this.add_files(files.paths(), at, window, cx);
+            }))
+            .on_drop(cx.listener(|this, drag: &InboxDrag, window, cx| {
+                let at = this.camera.to_world(window.mouse_position());
+                this.place_inbox_item(&drag.0, Some(at), window, cx);
             }));
         root.interactivity().on_pinch(cx.listener(Self::pinch));
 
@@ -2376,8 +2447,11 @@ impl Render for Canvas {
                         .inset_0()
                         .opacity(1.0 - cover)
                         .child(bottom_bar::render(
-                            self.shortcuts_open,
-                            Panel { rows: self.activity.as_deref(), unseen: self.activity_unseen },
+                            Popovers {
+                                shortcuts: self.shortcuts_open,
+                                activity: Panel { rows: self.activity.as_deref(), unseen: self.activity_unseen },
+                                inbox: inbox::Panel { items: &self.inbox, open: self.inbox_open },
+                            },
                             &self.thinking,
                             ask,
                             camera.zoom,
