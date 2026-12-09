@@ -2451,6 +2451,7 @@ impl Render for Canvas {
             }
         }
         let ask = self.sync_ask_button();
+        let arrange_count = self.arrange_count();
         let camera = self.camera;
         let c = style::colors(cx);
         let viewport = Bounds::new(Point::default(), window.viewport_size());
@@ -2720,10 +2721,10 @@ impl Render for Canvas {
                                 activity: Panel { rows: self.activity.as_deref(), unseen: self.activity_unseen },
                                 inbox: inbox::Panel { items: &self.inbox, open: self.inbox_open },
                                 views: views::Panel { views: &self.views, open: self.views_open, renaming: self.renaming_view.as_ref() },
+                                arrange: (arrange_count >= 2).then_some(bottom_bar::Arrange { open: self.arrange_open, count: arrange_count }),
                             },
                             &self.thinking,
                             ask,
-                            (self.arrange_count() >= 2).then_some(bottom_bar::Arrange { open: self.arrange_open, count: self.arrange_count() }),
                             camera.zoom,
                             minimap::is_shown(cx),
                             viewport.size.height,
