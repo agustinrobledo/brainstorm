@@ -485,7 +485,8 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
             (cover, Some(cover + roomy(text_height, NOTE_SIZE.1)))
         }
         CardKind::Link { aspect } => {
-            let preview = key.width / aspect;
+            // A page's capture is wide; a PDF's first page is tall, and is cut to a square as a file's is.
+            let preview = (key.width / aspect).min(key.width);
             (preview, Some(roomy(preview + footer, LINK_SIZE.1)))
         }
         // No picture and no separator over the text.

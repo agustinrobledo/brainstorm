@@ -1001,6 +1001,29 @@ fn a_tweet_card_has_no_picture_and_is_as_tall_as_its_text_up_to_a_clip(cx: &mut 
 }
 
 #[gpui::test]
+fn a_link_card_keeps_a_wide_picture_whole_and_cuts_a_tall_one_to_a_square(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        id = Some(s.create_link("https://example.com/paper.pdf", None, "", Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    // Separator, the one-line title in its padding, the button row and the bottom padding.
+    let footer = 5. + (21. + 26. + 21.) + 54. + 21.;
+    let finish = |b: &mut Bench, w, h| {
+        b.other.recapture(&id).unwrap();
+        b.other.claim_capture().unwrap();
+        let shot = b.other.shot_path(&id, "png");
+        std::fs::write(&shot, png(w, h)).unwrap();
+        b.other.finish_capture(&id, Ok(Some(shot)), None, None).unwrap();
+        b.wait(450);
+    };
+    finish(&mut b, 1280, 800);
+    assert_eq!(drawn_height(&mut b, &id), 200. + footer, "a page capture keeps its shape");
+    finish(&mut b, 100, 300);
+    assert_eq!(drawn_height(&mut b, &id), 320. + footer, "a tall first page is cut to a square");
+}
+
+#[gpui::test]
 fn a_file_s_title_is_all_there_is_to_edit_and_enter_ends_the_edit(cx: &mut TestAppContext) {
     let mut id = None;
     let mut b = open(cx, |s| {
