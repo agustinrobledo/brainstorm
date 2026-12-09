@@ -3205,3 +3205,29 @@ fn clicking_save_in_the_views_list_saves_and_opens_its_name(cx: &mut TestAppCont
     let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
     assert_eq!(b.other.views(&board).unwrap().into_iter().map(|v| v.name).collect::<Vec<_>>(), vec!["Overview"]);
 }
+
+fn zoom_to(b: &mut Bench, zoom: f32) {
+    b.canvas.update(b.cx, |c, cx| {
+        c.camera = Camera { offset: at(40., 80.), zoom };
+        cx.notify();
+    });
+    b.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn far_out_groups_and_loose_cards_show_their_titles_and_close_up_they_do_not(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_group("Research", Rect { x: 0., y: 0., w: 1200., h: 800. }).unwrap();
+        s.create_note("Inside", "", Some((100., 200.))).unwrap();
+        s.create_note("Loose", "", Some((1600., 200.))).unwrap();
+    });
+    zoom_to(&mut b, 0.25);
+    let label = b.cx.debug_bounds("far-label Research").expect("the group's name is drawn far out");
+    assert!(label.size.height >= px(crate::style::text::M.line - 0.5), "it keeps its screen size: {label:?}");
+    assert!(b.cx.debug_bounds("far-label Loose").is_some(), "a card outside any group keeps its title");
+    assert!(b.cx.debug_bounds("far-label Inside").is_none(), "its group's name stands for a card inside it");
+
+    zoom_to(&mut b, 1.0);
+    assert!(b.cx.debug_bounds("far-label Research").is_none(), "close up the frame's own header shows it");
+    assert!(b.cx.debug_bounds("far-label Loose").is_none());
+}
