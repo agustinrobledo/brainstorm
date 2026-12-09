@@ -31,6 +31,11 @@ impl History {
         }
     }
 
+    /// The step an undo would take back.
+    pub fn last(&self) -> Option<&Step> {
+        self.undo.last()
+    }
+
     pub fn undo(&mut self) -> Option<&Step> {
         let step = self.undo.pop()?;
         self.redo.push(step);
