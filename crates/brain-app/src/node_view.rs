@@ -7,7 +7,7 @@ use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
 use crate::kind::{self, OpenTarget};
 use crate::style::{
-    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, TextStyle, Typography as _, len, motion, space,
+    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, ICON_WARNING_CIRCLE, TextStyle, Typography as _, len, motion, space,
     text, weight,
 };
 use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot};
@@ -428,8 +428,52 @@ fn message(frame: Div, c: &Colors) -> Div {
         .text_color(c.neutral_7)
 }
 
-fn failure(text: String, c: &Colors) -> Div {
-    div().w_full().line_clamp(3).text_center().text_color(c.error).child(text)
+/// What went wrong with a capture, said for a person: a headline, what to
+/// do about it, and the raw error only when there is no plain way to say it.
+#[derive(Debug, PartialEq)]
+pub struct Trouble {
+    pub headline: &'static str,
+    pub hint: &'static str,
+    pub detail: Option<String>,
+}
+
+/// Reads the worker's error. A link is a page, anything else a download.
+pub fn trouble(error: &str, page: bool) -> Trouble {
+    let known = |headline, hint| Trouble { headline, hint, detail: None };
+    let has = |code: &str| error.contains(code);
+    if has("ERR_NAME_NOT_RESOLVED") {
+        known("Couldn't find this site", "Check the address, or retry once you're online.")
+    } else if has("ERR_INTERNET_DISCONNECTED") || has("ERR_NETWORK_CHANGED") {
+        known("You're offline", "Retry once you're connected.")
+    } else if has("ERR_CONNECTION_REFUSED") || has("ERR_CONNECTION_RESET") || has("ERR_CONNECTION_TIMED_OUT") || has("ERR_TIMED_OUT") {
+        known("The site didn't answer", "It may be down. Retry in a while.")
+    } else if has("ERR_CERT_") || has("ERR_SSL_") {
+        known("The site's security check failed", "Its certificate isn't valid, so it wasn't opened.")
+    } else if has("no Chrome/Chromium found") {
+        known("Capturing pages needs Chrome", "Install Chrome, or set BRAIN_CHROME to a Chromium browser.")
+    } else if has("not a supported image type") || has("not a readable image") {
+        known("This link isn't an image", "Paste it as a link to keep the page instead.")
+    } else if page {
+        Trouble { headline: "Couldn't capture this page", hint: "Retry, or open it in the browser.", detail: Some(error.to_owned()) }
+    } else {
+        Trouble { headline: "Couldn't download this image", hint: "Retry, or check the link.", detail: Some(error.to_owned()) }
+    }
+}
+
+/// A calm, centered account of a failed capture. The error color is kept
+/// for the icon: the card still works and a retry often fixes it.
+fn failure(trouble: Trouble, c: &Colors) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(len(space::XXS))
+        .text_center()
+        .child(svg().path(ICON_WARNING_CIRCLE).flex_none().size(len(space::L)).mb(len(space::XXS)).text_color(c.error))
+        .child(div().text_style(text::S).font_weight(weight::MEDIUM).text_color(c.neutral_10).child(trouble.headline))
+        .child(div().w_full().line_clamp(2).text_color(c.neutral_7).child(trouble.hint))
+        .children(trouble.detail.map(|detail| div().w_full().truncate().text_color(c.neutral_6).child(detail)))
 }
 
 fn link_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
@@ -444,7 +488,7 @@ fn link_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
         Shot::Pending | Shot::Capturing => message(frame, c).child("Capturing page…"),
         // Retry sits in the footer's action row: a themed button does not fit
         // beside the message in a default-sized card.
-        Shot::Failed { error } => message(frame, c).child(failure(format!("Capture failed: {error}"), c)),
+        Shot::Failed { error } => message(frame, c).child(failure(trouble(error, true), c)),
     }
 }
 
@@ -459,7 +503,7 @@ fn image_view(shot: &Shot, captioned: bool, t: &Parts, c: &Colors, cx: &mut Cont
         Shot::Pending | Shot::Capturing => message(frame, c).child("Downloading image…"),
         Shot::Failed { error } => {
             let id = t.node.id.clone();
-            message(frame, c).child(failure(format!("Download failed: {error}"), c)).child(
+            message(frame, c).child(failure(trouble(error, false), c)).child(
                 button("retry", "Retry", None, c).on_click(cx.listener(
                     move |canvas, _, window, cx| canvas.retry_capture(&id, window, cx),
                 )),
@@ -652,5 +696,35 @@ mod tests {
         assert_eq!(host_of("https://docs.rs/gpui/latest?x=1"), "docs.rs");
         assert_eq!(host_of("http://example.com"), "example.com");
         assert_eq!(host_of("example.com#top"), "example.com");
+    }
+}
+
+#[cfg(test)]
+mod trouble_tests {
+    use super::{Trouble, trouble};
+
+    #[test]
+    fn known_chrome_errors_read_as_plain_words_without_the_code() {
+        let unresolved = trouble("page load failed: net::ERR_NAME_NOT_RESOLVED", true);
+        assert_eq!(unresolved, Trouble {
+            headline: "Couldn't find this site",
+            hint: "Check the address, or retry once you're online.",
+            detail: None,
+        });
+        assert_eq!(trouble("page load failed: net::ERR_INTERNET_DISCONNECTED", true).headline, "You're offline");
+        assert_eq!(trouble("page load failed: net::ERR_CONNECTION_TIMED_OUT", true).headline, "The site didn't answer");
+        assert_eq!(trouble("page load failed: net::ERR_CERT_DATE_INVALID", true).headline, "The site's security check failed");
+        assert_eq!(trouble("no Chrome/Chromium found; set BRAIN_CHROME", true).headline, "Capturing pages needs Chrome");
+        assert_eq!(trouble("not a supported image type", false).headline, "This link isn't an image");
+    }
+
+    #[test]
+    fn an_unknown_error_keeps_its_text_as_the_detail() {
+        assert_eq!(trouble("chrome produced no screenshot (exit status: 9)", true), Trouble {
+            headline: "Couldn't capture this page",
+            hint: "Retry, or open it in the browser.",
+            detail: Some("chrome produced no screenshot (exit status: 9)".to_owned()),
+        });
+        assert_eq!(trouble("http status 404", false).headline, "Couldn't download this image");
     }
 }
