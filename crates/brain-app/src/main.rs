@@ -1,3 +1,4 @@
+mod activity;
 mod block_editor;
 mod blocks;
 mod boards;
@@ -10,6 +11,7 @@ mod editor;
 mod history;
 mod interaction;
 mod kind;
+mod arrange;
 mod ask_field;
 mod backdrop;
 mod node_view;

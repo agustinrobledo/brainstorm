@@ -1,3 +1,4 @@
+use crate::activity::{self, Panel};
 use crate::block_editor::ImageSource;
 use crate::blocks::BlockId;
 use crate::camera::{Camera, World};
@@ -14,14 +15,15 @@ use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
 use crate::bottom_bar;
-use crate::think::{self, Ask, Source, Thinker, Thought};
+use crate::arrange;
+use crate::think::{self, Ask, Organize, Organizer, Question, Source, Thinker, Thought, Topic};
 use crate::top_bar;
 use crate::zen::{self, Exit, Zen};
 use crate::style::{self, Typography as _, len, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
-    Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
+    Activity, Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
     Store, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
@@ -37,7 +39,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 actions!(
     canvas,
@@ -47,6 +49,7 @@ actions!(
         ConnectSelected,
         GroupSelected,
         ThinkAboutSelection,
+        OrganizeByTopic,
         PasteClipboard,
         FitAll,
         TogglePalette,
@@ -65,17 +68,28 @@ const FILE_ROW_GAP: f32 = 40.0;
 /// Past this many sources the new notes sit by the selection without edges.
 const MAX_EDGE_SOURCES: usize = 4;
 const FAILURE_SHOWN: Duration = Duration::from_secs(6);
+/// Fewer loose notes than this have no topics worth finding.
+pub const MIN_LOOSE: usize = 3;
 
 /// Where a request to Claude is. Only one runs at a time.
 pub enum Thinking {
     Idle,
     /// The question menu is open.
     Choosing(crate::ask_field::Field),
-    Running { board: BoardId, anchor: Rect, sources: Vec<NodeId>, label: String },
+    /// `sources` are the cards Claude reads; `from` are the nodes the new notes link from,
+    /// which is the selected groups when only groups were selected.
+    Running { board: BoardId, anchor: Rect, sources: Vec<NodeId>, from: Vec<NodeId>, label: String },
+    /// Claude is sorting loose notes into topics on `board`.
+    Organizing { board: BoardId },
     Failed(String),
 }
 
 impl Thinking {
+    /// Whether a request to Claude is out.
+    pub fn is_running(&self) -> bool {
+        matches!(self, Thinking::Running { .. } | Thinking::Organizing { .. })
+    }
+
     /// Whether Claude is running over the card `id`.
     pub fn reads(&self, id: &NodeId) -> bool {
         matches!(self, Thinking::Running { sources, .. } if sources.contains(id))
@@ -91,6 +105,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-l", ConnectSelected, Some(CONTEXT)),
         KeyBinding::new("cmd-g", GroupSelected, Some(CONTEXT)),
         KeyBinding::new("cmd-j", ThinkAboutSelection, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-j", OrganizeByTopic, Some(CONTEXT)),
         KeyBinding::new("cmd-v", PasteClipboard, Some(CONTEXT)),
         KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
@@ -118,6 +133,16 @@ pub struct Canvas {
     cameras: HashMap<BoardId, Camera>,
     pub board_menu: Menu,
     history: History,
+    /// The newest activity row already in `history`.
+    seen_activity: i64,
+    /// Nodes Claude just made or changed, and when: each glows, then its mark is dropped.
+    fresh: HashMap<NodeId, Instant>,
+    /// Repaints while anything is fresh.
+    fresh_timer: Option<Task<()>>,
+    /// The activity list's rows, newest first, while it is open.
+    activity: Option<Vec<Activity>>,
+    /// Activity arrived since the list was last open.
+    activity_unseen: bool,
     edit_session: u64,
     selection: BTreeSet<NodeId>,
     selected_edge: Option<(NodeId, NodeId)>,
@@ -134,6 +159,7 @@ pub struct Canvas {
     shortcuts_open: bool,
     thinking: Thinking,
     thinker: Thinker,
+    organizer: Organizer,
     /// Clears `Thinking::Failed`; replaced with each failure so an old one cannot cut a new one short.
     failure_timer: Option<Task<()>>,
     ask_shown: bool,
@@ -189,6 +215,8 @@ impl Canvas {
 
         let mut this = Self {
             seen_version: store.data_version()?,
+            // Starts at the newest row: what Claude did before is not this session's to undo.
+            seen_activity: store.last_activity_seq()?,
             store,
             graph,
             raised: Vec::new(),
@@ -198,6 +226,10 @@ impl Canvas {
             cameras: HashMap::new(),
             board_menu: Menu::Closed,
             history: History::default(),
+            fresh: HashMap::new(),
+            fresh_timer: None,
+            activity: None,
+            activity_unseen: false,
             edit_session: 0,
             selection: BTreeSet::new(),
             selected_edge: None,
@@ -215,6 +247,7 @@ impl Canvas {
             ask_shown: false,
             ask_appearance: 0,
             thinker: Arc::new(think::claude),
+            organizer: Arc::new(think::organize),
             failure_timer: None,
             capture_running: Arc::new(AtomicBool::new(false)),
             focus,
@@ -328,6 +361,7 @@ impl Canvas {
             Ok(version) if version != self.seen_version => {
                 self.seen_version = version;
                 self.reload(window, cx);
+                self.absorb_activity(window, cx);
             }
             Ok(_) => {}
             Err(e) => eprintln!("brain: reading data_version: {e:#}"),
@@ -335,6 +369,92 @@ impl Canvas {
         // Checked on every tick, not only on change: a link queued while the
         // previous worker was exiting would otherwise wait forever.
         self.ensure_capture();
+    }
+
+    /// Takes in what Claude did since the last look: each change becomes an
+    /// undo step, in the order it happened, and the nodes it left glow.
+    fn absorb_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = match self.store.activity_after(self.seen_activity) {
+            Ok(rows) => rows,
+            Err(e) => return eprintln!("brain: reading activity: {e:#}"),
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        for row in rows {
+            self.seen_activity = row.seq;
+            self.fresh.extend(row.after.present().into_iter().map(|id| (id, now)));
+            self.history.push(Step { before: row.before, after: row.after, board: row.board, typing: None });
+        }
+        if self.fresh_timer.is_none() {
+            self.fresh_timer = Some(cx.spawn_in(window, async move |this, cx| {
+                while let Ok(Some(wait)) = this.update_in(cx, |this, _, cx| this.fresh_step(cx)) {
+                    cx.background_executor().timer(wait).await;
+                }
+            }));
+        }
+        match self.activity {
+            Some(_) => self.load_activity(),
+            None => self.activity_unseen = true,
+        }
+        cx.notify();
+    }
+
+    /// Drops the marks whose glow is over and repaints the rest. Returns how
+    /// long until the glow next changes, or `None` once nothing is fresh.
+    fn fresh_step(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        let now = cx.background_executor().now();
+        let still = cx.reduce_motion();
+        let age = |at: &Instant| now.saturating_duration_since(*at);
+        self.fresh.retain(|_, at| activity::glow(age(at), still).is_some());
+        cx.notify();
+        let wait = self.fresh.values().map(|at| activity::steady(age(at), still).unwrap_or(GLIDE_FRAME)).min();
+        if wait.is_none() {
+            self.fresh_timer = None;
+        }
+        wait
+    }
+
+    /// How strongly `id` glows as fresh, 0 when it is not.
+    fn freshness(&self, id: &NodeId, cx: &App) -> f32 {
+        let now = cx.background_executor().now();
+        let glow = |at: &Instant| activity::glow(now.saturating_duration_since(*at), cx.reduce_motion());
+        self.fresh.get(id).and_then(glow).unwrap_or(0.0)
+    }
+
+    fn load_activity(&mut self) {
+        self.activity = Some(self.store.recent_activity(activity::SHOWN).unwrap_or_else(|e| {
+            eprintln!("brain: reading activity: {e:#}");
+            Vec::new()
+        }));
+    }
+
+    /// Opens the list of what Claude changed, or closes it.
+    pub fn toggle_activity(&mut self, cx: &mut Context<Self>) {
+        if self.activity.take().is_none() {
+            self.shortcuts_open = false;
+            self.activity_unseen = false;
+            self.load_activity();
+        }
+        cx.notify();
+    }
+
+    /// A row of the list was pressed: goes to its board, selects the nodes the
+    /// change left that are still there, and brings them into view.
+    pub fn show_activity(&mut self, seq: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.activity.take().and_then(|rows| rows.into_iter().find(|row| row.seq == seq)) else {
+            return;
+        };
+        if self.boards.iter().any(|b| b.id == row.board) {
+            self.switch_board(&row.board, window, cx);
+        }
+        let ids: Vec<NodeId> = row.after.present().into_iter().filter(|id| self.node(id).is_some()).collect();
+        self.selected_edge = None;
+        self.raise(&ids);
+        self.reveal(&ids, &[], window, cx);
+        self.selection = ids.into_iter().collect();
+        cx.notify();
     }
 
     /// Replaces the snapshot with the store's, keeping whatever the user is
@@ -430,6 +550,8 @@ impl Canvas {
         cx: &mut Context<Self>,
         write: impl FnOnce(&Store) -> Result<Vec<NodeId>>,
     ) -> Vec<NodeId> {
+        // What Claude did up to now happened before this write: it goes under it.
+        self.absorb_activity(window, cx);
         let before = self.store.snapshot(ids);
         let created = write(&self.store).unwrap_or_else(|e| {
             eprintln!("brain: {e:#}");
@@ -619,6 +741,7 @@ impl Canvas {
         if note {
             // The bar that opens them is hidden while the page is up.
             self.shortcuts_open = false;
+            self.activity = None;
             self.zen = if cx.reduce_motion() {
                 Zen::Open
             } else {
@@ -971,6 +1094,8 @@ impl Canvas {
             self.close_palette(window, cx);
         } else if self.shortcuts_open {
             self.toggle_shortcuts(cx);
+        } else if self.activity.take().is_some() {
+            cx.notify();
         } else if self.editing.is_some() {
             self.leave_editing(window, cx);
         } else {
@@ -1053,6 +1178,109 @@ impl Canvas {
         self.toggle_ask_field(window, cx);
     }
 
+    /// The notes organizing would work on: the loose notes of the selection, or
+    /// every loose note on the board when nothing is selected. A note is loose
+    /// when no group frames it.
+    fn loose_notes(&self) -> Vec<&Node> {
+        let nodes = &self.graph.nodes;
+        nodes
+            .iter()
+            .filter(|n| n.kind != NodeKind::Group)
+            .filter(|n| self.selection.is_empty() || self.selection.contains(&n.id))
+            .filter(|n| !nodes.iter().any(|g| g.frames(n)))
+            .collect()
+    }
+
+    /// Whether the ask field offers to organize.
+    pub fn can_organize(&self) -> bool {
+        self.loose_notes().len() >= MIN_LOOSE
+    }
+
+    fn organize_by_topic(&mut self, _: &OrganizeByTopic, window: &mut Window, cx: &mut Context<Self>) {
+        self.organize(window, cx);
+    }
+
+    /// Asks Claude to sort the loose notes in scope into topics; the answer lands in `organized`.
+    pub fn organize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() || self.thinking.is_running() {
+            return;
+        }
+        self.close_ask_field(window, cx);
+        if self.typing_in_field() {
+            return;
+        }
+        let loose = self.loose_notes();
+        if loose.len() < MIN_LOOSE {
+            return self.fail("Nothing loose to organize".into(), window, cx);
+        }
+        let ids: Vec<NodeId> = loose.iter().map(|n| n.id.clone()).collect();
+        let request = Organize { notes: loose.iter().map(|n| source_of(n)).collect() };
+        self.thinking = Thinking::Organizing { board: self.store.board().clone() };
+        self.failure_timer = None;
+        let organizer = self.organizer.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = cx.background_executor().spawn(async move { organizer(&request) }).await;
+            this.update_in(cx, |this, window, cx| this.organized(answer, ids, window, cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// What Claude found: the notes of each topic moved into a new group, all as one undo step.
+    /// Nothing happens when the user has left the board meanwhile.
+    fn organized(&mut self, answer: Result<Vec<Topic>>, ids: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
+        let Thinking::Organizing { board } = std::mem::replace(&mut self.thinking, Thinking::Idle) else { return };
+        cx.notify();
+        if &board != self.store.board() {
+            return;
+        }
+        let topics = match answer {
+            Ok(topics) => topics,
+            Err(e) => {
+                let message = format!("{e:#}").lines().next().unwrap_or_default().to_owned();
+                return self.fail(message, window, cx);
+            }
+        };
+        // Notes the user deleted while Claude ran are gone from their topics.
+        let topics: Vec<(String, Vec<&Node>)> = topics
+            .into_iter()
+            .map(|t| (t.title, t.notes.iter().filter_map(|&i| self.node(ids.get(i)?)).collect::<Vec<_>>()))
+            .filter(|(_, notes)| notes.len() >= 2)
+            .collect();
+        if topics.is_empty() {
+            return self.fail("Claude found no topics".into(), window, cx);
+        }
+        let moved: Vec<NodeId> = topics.iter().flat_map(|(_, notes)| notes.iter().map(|n| n.id.clone())).collect();
+        let stationary: Vec<Rect> =
+            self.graph.nodes.iter().filter(|n| !moved.contains(&n.id)).map(|n| n.rect).collect();
+        let current: Vec<Vec<Rect>> = topics.iter().map(|(_, notes)| notes.iter().map(|n| n.rect).collect()).collect();
+        let arranged = arrange::arrange(&current, &stationary);
+        let titles: Vec<String> = topics.iter().map(|(title, _)| title.clone()).collect();
+        let note_ids: Vec<Vec<NodeId>> =
+            topics.iter().map(|(_, notes)| notes.iter().map(|n| n.id.clone()).collect()).collect();
+        let created = self.record(&moved, window, cx, |store| {
+            for (ids, rects) in note_ids.iter().zip(&arranged.notes) {
+                for (id, &rect) in ids.iter().zip(rects) {
+                    store.set_rect(id, rect)?;
+                }
+            }
+            let mut groups = Vec::new();
+            for (title, &rect) in titles.iter().zip(&arranged.groups) {
+                let group = store.create_group(title, rect)?;
+                store.set_origin(&group.id, Origin::Claude)?;
+                groups.push(group.id);
+            }
+            Ok(groups)
+        });
+        if created.is_empty() {
+            return;
+        }
+        let topics = if created.len() == 1 { "topic" } else { "topics" };
+        self.log_last_step(&format!("Organized {} notes into {} {topics}", moved.len(), created.len()));
+        self.adopt(created.clone(), window, cx);
+        self.reveal(&[], &created, window, cx);
+    }
+
     /// Opens the question menu over a non-empty selection; a second call closes it.
     /// Does nothing while a request is running or another field has the keyboard,
     /// and with nothing selected.
@@ -1063,7 +1291,7 @@ impl Canvas {
         if self.editing.is_some()
             || self.typing_in_field()
             || self.selection.is_empty()
-            || matches!(self.thinking, Thinking::Running { .. })
+            || self.thinking.is_running()
         {
             return;
         }
@@ -1080,13 +1308,12 @@ impl Canvas {
         }
     }
 
-    /// Enter in the question field: asks what was typed, if anything.
+    /// Enter in the question field: asks what was typed, or summarizes when nothing was.
     pub fn ask_typed_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Thinking::Choosing(field) = &self.thinking else { return };
         let text = field.input.read(cx).value().trim().to_owned();
-        if !text.is_empty() {
-            self.think(text, window, cx);
-        }
+        let question = if text.is_empty() { Question::Summary } else { Question::Free(text) };
+        self.think(question, window, cx);
     }
 
     /// The notes linked to `sources`, either way round, on this board: what an
@@ -1110,7 +1337,8 @@ impl Canvas {
     }
 
     /// Asks `question` about the selection in the background; the answer lands in `thought`.
-    pub fn think(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// When only groups are selected they are the subject: the notes link from them.
+    pub fn think(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.thinking, Thinking::Choosing(_)) {
             return;
         }
@@ -1118,14 +1346,27 @@ impl Canvas {
         let ids = drag_set(&self.graph.nodes, &self.selection);
         let sources: Vec<&Node> =
             self.graph.nodes.iter().filter(|n| ids.contains(&n.id) && n.kind != NodeKind::Group).collect();
-        let selected: Vec<Rect> =
-            self.graph.nodes.iter().filter(|n| self.selection.contains(&n.id)).map(|n| n.rect).collect();
-        let Some(anchor) = group_rect_around(&selected).filter(|_| !sources.is_empty()) else {
+        let selected: Vec<&Node> = self.graph.nodes.iter().filter(|n| self.selection.contains(&n.id)).collect();
+        let only_groups = !selected.is_empty() && selected.iter().all(|n| n.kind == NodeKind::Group);
+        if sources.is_empty() {
+            if only_groups {
+                self.fail("This group is empty".into(), window, cx);
+            }
             return cx.notify();
+        }
+        let rects: Vec<Rect> = selected.iter().map(|n| n.rect).collect();
+        // Selected groups are already frames; padding them again would push the notes away.
+        let anchor = if only_groups { rects.iter().copied().reduce(crate::camera::union) } else { group_rect_around(&rects) };
+        let Some(anchor) = anchor else { return cx.notify() };
+        let (groups, from) = if only_groups {
+            (selected.iter().map(|n| n.title.clone()).collect(), selected.iter().map(|n| n.id.clone()).collect())
+        } else {
+            (Vec::new(), sources.iter().map(|n| n.id.clone()).collect())
         };
-        let label = think::edge_label(&question);
+        let label = question.label();
         let ask = Ask {
             question,
+            groups,
             context: self.context_of(&sources),
             sources: sources.iter().map(|n| source_of(n)).collect(),
         };
@@ -1133,6 +1374,7 @@ impl Canvas {
             board: self.store.board().clone(),
             anchor,
             sources: sources.iter().map(|n| n.id.clone()).collect(),
+            from,
             label,
         };
         let thinker = self.thinker.clone();
@@ -1147,29 +1389,34 @@ impl Canvas {
     /// What Claude said: new notes beside the selection as one undo step, or a
     /// message in the bottom bar.
     fn thought(&mut self, answer: Result<Vec<Thought>>, window: &mut Window, cx: &mut Context<Self>) {
-        let Thinking::Running { board, anchor, sources, label } =
+        let Thinking::Running { board, anchor, from, label, .. } =
             std::mem::replace(&mut self.thinking, Thinking::Idle)
         else {
             return;
         };
         let placed = answer.and_then(|thoughts| {
-            let sizes = thought_sizes(&thoughts, sources.len(), window, cx);
-            let anchor = clear_of_label(anchor, &label, sources.len(), window, cx);
+            let sizes = thought_sizes(&thoughts, from.len(), window, cx);
+            let anchor = clear_of_label(anchor, &label, from.len(), window, cx);
             if &board == self.store.board() {
                 let mut error = None;
-                let created = self.record(&sources, window, cx, |store| {
-                    place(store, anchor, &thoughts, &sizes, &sources, &label).inspect_err(|e| error = Some(format!("{e:#}")))
+                let created = self.record(&from, window, cx, |store| {
+                    place(store, anchor, &thoughts, &sizes, &from, &label).inspect_err(|e| error = Some(format!("{e:#}")))
                         .or(Ok(Vec::new()))
                 });
                 return match error {
                     Some(e) => Err(anyhow::anyhow!(e)),
-                    None => Ok(created),
+                    None => {
+                        if !created.is_empty() {
+                            self.log_last_step(&format!("Answered “{label}”"));
+                        }
+                        Ok(created)
+                    }
                 };
             }
             // The user left the board meanwhile: write there so nothing is lost.
             let mut store = Store::open(self.store.dir())?;
             store.use_board(&board)?;
-            place(&store, anchor, &thoughts, &sizes, &sources, &label)?;
+            place(&store, anchor, &thoughts, &sizes, &from, &label)?;
             Ok(Vec::new())
         });
         match placed {
@@ -1177,20 +1424,35 @@ impl Canvas {
             Ok(created) => {
                 let new_notes = created.clone();
                 self.adopt(created, window, cx);
-                self.reveal(&sources, &new_notes, window, cx);
+                self.reveal(&from, &new_notes, window, cx);
             }
             Err(e) => {
                 let message = format!("{e:#}").lines().next().unwrap_or_default().to_owned();
-                self.thinking = Thinking::Failed(message);
-                self.failure_timer = Some(self.after(FAILURE_SHOWN, window, cx, |this, _, cx| {
-                    if matches!(this.thinking, Thinking::Failed(_)) {
-                        this.thinking = Thinking::Idle;
-                        cx.notify();
-                    }
-                }));
+                self.fail(message, window, cx);
             }
         }
         cx.notify();
+    }
+
+    /// Shows `message` in the bottom bar for a few seconds.
+    fn fail(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.thinking = Thinking::Failed(message);
+        self.failure_timer = Some(self.after(FAILURE_SHOWN, window, cx, |this, _, cx| {
+            if matches!(this.thinking, Thinking::Failed(_)) {
+                this.thinking = Thinking::Idle;
+                cx.notify();
+            }
+        }));
+    }
+
+    /// Logs the step `record` just pushed as Claude's. It is in `history`
+    /// already, so `absorb_activity` must not take it in again.
+    fn log_last_step(&mut self, summary: &str) {
+        let Some(step) = self.history.last() else { return };
+        match self.store.log_activity(&step.board, summary, &step.before, &step.after) {
+            Ok(seq) => self.seen_activity = seq,
+            Err(e) => eprintln!("brain: logging activity: {e:#}"),
+        }
     }
 
     /// Brings the sources and the notes made from them into view, gliding
@@ -1381,11 +1643,13 @@ impl Canvas {
 
     pub fn toggle_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.shortcuts_open = !self.shortcuts_open;
+        self.activity = None;
         cx.notify();
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcuts_open = false;
+        self.activity = None;
         self.end_trip(cx);
         self.stop_editing(window, cx);
         self.finish_label(window, cx);
@@ -1952,6 +2216,7 @@ impl Render for Canvas {
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
                 dimmed: spotlight.as_ref().is_some_and(|s| !s.contains(&node.id)),
                 reading: self.thinking.reads(&node.id),
+                fresh: self.freshness(&node.id, cx),
             };
             let editor = in_card.filter(|e| e.id == node.id);
             cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));
@@ -1969,7 +2234,7 @@ impl Render for Canvas {
             let look = zen::Look { ring: self.page_ring(&editor.id, look.ring), ..look };
             // The card as the canvas draws it, laid on the sheet while it is near the card.
             let face = zen::shows_face(look.openness).then(|| {
-                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false };
+                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false, fresh: 0.0 };
                 let at = Bounds::new(point(px(0.), px(0.)), card.size);
                 node_view::render(node, at, chrome, None, &self.layouts[&node.id].1, cx)
             });
@@ -2039,6 +2304,7 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::connect_selected))
             .on_action(cx.listener(Self::group_selected))
             .on_action(cx.listener(Self::think_about_selection))
+            .on_action(cx.listener(Self::organize_by_topic))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::fit_all))
             .on_action(cx.listener(Self::select_all))
@@ -2106,6 +2372,7 @@ impl Render for Canvas {
                         .opacity(1.0 - cover)
                         .child(bottom_bar::render(
                             self.shortcuts_open,
+                            Panel { rows: self.activity.as_deref(), unseen: self.activity_unseen },
                             &self.thinking,
                             ask,
                             camera.zoom,
@@ -2139,7 +2406,7 @@ impl Render for Canvas {
             .children(self.palette.as_ref().map(|p| palette::render(p, cx)))
             .children(crate::boards::overlay(self, cx))
             .children(match &self.thinking {
-                Thinking::Choosing(field) => Some(crate::ask_field::render(field, cx)),
+                Thinking::Choosing(field) => Some(crate::ask_field::render(field, self.can_organize(), cx)),
                 _ => None,
             })
     }
