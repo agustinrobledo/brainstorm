@@ -20,12 +20,15 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 - Drag a node's bottom-right corner to resize its width. Height follows the text, up to a cap, and a faded last line marks a clipped note.
 - Drag the dot on a node's right edge onto another node to connect them. Cmd+L connects two selected nodes.
 - Cmd+V with a URL creates a link node. Headless Chrome captures a screenshot of the page and the title is fetched.
+- A link also saves the readable text of its page, so Cmd+K finds words that only the page has and Claude can read it. YouTube links show the video's thumbnail with a play button, tweets show their text, and PDF links and files get a thumbnail and are searched by their text.
 - Cmd+V with an image creates an image node. So does Cmd+V with an image URL, which downloads in the background. Drop an image file on the canvas to add it.
 - Drop any other file to add a file node. It points at the file and is never copied. A Quick Look thumbnail is the preview. Cmd-click opens a link in the browser and a file or image in its default app.
 - A note body supports checklists and code. `- [ ]` items draw checkboxes you click to toggle, with progress next to the title. Fenced blocks draw as code.
 - Cmd+G groups the selected nodes in a titled frame. Drag the header to move the frame and everything inside it. Deleting a group keeps its contents.
 - Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything.
 - Cmd+K searches every board: all words must match the start of a word, accents aside, and titles rank first. Enter jumps to the node, opening its board.
+- The Inbox at the bottom left holds what has no place yet, shared by every board, and Cmd+I opens it. Press an item to put it at the center of the open board, or drag it to where it should go. Cmd+Z takes it back.
+- Ctrl+Option+Space opens a small capture window from any app, even with the canvas closed. Type a note or paste a link and press Enter to drop it in the Inbox, Shift+Enter for a new line, Esc to cancel. The app stays running without a window, and its Dock icon opens the canvas again. The key is skipped, with a note in the log, when another app holds it.
 - Backspace deletes the selection. Cmd+Z undoes what you did in this window (moves, edits, deletes, connections, pastes), Cmd+Shift+Z redoes it. Changes Claude makes are not undone.
 - Boards: the menu at the top left switches, creates, renames and deletes boards. Cmd+1 to Cmd+9 open the boards in order. Each node lives on one board, and connections stay inside a board.
 - Click a connection to pick it: Backspace removes it, Enter or a double-click labels it.
@@ -40,7 +43,7 @@ claude mcp add brainstorm -s user -- "$PWD/target/release/brain-mcp"
 
 If you registered it as `secondbrain` before the rename, remove that entry first with `claude mcp remove secondbrain -s user`.
 
-Claude can add notes, links, images (by URL or local path) and files, group nodes, list and create boards, and search every board. It writes to the board you have open unless it names another. Notes written by Claude can hold code blocks and checklists.
+Claude can add notes, links, images (by URL or local path) and files, group nodes, list and create boards, and search every board. It writes to the board you have open unless it names another, or leaves a node in the `inbox` when it is not clear where it belongs. Notes written by Claude can hold code blocks and checklists.
 
 See `crates/brain-mcp/README.md` for the tools and the Claude Desktop config. Changes Claude makes appear on the open canvas within half a second.
 
