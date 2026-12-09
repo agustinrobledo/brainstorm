@@ -23,7 +23,7 @@ pub struct Store {
 }
 
 /// Bumped with every schema change; `migrate` walks a database up to it.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// The name of the board that takes the nodes of a database from before boards.
 pub const FIRST_BOARD: &str = "Brainstorm";
@@ -69,9 +69,34 @@ fn nodes_ddl(name: &str) -> String {
     )
 }
 
-const NODE_COLUMNS: [&str; 19] = [
+fn nodes_v6_ddl(name: &str) -> String {
+    format!(
+        "CREATE TABLE {name} (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('note','link','image','file','group')),
+    board TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    title_is_placeholder INTEGER NOT NULL DEFAULT 0,
+    body TEXT NOT NULL DEFAULT '',
+    source TEXT,
+    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+    shot_state TEXT CHECK (shot_state IN ('pending','capturing','ready','failed','no_picture')),
+    shot_detail TEXT,
+    shot_claimed_at INTEGER,
+    aspect REAL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    cover TEXT,
+    origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user','claude')),
+    content TEXT
+);"
+    )
+}
+
+const NODE_COLUMNS: [&str; 20] = [
     "id", "kind", "board", "title", "title_is_placeholder", "body", "source", "x", "y", "w", "h",
     "shot_state", "shot_detail", "shot_claimed_at", "aspect", "created_at", "updated_at", "cover", "origin",
+    "content",
 ];
 
 const EDGES_DDL: &str = "
@@ -85,20 +110,20 @@ CREATE TABLE IF NOT EXISTS edges (
 
 const FTS_DDL: &str = "
 CREATE VIRTUAL TABLE nodes_fts USING fts5(
-    id UNINDEXED, title, body, source,
+    id UNINDEXED, title, body, source, content,
     tokenize = 'unicode61 remove_diacritics 2'
 );
 CREATE TRIGGER nodes_fts_insert AFTER INSERT ON nodes BEGIN
-    INSERT INTO nodes_fts (id, title, body, source)
-        VALUES (new.id, new.title, new.body, COALESCE(new.source, ''));
+    INSERT INTO nodes_fts (id, title, body, source, content)
+        VALUES (new.id, new.title, new.body, COALESCE(new.source, ''), COALESCE(new.content, ''));
 END;
 CREATE TRIGGER nodes_fts_delete AFTER DELETE ON nodes BEGIN
     DELETE FROM nodes_fts WHERE id = old.id;
 END;
-CREATE TRIGGER nodes_fts_update AFTER UPDATE OF title, body, source ON nodes BEGIN
+CREATE TRIGGER nodes_fts_update AFTER UPDATE OF title, body, source, content ON nodes BEGIN
     DELETE FROM nodes_fts WHERE id = old.id;
-    INSERT INTO nodes_fts (id, title, body, source)
-        VALUES (new.id, new.title, new.body, COALESCE(new.source, ''));
+    INSERT INTO nodes_fts (id, title, body, source, content)
+        VALUES (new.id, new.title, new.body, COALESCE(new.source, ''), COALESCE(new.content, ''));
 END;
 ";
 
@@ -134,6 +159,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
         if at < 5 {
             migrate_to_v5(&tx)?;
+        }
+        if at < 6 {
+            migrate_to_v6(&tx)?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(tx.commit()?)
@@ -180,7 +208,7 @@ fn migrate_to_v2(tx: &Transaction) -> Result<()> {
 
     // The columns a v1 table has: every one but those later versions added.
     let columns =
-        NODE_COLUMNS.iter().filter(|c| !["board", "cover", "origin"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
+        NODE_COLUMNS.iter().filter(|c| !["board", "cover", "origin", "content"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
     tx.execute_batch(&nodes_ddl("nodes_new"))?;
     tx.execute(&format!("INSERT INTO nodes_new (board, {columns}) SELECT ?1, {columns} FROM nodes"), [&first.0])?;
     tx.execute_batch(
@@ -188,8 +216,6 @@ fn migrate_to_v2(tx: &Transaction) -> Result<()> {
          CREATE INDEX nodes_by_board ON nodes (board);
          ALTER TABLE edges ADD COLUMN mention INTEGER NOT NULL DEFAULT 0;",
     )?;
-    tx.execute_batch(FTS_DDL)?;
-    tx.execute_batch("INSERT INTO nodes_fts (id, title, body, source) SELECT id, title, body, COALESCE(source, '') FROM nodes")?;
     Ok(())
 }
 
@@ -216,6 +242,27 @@ fn migrate_to_v5(tx: &Transaction) -> Result<()> {
             before TEXT NOT NULL,
             after TEXT NOT NULL
         );",
+    )?;
+    Ok(())
+}
+
+/// The readable text of what a link or PDF points at, and a shot state for
+/// links with no picture. SQLite cannot widen a CHECK, so `nodes` is rebuilt,
+/// and a full-text table cannot gain a column, so the index is too. Earlier
+/// versions did not build it: this is the one place it is made.
+fn migrate_to_v6(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("DROP TABLE IF EXISTS nodes_fts;")?;
+    tx.execute_batch(&nodes_v6_ddl("nodes_new"))?;
+    let columns = NODE_COLUMNS.iter().filter(|c| **c != "content").copied().collect::<Vec<_>>().join(", ");
+    tx.execute_batch(&format!(
+        "INSERT INTO nodes_new ({columns}) SELECT {columns} FROM nodes;
+         DROP TABLE nodes; ALTER TABLE nodes_new RENAME TO nodes;
+         CREATE INDEX nodes_by_board ON nodes (board);"
+    ))?;
+    tx.execute_batch(FTS_DDL)?;
+    tx.execute_batch(
+        "INSERT INTO nodes_fts (id, title, body, source, content) \
+         SELECT id, title, body, COALESCE(source, ''), COALESCE(content, '') FROM nodes",
     )?;
     Ok(())
 }
@@ -507,7 +554,7 @@ impl Store {
             .optional()?)
     }
 
-    /// Nodes on every board whose title, body, url or path holds every word of
+    /// Nodes on every board whose title, body, url, path or page text holds every word of
     /// `query`, the best first. A word matches the start of a word in the text,
     /// accents aside. Text that only holds a word inside a longer one ("brain"
     /// in "secondbrain") comes after the word matches.
@@ -522,7 +569,7 @@ impl Store {
         }
         let mut stmt = self.conn.prepare(
             "SELECT id, snippet(nodes_fts, -1, char(2), char(3), '…', 12) FROM nodes_fts \
-             WHERE nodes_fts MATCH ?1 ORDER BY bm25(nodes_fts, 0.0, 10.0, 1.0, 2.0) LIMIT ?2",
+             WHERE nodes_fts MATCH ?1 ORDER BY bm25(nodes_fts, 0.0, 10.0, 1.0, 2.0, 1.0) LIMIT ?2",
         )?;
         let ranked: Vec<(String, String)> = stmt
             .query_map(params![terms.join(" "), limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -982,28 +1029,34 @@ impl Store {
             .transpose()
     }
 
-    /// `title` replaces the placeholder (the host) only if the user has not renamed it.
+    /// `Ok(None)` is a capture that has no picture to show: the node ends
+    /// `NoPicture`. `title` replaces the placeholder (the host) only if the
+    /// user has not renamed it. `content` replaces the readable text only when
+    /// there is some, so a retry that finds none keeps what an earlier one read.
     pub fn finish_capture(
         &self,
         id: &NodeId,
-        result: std::result::Result<PathBuf, String>,
+        result: std::result::Result<Option<PathBuf>, String>,
         title: Option<&str>,
+        content: Option<&str>,
     ) -> Result<()> {
-        let shot = result.and_then(|path| {
+        let shot = result.and_then(|picture| {
+            let Some(path) = picture else { return Ok(None) };
             let aspect = imagesize::size(&path).ok().and_then(aspect_of);
-            aspect.map(|a| (path, a)).ok_or_else(|| "not a readable image".to_owned())
+            aspect.map(|a| Some((path, a))).ok_or_else(|| "not a readable image".to_owned())
         });
         let (state, detail, aspect) = match shot {
-            Ok((p, aspect)) => ("ready", p.to_string_lossy().into_owned(), Some(aspect)),
-            Err(e) => ("failed", e, None),
+            Ok(Some((p, aspect))) => ("ready", Some(p.to_string_lossy().into_owned()), Some(aspect)),
+            Ok(None) => ("no_picture", None, None),
+            Err(e) => ("failed", Some(e), None),
         };
         self.conn.execute(
             "UPDATE nodes SET shot_state = ?2, shot_detail = ?3, aspect = ?6, shot_claimed_at = NULL, \
-             updated_at = ?5, \
+             updated_at = ?5, content = COALESCE(?7, content), \
              title = CASE WHEN title_is_placeholder AND ?4 IS NOT NULL THEN ?4 ELSE title END, \
              title_is_placeholder = title_is_placeholder AND ?4 IS NULL \
              WHERE id = ?1 AND shot_state = 'capturing'",
-            params![id.0, state, detail, title, now(), aspect],
+            params![id.0, state, detail, title, now(), aspect, content],
         )?;
         Ok(())
     }
@@ -1032,7 +1085,7 @@ impl Store {
 }
 
 const SELECT_NODE: &str = "SELECT id, kind, title, body, source, x, y, w, h, shot_state, shot_detail, \
-                           aspect, created_at, updated_at, board, cover, origin FROM nodes";
+                           aspect, created_at, updated_at, board, cover, origin, content FROM nodes";
 
 fn row_to_edge(r: &Row) -> rusqlite::Result<Edge> {
     Ok(Edge { from: NodeId(r.get(0)?), to: NodeId(r.get(1)?), label: r.get(2)?, mention: r.get(3)? })
@@ -1065,6 +1118,7 @@ fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
             "claude" => Origin::Claude,
             _ => Origin::User,
         },
+        content: r.get(17)?,
     })
 }
 
@@ -1079,6 +1133,7 @@ fn shot_of(r: &Row) -> rusqlite::Result<Shot> {
             return Err(rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, error));
         }
         (Some("failed"), detail, _) => Shot::Failed { error: detail.unwrap_or_default() },
+        (Some("no_picture"), ..) => Shot::NoPicture,
         (Some("capturing"), ..) => Shot::Capturing,
         _ => Shot::Pending,
     })
@@ -1192,7 +1247,7 @@ mod tests {
         assert_eq!(other.claim_capture().unwrap(), None);
         let png = d.path().join("page.png");
         std::fs::write(&png, crate::test_support::png(1280, 800)).unwrap();
-        s.finish_capture(&link.id, Ok(png.clone()), Some("Example Domain")).unwrap();
+        s.finish_capture(&link.id, Ok(Some(png.clone())), Some("Example Domain"), None).unwrap();
         let n = other.node(&link.id).unwrap().unwrap();
         assert_eq!(n.title, "Example Domain");
         assert_eq!(n.kind, NodeKind::Link { url: "https://example.com/page".into(), shot: Shot::Ready { path: png, aspect: 1.6 } });
@@ -1272,6 +1327,64 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
     }
 
     #[test]
+    fn a_v5_database_gains_page_text_and_the_no_picture_state_and_keeps_its_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw = Connection::open(dir.path().join("brain.db")).unwrap();
+        raw.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        let tx = raw.transaction().unwrap();
+        for step in [migrate_to_v1, migrate_to_v2, migrate_to_v3, migrate_to_v4, migrate_to_v5] {
+            step(&tx).unwrap();
+        }
+        tx.execute_batch(
+            "CREATE VIRTUAL TABLE nodes_fts USING fts5(id UNINDEXED, title, body, source);
+             INSERT INTO nodes (id, kind, board, title, body, source, x, y, w, h, shot_state, shot_detail, aspect, created_at, updated_at)
+                 VALUES ('l1', 'link', (SELECT id FROM boards), 'Docs', 'my annotation', 'https://docs.rs/gpui', 0, 0, 320, 260, 'ready', '/shots/l1.png', 1.6, 1, 1);
+             INSERT INTO nodes_fts (id, title, body, source) VALUES ('l1', 'Docs', 'my annotation', 'https://docs.rs/gpui');
+             PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(raw);
+
+        let s = Store::open(dir.path()).unwrap();
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+        let link = s.node(&NodeId("l1".into())).unwrap().unwrap();
+        assert_eq!(link.content, None);
+        assert_eq!(link.kind, NodeKind::Link { url: "https://docs.rs/gpui".into(), shot: Shot::Ready { path: "/shots/l1.png".into(), aspect: 1.6 } });
+        assert_eq!(s.search("annotation", 5).unwrap()[0].node.id, link.id, "the old index was rebuilt");
+
+        s.recapture(&link.id).unwrap();
+        s.claim_capture().unwrap();
+        s.finish_capture(&link.id, Ok(None), None, Some("ownership and borrowing")).unwrap();
+        let link = s.node(&link.id).unwrap().unwrap();
+        assert_eq!(link.kind, NodeKind::Link { url: "https://docs.rs/gpui".into(), shot: Shot::NoPicture });
+        assert_eq!(s.search("borrowing", 5).unwrap()[0].node.id, link.id);
+    }
+
+    #[test]
+    fn page_text_is_searched_snapshotted_and_kept_by_a_retry_that_finds_none() {
+        let (_d, s) = store();
+        let link = s.create_link("https://example.com/post", Some("Post"), "", None).unwrap();
+        s.claim_capture().unwrap();
+        s.finish_capture(&link.id, Err("boom".into()), None, Some("Zebras graze at dusk")).unwrap();
+        let hit = &s.search("zebra", 5).unwrap()[0];
+        assert_eq!(hit.node.id, link.id);
+        assert_eq!(hit.snippet, format!("{MATCH_START}Zebras{MATCH_END} graze at dusk"));
+
+        let before = s.snapshot(std::slice::from_ref(&link.id)).unwrap();
+        s.recapture(&link.id).unwrap();
+        s.claim_capture().unwrap();
+        s.finish_capture(&link.id, Err("boom".into()), None, None).unwrap();
+        assert_eq!(s.node(&link.id).unwrap().unwrap().content.as_deref(), Some("Zebras graze at dusk"));
+
+        s.delete_node(&link.id).unwrap();
+        assert!(s.search("zebra", 5).unwrap().is_empty());
+        s.restore(&before).unwrap();
+        assert_eq!(s.node(&link.id).unwrap().unwrap().content.as_deref(), Some("Zebras graze at dusk"));
+        assert_eq!(s.search("zebra", 5).unwrap()[0].node.id, link.id);
+    }
+
+    #[test]
     fn a_v4_database_gains_an_empty_activity_log_and_keeps_its_nodes() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(dir.path()).unwrap();
@@ -1280,7 +1393,7 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         drop(s);
 
         let s = Store::open(dir.path()).unwrap();
-        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
         assert_eq!(s.graph().unwrap().nodes, vec![note]);
         assert_eq!(s.last_activity_seq().unwrap(), 0);
         assert_eq!(s.recent_activity(10).unwrap(), vec![]);
@@ -1290,11 +1403,11 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
     fn a_database_from_a_newer_binary_opens_and_keeps_its_version() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(dir.path()).unwrap();
-        s.conn.execute_batch("PRAGMA user_version = 6;").unwrap();
+        s.conn.execute_batch("PRAGMA user_version = 7;").unwrap();
         drop(s);
 
         let s = Store::open(dir.path()).unwrap();
-        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
         assert_eq!(s.create_note("Still works", "", None).unwrap().title, "Still works");
     }
 
@@ -1436,7 +1549,7 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         s.claim_capture().unwrap();
         let thumb = s.shot_path(&file.id, "png");
         std::fs::write(&thumb, crate::test_support::png(4, 3)).unwrap();
-        s.finish_capture(&file.id, Ok(thumb.clone()), None).unwrap();
+        s.finish_capture(&file.id, Ok(Some(thumb.clone())), None, None).unwrap();
         assert_eq!(s.node(&file.id).unwrap().unwrap().kind, NodeKind::File { path: doc.clone(), shot: Shot::Ready { path: thumb.clone(), aspect: 4.0 / 3.0 } });
 
         s.delete_node(&file.id).unwrap();
@@ -1458,7 +1571,7 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         s.claim_capture().unwrap();
         let html = d.path().join("shots").join("oops.png");
         std::fs::write(&html, "<html>").unwrap();
-        s.finish_capture(&image.id, Ok(html), None).unwrap();
+        s.finish_capture(&image.id, Ok(Some(html)), None, None).unwrap();
         let NodeKind::Image { shot, .. } = s.node(&image.id).unwrap().unwrap().kind else { panic!() };
         assert_eq!(shot, Shot::Failed { error: "not a readable image".into() });
     }
