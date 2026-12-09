@@ -26,6 +26,7 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 - A note body supports checklists and code. `- [ ]` items draw checkboxes you click to toggle, with progress next to the title. Fenced blocks draw as code.
 - Cmd+G groups the selected nodes in a titled frame. Drag the header to move the frame and everything inside it. Deleting a group keeps its contents.
 - Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything.
+- The minimap above the zoom controls shows the whole board with the window's view framed. Click it to glide there, or drag on it to steer. The map button beside the zoom controls hides it.
 - Cmd+K searches every board: all words must match the start of a word, accents aside, and titles rank first. Enter jumps to the node, opening its board.
 - The Inbox at the bottom left holds what has no place yet, shared by every board, and Cmd+I opens it. Press an item to put it at the center of the open board, or drag it to where it should go. Cmd+Z takes it back.
 - Ctrl+Option+Space opens a small capture window from any app, even with the canvas closed. Type a note or paste a link and press Enter to drop it in the Inbox, Shift+Enter for a new line, Esc to cancel. The app stays running without a window, and its Dock icon opens the canvas again. The key is skipped, with a note in the log, when another app holds it.

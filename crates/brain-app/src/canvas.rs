@@ -12,6 +12,7 @@ use crate::interaction::{
 };
 use crate::inbox::{self, InboxDrag};
 use crate::kind;
+use crate::minimap::{self, Map};
 use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
@@ -1528,11 +1529,15 @@ impl Canvas {
     fn reveal(&mut self, sources: &[NodeId], created: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
         let rects = self.graph.nodes.iter().filter(|n| sources.contains(&n.id) || created.contains(&n.id)).map(|n| n.rect);
         let Some(all) = rects.reduce(crate::camera::union) else { return };
-        let from = self.camera;
-        let mut to = from;
-        if !to.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT) {
-            return;
+        let mut to = self.camera;
+        if to.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT) {
+            self.glide_to(to, window, cx);
         }
+    }
+
+    /// Moves the camera to `to`, gliding there, or jumping when the user wants less motion.
+    fn glide_to(&mut self, to: Camera, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.camera;
         if cx.reduce_motion() {
             self.camera = to;
             return;
@@ -1716,6 +1721,21 @@ impl Canvas {
         cx.notify();
     }
 
+    /// The minimap while it is on, the board has nodes and no page covers the canvas.
+    fn minimap(&self, window: &Window, cx: &App) -> Option<Map> {
+        if !minimap::is_shown(cx) || !self.zen.is_closed() {
+            return None;
+        }
+        let content = self.graph.nodes.iter().map(|n| n.rect).reduce(crate::camera::union)?;
+        let viewport = window.viewport_size();
+        Some(Map::new(content, minimap::shown(self.camera, viewport), viewport))
+    }
+
+    pub fn toggle_minimap(&mut self, cx: &mut Context<Self>) {
+        minimap::toggle(cx);
+        cx.notify();
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcuts_open = false;
         self.activity = None;
@@ -1735,6 +1755,12 @@ impl Canvas {
 
         if event.button == MouseButton::Middle || self.space_held {
             self.interaction = Interaction::Panning { last: event.position };
+            return;
+        }
+        if let Some(map) = self.minimap(window, cx).filter(|map| map.contains(event.position)) {
+            let to = minimap::centered(self.camera, map.to_world(event.position), window.viewport_size());
+            self.glide_to(to, window, cx);
+            self.interaction = Interaction::Steering { map };
             return;
         }
         let p = self.camera.to_world(event.position);
@@ -1831,7 +1857,9 @@ impl Canvas {
         }
         match &mut self.interaction {
             Interaction::Idle => {
+                let over_map = self.minimap(window, cx).is_some_and(|map| map.contains(event.position));
                 let hovered = match self.hit(p) {
+                    _ if over_map => None,
                     Hit::Empty => None,
                     Hit::Node(id) | Hit::ResizeHandle(id) | Hit::ConnectHandle(id) => Some(id),
                 };
@@ -1843,6 +1871,10 @@ impl Canvas {
             Interaction::Panning { last } => {
                 self.camera.pan(event.position - *last);
                 *last = event.position;
+            }
+            Interaction::Steering { map } => {
+                self.glide = None;
+                self.camera = minimap::centered(self.camera, map.to_world(event.position), window.viewport_size());
             }
             Interaction::DraggingNodes { start, origins, moved, .. } => {
                 let (dx, dy) = (p.x - start.x, p.y - start.y);
@@ -1886,7 +1918,7 @@ impl Canvas {
     /// Ends the live gesture and writes its result through to the store.
     fn finish_interaction(&mut self, p: World, window: &mut Window, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.interaction, Interaction::Idle) {
-            Interaction::Idle | Interaction::Panning { .. } | Interaction::Marquee { .. } => {}
+            Interaction::Idle | Interaction::Panning { .. } | Interaction::Marquee { .. } | Interaction::Steering { .. } => {}
             Interaction::DraggingNodes { origins, moved: true, .. } => {
                 let moved: Vec<(NodeId, Rect)> = origins
                     .into_iter()
@@ -2079,7 +2111,7 @@ impl Canvas {
 
     fn cursor(&self) -> CursorStyle {
         match self.interaction {
-            Interaction::Panning { .. } => CursorStyle::ClosedHand,
+            Interaction::Panning { .. } | Interaction::Steering { .. } => CursorStyle::ClosedHand,
             Interaction::Resizing { .. } => CursorStyle::ResizeUpLeftDownRight,
             Interaction::Connecting { .. } => CursorStyle::Crosshair,
             _ if self.space_held => CursorStyle::OpenHand,
@@ -2337,6 +2369,12 @@ impl Render for Canvas {
             )
         });
 
+        let map = self.minimap(window, cx).map(|map| {
+            let steering = matches!(self.interaction, Interaction::Steering { .. });
+            let shows = minimap::shown(camera, viewport.size);
+            minimap::render(map, &self.graph.nodes, |n| self.selection.contains(&n.id), shows, steering, &c)
+        });
+
         let ghost = self.trip.as_ref().and_then(|trip| {
             let now = cx.background_executor().now();
             trip.ghost(now, self.title_spot(&trip.to, now, viewport.size)?)
@@ -2446,6 +2484,7 @@ impl Render for Canvas {
                         .absolute()
                         .inset_0()
                         .opacity(1.0 - cover)
+                        .children(map)
                         .child(bottom_bar::render(
                             Popovers {
                                 shortcuts: self.shortcuts_open,
@@ -2455,6 +2494,7 @@ impl Render for Canvas {
                             &self.thinking,
                             ask,
                             camera.zoom,
+                            minimap::is_shown(cx),
                             viewport.size.height,
                             cx,
                         ))

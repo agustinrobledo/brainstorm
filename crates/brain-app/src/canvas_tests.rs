@@ -3062,3 +3062,47 @@ fn an_activity_row_about_the_inbox_opens_the_inbox(cx: &mut TestAppContext) {
     b.canvas.update_in(b.cx, |c, window, cx| c.show_activity(seq, window, cx));
     assert!(b.canvas.read_with(b.cx, |c, _| c.inbox_open && c.activity.is_none()));
 }
+
+fn map_of(b: &mut Bench) -> Map {
+    b.canvas.update_in(b.cx, |c, window, cx| c.minimap(window, cx)).expect("the minimap is on")
+}
+
+/// Where the world point `p` lands on screen now.
+fn on_screen(b: &mut Bench, p: World) -> Point<Pixels> {
+    b.canvas.read_with(b.cx, |c, _| c.camera.to_screen(p))
+}
+
+#[gpui::test]
+fn pressing_the_minimap_glides_there_and_dragging_on_it_steers(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_note("Near", "", Some((100., 100.))).unwrap();
+        s.create_note("Far", "", Some((6000., 3000.))).unwrap();
+    });
+    let middle = at(960., 540.);
+    let map = map_of(&mut b);
+    let target = map.frame.center();
+    let world = map.to_world(target);
+
+    b.press(target, NONE, 1);
+    b.wait(400);
+    let landed = on_screen(&mut b, world);
+    assert!((landed.x - middle.x).abs() < px(0.5) && (landed.y - middle.y).abs() < px(0.5), "{landed:?}");
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera.zoom), 1.0, "the zoom is kept");
+
+    let further = target + point(px(30.), px(10.));
+    b.cx.simulate_mouse_move(further, MouseButton::Left, NONE);
+    let steered = on_screen(&mut b, map.to_world(further));
+    assert!((steered.x - middle.x).abs() < px(0.5) && (steered.y - middle.y).abs() < px(0.5), "{steered:?}");
+    b.release(further);
+    b.assert_selected(&[]);
+}
+
+#[gpui::test]
+fn a_hidden_minimap_takes_no_presses(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let spot = map_of(&mut b).frame.center();
+    b.cx.update(|_, cx| minimap::set_shown(false, cx));
+    assert!(b.canvas.update_in(b.cx, |c, window, cx| c.minimap(window, cx)).is_none());
+    b.click(spot, NONE);
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera::default());
+}

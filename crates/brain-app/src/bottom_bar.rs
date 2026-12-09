@@ -1,7 +1,7 @@
 //! The bottom bar: three toolbar groups floating over the canvas. On the left,
 //! Shortcuts opens a popover listing every shortcut, Activity one listing
 //! what Claude changed and Inbox one listing what waits for a place; in the center, Ask Claude
-//! opens the ask field; on the right, the zoom controls. Presses on the bar never reach the canvas.
+//! opens the ask field; on the right, the zoom controls and the minimap's switch. Presses on the bar never reach the canvas.
 
 use crate::activity::{self, Panel};
 use crate::backdrop::{self, Backdrop};
@@ -9,7 +9,7 @@ use crate::camera::Camera;
 use crate::canvas::{Canvas, Thinking};
 use crate::inbox;
 use crate::style::{
-    self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MINUS,
+    self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MAP_TRIFOLD, ICON_MINUS,
     ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, ICON_TRAY, Typography as _, len, motion, space, text, weight,
 };
 use crate::top_bar;
@@ -102,6 +102,7 @@ pub fn render(
     thinking: &Thinking,
     ask: Option<usize>,
     zoom: f32,
+    minimap: bool,
     viewport_height: Pixels,
     cx: &mut Context<Canvas>,
 ) -> impl IntoElement {
@@ -190,6 +191,9 @@ pub fn render(
     let zoom_in =
         control("zoom-in", &c, cx, |canvas, window, cx| canvas.zoom_by(ZOOM_STEP, window, cx))
             .child(icon(ICON_PLUS, c.neutral_10));
+    let map = control("minimap", &c, cx, |canvas, _, cx| canvas.toggle_minimap(cx))
+        .when(minimap, |el| el.bg(c.neutral_3))
+        .child(icon(ICON_MAP_TRIFOLD, c.neutral_10));
     let fit = control("fit", &c, cx, |canvas, window, cx| canvas.fit(window, cx))
         .child(icon(ICON_CORNERS_OUT, c.neutral_10));
 
@@ -254,7 +258,8 @@ pub fn render(
                     .child(level)
                     .child(zoom_in)
                     .child(vertical_separator(&c))
-                    .child(fit),
+                    .child(fit)
+                    .child(map),
             ),
         )
 }
