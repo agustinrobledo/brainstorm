@@ -2,7 +2,7 @@ use crate::canvas::Canvas;
 use crate::style::{self, Colors, ICON_CARET_DOWN, ICON_CHECK, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
 use crate::toolbar::{CONTROL_HEIGHT, MENU_WIDTH, control, icon, keycap, menu_heading, pressable};
 use crate::top_bar;
-use brain_core::BoardId;
+use brain_core::{BoardId, TRASH_DAYS};
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -204,8 +204,8 @@ fn confirm_delete(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement
     let size = canvas.board_size(canvas.board_id());
     let consequence = match size {
         0 => "The board is empty. This can't be undone.".to_owned(),
-        1 => "Its 1 node is deleted with it. This can't be undone.".to_owned(),
-        n => format!("Its {n} nodes are deleted with it. This can't be undone."),
+        1 => format!("Its 1 node goes to the Trash, where it waits {TRASH_DAYS} days."),
+        n => format!("Its {n} nodes go to the Trash, where they wait {TRASH_DAYS} days."),
     };
     let cancel = control("board-delete-cancel", &c, cx, |canvas, window, cx| canvas.set_board_menu(Menu::Closed, window, cx))
         .px(len(space::S))

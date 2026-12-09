@@ -28,7 +28,7 @@ use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
     Activity, Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
-    Shot, Store, View, free_spot_near, group_rect_around, run_capture_worker,
+    Shot, Store, Trashed, View, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
@@ -162,6 +162,9 @@ pub struct Canvas {
     /// The view last jumped to, where ⌥← and ⌥→ step from.
     view_at: Option<u8>,
     renaming_view: Option<views::Renaming>,
+    /// What waits in the trash, most recently deleted first.
+    trash: Vec<Trashed>,
+    trash_open: bool,
     edit_session: u64,
     selection: BTreeSet<NodeId>,
     selected_edge: Option<(NodeId, NodeId)>,
@@ -219,6 +222,7 @@ impl Canvas {
         let boards = store.boards()?;
         let inbox = store.inbox()?;
         let saved_views = store.views(store.board())?;
+        let trash = store.trash()?;
         let mut camera = Camera::default();
         camera.fit(graph.nodes.iter().map(|n| n.rect), window.viewport_size());
         let focus = cx.focus_handle();
@@ -258,6 +262,8 @@ impl Canvas {
             arrange_open: false,
             view_at: None,
             renaming_view: None,
+            trash,
+            trash_open: false,
             edit_session: 0,
             selection: BTreeSet::new(),
             selected_edge: None,
@@ -468,6 +474,7 @@ impl Canvas {
             self.shortcuts_open = false;
             self.inbox_open = false;
             self.views_open = false;
+            self.trash_open = false;
             self.activity_unseen = false;
             self.load_activity();
         }
@@ -506,10 +513,49 @@ impl Canvas {
 
     fn open_inbox(&mut self, cx: &mut Context<Self>) {
         self.inbox_open = true;
+        self.trash_open = false;
         self.shortcuts_open = false;
         self.views_open = false;
         self.activity = None;
         cx.notify();
+    }
+
+    /// Opens or closes the list of deleted nodes.
+    pub fn toggle_trash(&mut self, cx: &mut Context<Self>) {
+        self.trash_open = !self.trash_open;
+        if self.trash_open {
+            self.inbox_open = false;
+            self.shortcuts_open = false;
+            self.activity = None;
+            self.views_open = false;
+        }
+        cx.notify();
+    }
+
+    /// Brings `id` back from the trash as one undo step, on its own board
+    /// (the open one when its board is gone), and selects it there.
+    pub fn untrash(&mut self, id: &NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = self.trash.iter().find(|t| &t.node.id == id).map(|t| t.node.board.clone()) else { return };
+        if board != *self.store.board() && self.boards.iter().any(|b| b.id == board) {
+            self.switch_board(&board, window, cx);
+        }
+        let here = self.store.board().clone();
+        self.record(std::slice::from_ref(id), window, cx, |store| store.untrash(id, &here).map(|_| vec![]));
+        if self.node(id).is_some() {
+            self.selection = BTreeSet::from([id.clone()]);
+            self.raise(std::slice::from_ref(id));
+            self.reveal(std::slice::from_ref(id), &[], window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows the daily copies of the database in Finder.
+    pub fn show_backups(&mut self, cx: &mut Context<Self>) {
+        let dir = self.store.backups_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("brain: making {}: {e}", dir.display());
+        }
+        cx.reveal_path(&dir);
     }
 
     /// Puts an inbox item on the open board as one undo step and selects it.
@@ -563,6 +609,10 @@ impl Canvas {
             Err(e) => eprintln!("brain: loading views: {e:#}"),
         }
         self.view_at = self.view_at.filter(|slot| self.views.iter().any(|v| v.slot == *slot));
+        match self.store.trash() {
+            Ok(trash) => self.trash = trash,
+            Err(e) => eprintln!("brain: loading the trash: {e:#}"),
+        }
         match self.store.graph() {
             Ok(graph) => self.graph = graph,
             Err(e) => {
@@ -834,6 +884,7 @@ impl Canvas {
             self.activity = None;
             self.inbox_open = false;
             self.views_open = false;
+            self.trash_open = false;
             self.zen = if cx.reduce_motion() {
                 Zen::Open
             } else {
@@ -1197,7 +1248,7 @@ impl Canvas {
             cx.notify();
         } else if self.shortcuts_open {
             self.toggle_shortcuts(cx);
-        } else if self.activity.take().is_some() || std::mem::take(&mut self.inbox_open) {
+        } else if self.activity.take().is_some() || std::mem::take(&mut self.inbox_open) || std::mem::take(&mut self.trash_open) {
             cx.notify();
         } else if self.editing.is_some() {
             self.leave_editing(window, cx);
@@ -1818,6 +1869,7 @@ impl Canvas {
             self.shortcuts_open = false;
             self.activity = None;
             self.inbox_open = false;
+            self.trash_open = false;
         }
         cx.notify();
     }
@@ -1891,6 +1943,7 @@ impl Canvas {
 
     pub fn toggle_minimap(&mut self, cx: &mut Context<Self>) {
         minimap::toggle(cx);
+        self.trash_open = false;
         cx.notify();
     }
 
@@ -1901,6 +1954,7 @@ impl Canvas {
         self.views_open = false;
         self.arrange_open = false;
         self.finish_renaming_view(window, cx);
+        self.trash_open = false;
         self.end_trip(cx);
         self.stop_editing(window, cx);
         self.finish_label(window, cx);
@@ -2722,6 +2776,7 @@ impl Render for Canvas {
                                 inbox: inbox::Panel { items: &self.inbox, open: self.inbox_open },
                                 views: views::Panel { views: &self.views, open: self.views_open, renaming: self.renaming_view.as_ref() },
                                 arrange: (arrange_count >= 2).then_some(bottom_bar::Arrange { open: self.arrange_open, count: arrange_count }),
+                                trash: self.trash_open.then_some(self.trash.as_slice()),
                             },
                             &self.thinking,
                             ask,
