@@ -2815,3 +2815,49 @@ fn escape_a_press_outside_and_the_shortcuts_each_close_the_activity_list(cx: &mu
     b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
     assert!(b.canvas.read_with(b.cx, |c, _| c.activity.is_some() && !c.shortcuts_open), "one popover at a time");
 }
+
+/// Finishes `id`'s capture with a page screenshot the shape headless Chrome takes.
+fn finish_page_capture(b: &mut Bench, id: &NodeId) {
+    assert_eq!(b.other.claim_capture().unwrap().map(|(claimed, _)| claimed), Some(id.clone()));
+    let shot = b.other.shot_path(id, "png");
+    std::fs::write(&shot, png(1280, 800)).unwrap();
+    b.other.finish_capture(id, Ok(shot), Some("A page with a title")).unwrap();
+    b.wait(450);
+}
+
+fn assert_apart(b: &mut Bench, first: &NodeId, second: &NodeId) {
+    let drawn = |b: &mut Bench, id: &NodeId| b.canvas.read_with(b.cx, |c, _| c.node(id).unwrap().rect);
+    let stored = |b: &Bench, id: &NodeId| b.other.node(id).unwrap().unwrap().rect;
+    let (a, z) = (drawn(b, first), drawn(b, second));
+    assert!(a.h > LINK_SIZE.1, "the first card was fitted to its picture: {a:?}");
+    assert!(!crate::interaction::intersects(a, z), "drawn cards overlap: {a:?} {z:?}");
+    let (a, z) = (stored(b, first), stored(b, second));
+    assert!(!crate::interaction::intersects(a, z), "stored cards overlap: {a:?} {z:?}");
+    assert!(z.y - (a.y + a.h) >= brain_core::GAP - 0.5, "the gap the MCP left stays: {a:?} {z:?}");
+}
+
+/// Two links added in a row, as the MCP's `add_link` does, with the app closed.
+#[gpui::test]
+fn two_links_added_while_the_app_is_closed_never_overlap_once_captured(cx: &mut TestAppContext) {
+    let mut ids = Vec::new();
+    let mut b = open(cx, |s| {
+        ids.push(s.create_link("https://one.example", None, "", None).unwrap().id);
+        ids.push(s.create_link("https://two.example", None, "", None).unwrap().id);
+    });
+    assert_apart(&mut b, &ids[0], &ids[1]);
+    finish_page_capture(&mut b, &ids[0]);
+    finish_page_capture(&mut b, &ids[1]);
+    assert_apart(&mut b, &ids[0], &ids[1]);
+}
+
+/// The same with the app open and both added before it reloads.
+#[gpui::test]
+fn two_links_added_while_the_app_is_open_never_overlap_once_captured(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    let first = b.other.create_link("https://one.example", None, "", None).unwrap().id;
+    let second = b.other.create_link("https://two.example", None, "", None).unwrap().id;
+    b.wait(600);
+    finish_page_capture(&mut b, &first);
+    finish_page_capture(&mut b, &second);
+    assert_apart(&mut b, &first, &second);
+}
