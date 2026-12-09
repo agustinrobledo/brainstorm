@@ -20,6 +20,8 @@ use std::ops::Range;
 const TITLE_LINES: usize = 3;
 pub const MAX_NOTE_HEIGHT: f32 = 480.0;
 const LINK_BODY_LINES: f32 = 6.0;
+/// A link with no picture is its text, so it gets more room for it.
+const TEXT_LINK_BODY_LINES: f32 = 10.0;
 /// The Open/Retry button row of a link or file footer.
 pub const HOST_ROW_HEIGHT: f32 = 54.0;
 /// Width over height of a picture that has not arrived yet.
@@ -376,6 +378,8 @@ pub enum CardKind {
     Note,
     /// `aspect` is width over height of the page capture.
     Link { aspect: f32 },
+    /// A link with no picture, a tweet: its text stands in under the title.
+    TextLink,
     Image { aspect: f32 },
     /// `thumb` is the Quick Look thumbnail's aspect, once there is one.
     File { thumb: Option<f32> },
@@ -386,11 +390,12 @@ impl CardKind {
     pub fn of(kind: &NodeKind) -> Self {
         let aspect = |shot: &Shot| match shot {
             Shot::Ready { aspect, .. } => Some(*aspect),
-            Shot::Pending | Shot::Capturing | Shot::Failed { .. } => None,
+            Shot::Pending | Shot::Capturing | Shot::NoPicture | Shot::Failed { .. } => None,
         };
         match kind {
             NodeKind::Note => Self::Note,
             NodeKind::Group => Self::Group,
+            NodeKind::Link { shot: Shot::NoPicture, .. } => Self::TextLink,
             NodeKind::Link { shot, .. } => Self::Link { aspect: aspect(shot).unwrap_or(PENDING_ASPECT) },
             NodeKind::Image { shot, .. } => Self::Image { aspect: aspect(shot).unwrap_or(PENDING_ASPECT) },
             NodeKind::File { shot, .. } => Self::File { thumb: aspect(shot) },
@@ -400,7 +405,7 @@ impl CardKind {
     /// Whether the markdown body is shown and edited. The others edit a title only.
     pub fn has_body(self) -> bool {
         match self {
-            Self::Note | Self::Link { .. } => true,
+            Self::Note | Self::Link { .. } | Self::TextLink => true,
             Self::Image { .. } | Self::File { .. } | Self::Group => false,
         }
     }
@@ -411,6 +416,8 @@ impl CardKind {
 pub struct LayoutKey {
     pub title: String,
     pub body: String,
+    /// What a `TextLink` shows above `body`: the text of the page it points at.
+    pub excerpt: String,
     pub width: f32,
     pub kind: CardKind,
     pub prominence: Prominence,
@@ -435,14 +442,19 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
     };
     // The stand-in for a blank title, the title's face, and its line limit.
     let (untitled, face, title_lines) = match key.kind {
-        CardKind::Note | CardKind::Link { .. } | CardKind::File { .. } => {
+        CardKind::Note | CardKind::Link { .. } | CardKind::TextLink | CardKind::File { .. } => {
             ("Untitled", key.prominence.title(), TITLE_LINES)
         }
         CardKind::Image { .. } => ("", CAPTION, TITLE_LINES),
         CardKind::Group => ("Untitled", GROUP_TITLE, 1),
     };
-    let blocks = if key.kind.has_body() { parse(&key.body) } else { vec![] };
+    let mut blocks = if key.kind.has_body() { parse(&key.body) } else { vec![] };
     let progress = Progress::of(&blocks);
+    // Plain paragraphs, not markdown: a tweet's `- ` or `#` is not a list or a heading.
+    if key.kind == CardKind::TextLink && !key.editing {
+        let lines = key.excerpt.lines().filter(|l| !l.trim().is_empty());
+        blocks.splice(0..0, lines.map(|l| Block { kind: BlockKind::Paragraph, spans: vec![plain(l.to_owned())] }));
+    }
     let badge_parts = [
         shows_sparkle(key.origin, key.kind).then_some(PROGRESS.size),
         progress.map(|p| measure.width(&p.label(), PROGRESS)),
@@ -454,6 +466,7 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
     let body_room = match key.kind {
         CardKind::Note => MAX_NOTE_HEIGHT - 2.0 * space::M - title.height - space::XS,
         CardKind::Link { .. } => LINK_BODY_LINES * text::S.line,
+        CardKind::TextLink => TEXT_LINK_BODY_LINES * text::S.line,
         CardKind::Image { .. } | CardKind::File { .. } | CardKind::Group => 0.0,
     };
     let body = measure.body(&blocks, content, body_room);
@@ -475,6 +488,8 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
             let preview = key.width / aspect;
             (preview, Some(roomy(preview + footer, LINK_SIZE.1)))
         }
+        // No picture and no separator over the text.
+        CardKind::TextLink => (0.0, Some(roomy(footer - space::XXS, LINK_SIZE.1))),
         CardKind::Image { aspect } => {
             let preview = key.width / aspect;
             let caption = if title.lines.is_empty() { 0.0 } else { 2.0 * space::S + title.height };
