@@ -491,6 +491,11 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
     CardLayout { title, body, progress, preview, height }
 }
 
+/// How wide `text` runs on one line in the app's sans face, in world units at zoom 1.
+pub fn text_width(text: &str, style: TextStyle, window: &Window, cx: &App) -> f32 {
+    Measure { window, sans: style::family().into(), mono: cx.theme().mono_font_family.clone() }.width(text, style)
+}
+
 struct Measure<'a> {
     window: &'a Window,
     sans: SharedString,

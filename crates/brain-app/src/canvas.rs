@@ -1155,6 +1155,7 @@ impl Canvas {
         };
         let placed = answer.and_then(|thoughts| {
             let sizes = thought_sizes(&thoughts, sources.len(), window, cx);
+            let anchor = clear_of_label(anchor, &label, sources.len(), window, cx);
             if &board == self.store.board() {
                 let mut error = None;
                 let created = self.record(&sources, window, cx, |store| {
@@ -1785,6 +1786,17 @@ fn thought_sizes(thoughts: &[Thought], sources: usize, window: &Window, cx: &App
             (NOTE_SIZE.0, card_text::layout(&key, window, cx).height.unwrap_or(NOTE_SIZE.1))
         })
         .collect()
+}
+
+/// `anchor` stretched to the right by the edge label's pill, so the notes placed
+/// beside it start past the label instead of under it. Unlabelled edges (too
+/// many sources) need no room.
+fn clear_of_label(anchor: Rect, label: &str, sources: usize, window: &Window, cx: &App) -> Rect {
+    if label.is_empty() || sources > MAX_EDGE_SOURCES {
+        return anchor;
+    }
+    let pill = card_text::text_width(label, text::XS, window, cx) + 2.0 * space::XXS;
+    Rect { w: anchor.w + pill, ..anchor }
 }
 
 /// Writes `thoughts` as notes of the given `sizes` in free spots beside
