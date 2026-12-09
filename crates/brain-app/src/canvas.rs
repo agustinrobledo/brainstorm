@@ -322,12 +322,12 @@ impl Canvas {
                 eprintln!("brain: saving card height: {e:#}");
             }
         }
-        for (id, old) in refitted {
-            for group in brain_core::grow_frames(&mut self.graph.nodes, &id, old) {
-                let Some(h) = self.node(&group).map(|g| g.rect.h) else { continue };
-                if let Err(e) = self.store.set_height(&group, h) {
-                    eprintln!("brain: saving group height: {e:#}");
-                }
+        // A card that grew (a picture arrived, its text got longer) never
+        // covers the cards below it: they and the groups around it make room.
+        for id in brain_core::make_room(&mut self.graph.nodes, &refitted, &held) {
+            let Some(rect) = self.node(&id).map(|n| n.rect) else { continue };
+            if let Err(e) = self.store.set_rect(&id, rect) {
+                eprintln!("brain: saving a card moved to make room: {e:#}");
             }
         }
         let alive: BTreeSet<&NodeId> = self.graph.nodes.iter().map(|n| &n.id).collect();
