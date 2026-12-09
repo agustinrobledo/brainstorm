@@ -15,7 +15,7 @@ use crate::kind;
 use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
-use crate::bottom_bar;
+use crate::bottom_bar::{self, Popovers};
 use crate::arrange;
 use crate::think::{self, Ask, Organize, Organizer, Question, Source, Thinker, Thought, Topic};
 use crate::top_bar;
@@ -2442,9 +2442,11 @@ impl Render for Canvas {
                         .inset_0()
                         .opacity(1.0 - cover)
                         .child(bottom_bar::render(
-                            self.shortcuts_open,
-                            Panel { rows: self.activity.as_deref(), unseen: self.activity_unseen },
-                            inbox::Panel { items: &self.inbox, open: self.inbox_open },
+                            Popovers {
+                                shortcuts: self.shortcuts_open,
+                                activity: Panel { rows: self.activity.as_deref(), unseen: self.activity_unseen },
+                                inbox: inbox::Panel { items: &self.inbox, open: self.inbox_open },
+                            },
                             &self.thinking,
                             ask,
                             camera.zoom,

@@ -75,16 +75,22 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
 /// How far the Ask Claude button rises as it appears.
 const ENTER_RISE: f32 = 6.;
 
+/// What the left group's popovers show. At most one is open.
+pub struct Popovers<'a> {
+    /// The shortcuts list is open.
+    pub shortcuts: bool,
+    /// Claude's activity: its list while open, and whether to mark the button.
+    pub activity: Panel<'a>,
+    /// The inbox: its count on the button, its list while open.
+    pub inbox: inbox::Panel<'a>,
+}
+
 /// `viewport_height` bounds the shortcuts popover to the room between the bars.
 /// `ask` is the appearance of the Ask Claude button, or `None` while it is
 /// not on the bar: it plays its entrance once per appearance. `thinking`
 /// pairs the button with its open ask field, shows it running, and floats a failure above it.
-/// `panel` is Claude's activity: its list while open, and whether to mark the button.
-/// `waiting` is the inbox: its count on the button, its list while open.
 pub fn render(
-    open: bool,
-    panel: Panel,
-    waiting: inbox::Panel,
+    popovers: Popovers,
     thinking: &Thinking,
     ask: Option<usize>,
     zoom: f32,
@@ -92,6 +98,7 @@ pub fn render(
     cx: &mut Context<Canvas>,
 ) -> impl IntoElement {
     let c = style::colors(cx);
+    let Popovers { shortcuts: open, activity: panel, inbox: waiting } = popovers;
     let shortcuts = control("shortcuts", &c, cx, |canvas, _, cx| canvas.toggle_shortcuts(cx))
         .when(open, |el| el.bg(c.neutral_3))
         .child(icon(ICON_KEYBOARD, c.neutral_10))
