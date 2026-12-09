@@ -108,6 +108,8 @@ pub struct Popovers<'a> {
     pub inbox: inbox::Panel<'a>,
     /// The saved views, listed above the right group while open.
     pub views: views::Panel<'a>,
+    /// The Arrange button while two or more nodes are selected.
+    pub arrange: Option<Arrange>,
 }
 
 /// `viewport_height` bounds the shortcuts popover to the room between the bars.
@@ -118,14 +120,13 @@ pub fn render(
     popovers: Popovers,
     thinking: &Thinking,
     ask: Option<usize>,
-    arrange: Option<Arrange>,
     zoom: f32,
     minimap: bool,
     viewport_height: Pixels,
     cx: &mut Context<Canvas>,
 ) -> impl IntoElement {
     let c = style::colors(cx);
-    let Popovers { shortcuts: open, activity: panel, inbox: waiting, views: saved } = popovers;
+    let Popovers { shortcuts: open, activity: panel, inbox: waiting, views: saved, arrange } = popovers;
     let shortcuts = control("shortcuts", &c, cx, |canvas, _, cx| canvas.toggle_shortcuts(cx))
         .when(open, |el| el.bg(c.neutral_3))
         .child(icon(ICON_KEYBOARD, c.neutral_10))
