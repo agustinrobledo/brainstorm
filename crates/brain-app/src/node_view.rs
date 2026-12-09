@@ -35,6 +35,8 @@ pub struct Chrome {
     pub hide_title: bool,
     /// How much of the card's content shows, from `detail`: 0 leaves a blank block.
     pub detail: f32,
+    /// A file node whose file is no longer where it points.
+    pub missing: bool,
 }
 
 /// Zoomed out past `FAR` a card is a blank block and its text is not laid
@@ -148,7 +150,8 @@ pub fn render(
             content.child(image_view(shot, caption.is_some(), &t, &c, cx)).children(caption)
         }
         NodeKind::File { path, shot } => {
-            content.child(file_preview(shot, &t, &c)).child(footer(&t, file_row(path, &c, cx), true, &c, cx))
+            let preview = if chrome.missing { gone(path, &t, &c) } else { file_preview(shot, &t, &c) };
+            content.child(preview).child(footer(&t, file_row(&t, path, chrome.missing, &c, cx), true, &c, cx))
         }
     };
     glowing(card.child(content), &chrome, shadows, &c)
@@ -623,6 +626,15 @@ fn file_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
     }
 }
 
+/// In place of the picture of a file that moved: what happened, and the
+/// folder it was in, named by its last part so a deep path still reads.
+fn gone(path: &Path, t: &Parts, c: &Colors) -> Div {
+    let folder = path.parent().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned());
+    let was = folder.map(|name| format!("Was in {name}"));
+    let trouble = Trouble { headline: "File not found", hint: "It was moved, renamed or deleted.", detail: was };
+    message(frame(c).flex_none().h(len(t.layout.preview)), c).child(failure(trouble, c))
+}
+
 /// Under a link's or file's picture: a separator (when there is a picture to
 /// separate from), the text, and `row`.
 fn footer(t: &Parts, row: Div, separated: bool, c: &Colors, cx: &mut Context<Canvas>) -> Div {
@@ -660,15 +672,18 @@ fn link_row(t: &Parts, url: &str, failed: bool, c: &Colors, cx: &mut Context<Can
         .child(open_button(target, c, cx))
 }
 
-/// The file's extension as a chip, then Open. A file that is gone from disk
-/// says so instead of offering to open it.
-fn file_row(path: &Path, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+/// The file's extension as a chip, then Open. A missing file offers to be
+/// found instead.
+fn file_row(t: &Parts, path: &Path, missing: bool, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let extension = path.extension().map(|e| e.to_string_lossy().to_uppercase());
     let row = footer_row(c).children(extension.map(|ext| chip(ext, c))).child(div().flex_1());
-    if path.exists() {
-        row.child(open_button(OpenTarget::Path(path.to_owned()), c, cx))
+    if missing {
+        let id = t.node.id.clone();
+        row.child(button("locate", "Locate…", None, c).on_click(cx.listener(
+            move |canvas, _, window, cx| canvas.locate_file(&id, window, cx),
+        )))
     } else {
-        row.child(div().flex_none().text_color(c.error).child("Missing"))
+        row.child(open_button(OpenTarget::Path(path.to_owned()), c, cx))
     }
 }
 
