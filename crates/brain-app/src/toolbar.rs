@@ -96,6 +96,10 @@ pub fn keycap(key: impl Into<SharedString>, fill: gpui::Hsla, c: &Colors) -> Div
 /// shortcut or note.
 pub const MENU_WIDTH: f32 = 240.;
 
+/// The floating text fields, the search palette and the Ask Claude popover:
+/// wide enough that an ordinary sentence stays in view.
+pub const FIELD_WIDTH: f32 = 520.;
+
 /// The heading over a group of rows in a menu: Body XS medium, muted, lined
 /// up with the rows' text. `first` sits closer to the menu's top edge.
 pub fn menu_heading(label: &'static str, first: bool, c: &Colors) -> Div {

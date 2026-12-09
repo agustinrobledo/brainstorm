@@ -97,6 +97,21 @@ impl Camera {
     }
 }
 
+/// The camera `s` of the way from `from` to `to` (0 to 1), found by moving the
+/// world rect the viewport shows, so the view slides and scales together
+/// instead of swooping the way lerping offset and zoom apart does.
+pub fn glide(from: Camera, to: Camera, s: f32, viewport: Size<Pixels>) -> Camera {
+    let shown = |c: Camera| {
+        let origin = c.to_world(point(px(0.), px(0.)));
+        (origin.x, origin.y, f32::from(viewport.width) / c.zoom)
+    };
+    let (a, b) = (shown(from), shown(to));
+    let mix = |a: f32, b: f32| a + (b - a) * s;
+    let (x, y, width) = (mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2));
+    let zoom = f32::from(viewport.width) / width;
+    Camera { offset: point(px(-x * zoom), px(-y * zoom)), zoom }
+}
+
 pub fn union(a: Rect, b: Rect) -> Rect {
     let x = a.x.min(b.x);
     let y = a.y.min(b.y);
@@ -116,6 +131,22 @@ mod tests {
         assert_eq!(cam.zoom, 2.0);
         assert_eq!(cam.to_world(anchor), before);
         assert_eq!(cam.to_screen(before), anchor);
+    }
+
+    #[test]
+    fn glide_starts_and_ends_on_its_cameras_and_keeps_the_view_between_them() {
+        let viewport = size(px(1000.), px(800.));
+        let from = Camera { offset: point(px(-1500.), px(60.)), zoom: 1.0 };
+        let to = Camera { offset: point(px(200.), px(100.)), zoom: 0.5 };
+        let near = |a: Camera, b: Camera| {
+            (f32::from(a.offset.x) - f32::from(b.offset.x)).abs() < 0.01
+                && (f32::from(a.offset.y) - f32::from(b.offset.y)).abs() < 0.01
+                && (a.zoom - b.zoom).abs() < 1e-4
+        };
+        assert!(near(glide(from, to, 0.0, viewport), from));
+        assert!(near(glide(from, to, 1.0, viewport), to));
+        let half = glide(from, to, 0.5, viewport);
+        assert!((half.zoom - 1.0 / 1.5).abs() < 1e-4, "the shown width is halfway: {}", half.zoom);
     }
 
     #[test]

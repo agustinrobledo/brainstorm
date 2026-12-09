@@ -7,7 +7,7 @@
 //! come from the same layout and are zoom-independent too.
 
 use crate::style::{self, TextStyle, space, text, weight};
-use brain_core::{LINK_SIZE, NOTE_SIZE, NodeKind, Shot};
+use brain_core::{LINK_SIZE, NOTE_SIZE, NodeKind, Origin, Shot};
 use gpui::{App, FontStyle, FontWeight, SharedString, TextRun, Window, black, font, px};
 use gpui_component::ActiveTheme as _;
 use markdown::{
@@ -418,6 +418,12 @@ pub struct LayoutKey {
     pub editing: bool,
     /// A note's cover picture, on disk.
     pub cover: Option<String>,
+    pub origin: Origin,
+}
+
+/// Claude's cards carry a sparkle beside the counter, as wide as the counter's text is tall.
+pub fn shows_sparkle(origin: Origin, kind: CardKind) -> bool {
+    origin == Origin::Claude && kind != CardKind::Group
 }
 
 pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
@@ -437,7 +443,11 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
     };
     let blocks = if key.kind.has_body() { parse(&key.body) } else { vec![] };
     let progress = Progress::of(&blocks);
-    let badge = progress.map_or(0.0, |p| space::XS + measure.width(&p.label(), PROGRESS));
+    let badge_parts = [
+        shows_sparkle(key.origin, key.kind).then_some(PROGRESS.size),
+        progress.map(|p| measure.width(&p.label(), PROGRESS)),
+    ];
+    let badge: f32 = badge_parts.iter().flatten().map(|w| space::XS + w).sum();
     let shown = if key.title.trim().is_empty() { untitled } else { &key.title };
     let title = measure.title(shown, (content - badge).max(1.0), face, title_lines);
 
@@ -479,6 +489,11 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
         CardKind::Group => (0.0, None),
     };
     CardLayout { title, body, progress, preview, height }
+}
+
+/// How wide `text` runs on one line in the app's sans face, in world units at zoom 1.
+pub fn text_width(text: &str, style: TextStyle, window: &Window, cx: &App) -> f32 {
+    Measure { window, sans: style::family().into(), mono: cx.theme().mono_font_family.clone() }.width(text, style)
 }
 
 struct Measure<'a> {
