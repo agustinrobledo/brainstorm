@@ -41,14 +41,6 @@ pub fn steady(age: Duration, still: bool) -> Option<Duration> {
     hold.checked_sub(age).filter(|left| !left.is_zero())
 }
 
-/// What the bottom bar shows of Claude's activity.
-pub struct Panel<'a> {
-    /// The list's rows, newest first, while it is open.
-    pub rows: Option<&'a [Activity]>,
-    /// Something arrived since the list was last open.
-    pub unseen: bool,
-}
-
 /// The list inside its popover: one row per change, which shows its nodes when pressed.
 pub fn list(rows: &[Activity], c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let list = div().flex().flex_col().p(len(space::XXS));

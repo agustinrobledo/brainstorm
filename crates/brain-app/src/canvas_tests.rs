@@ -759,19 +759,45 @@ fn escape_closes_the_shortcuts_before_clearing_the_selection(cx: &mut TestAppCon
     b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
 
     b.cx.simulate_keystrokes("escape");
-    assert!(!b.canvas.read_with(b.cx, |c, _| c.shortcuts_open));
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover != Some(Popover::Shortcuts)));
     b.assert_selected(&[&a]);
 
     b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
     b.click(at(900., 600.), NONE);
-    assert!(!b.canvas.read_with(b.cx, |c, _| c.shortcuts_open));
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover != Some(Popover::Shortcuts)));
+}
+
+#[gpui::test]
+fn cmd_slash_and_cmd_comma_toggle_shortcuts_and_display(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let open_now = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.popover);
+    b.cx.simulate_keystrokes("cmd-/");
+    assert_eq!(open_now(&mut b), Some(Popover::Shortcuts));
+    b.cx.simulate_keystrokes("cmd-/");
+    assert_eq!(open_now(&mut b), None);
+    b.cx.simulate_keystrokes("cmd-,");
+    assert_eq!(open_now(&mut b), Some(Popover::Display));
+    b.cx.simulate_keystrokes("cmd-,");
+    assert_eq!(open_now(&mut b), None);
+}
+
+#[gpui::test]
+fn opening_display_closes_shortcuts_and_trash(cx: &mut TestAppContext) {
+    let b = open(cx, two_notes_only);
+    for first in [Canvas::toggle_shortcuts, Canvas::toggle_trash] {
+        b.canvas.update(b.cx, |c, cx| first(c, cx));
+        b.canvas.update(b.cx, |c, cx| c.toggle_display(cx));
+        assert_eq!(b.canvas.read_with(b.cx, |c, _| c.popover), Some(Popover::Display));
+    }
+    b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.popover), Some(Popover::Shortcuts), "one slot");
 }
 
 #[gpui::test]
 fn switching_the_theme_mode_reapplies_the_theme_colors(cx: &mut TestAppContext) {
     use gpui_component::{ActiveTheme as _, ThemeMode};
     let b = open(cx, two_notes_only);
-    b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
+    b.canvas.update(b.cx, |c, cx| c.toggle_display(cx));
     for (mode, canvas) in [(ThemeMode::Light, 0xffffff), (ThemeMode::Dark, 0x000000)] {
         b.cx.update(|_, cx| crate::style::set_mode(mode, cx));
         b.cx.run_until_parked();
@@ -1535,15 +1561,15 @@ fn cmd_k_and_cmd_g_close_the_page_at_once_and_save(cx: &mut TestAppContext) {
 fn the_bars_give_way_to_the_open_page_and_return_when_it_closes(cx: &mut TestAppContext) {
     let mut b = edit_note(cx, "");
     // Where the Shortcuts button sits, bottom left.
-    let button = at(60., 1080. - bottom_bar::HEIGHT / 2.);
+    let button = at(25., 1080. - bottom_bar::HEIGHT / 2.);
     b.click(button, NONE);
-    assert!(b.canvas.read_with(b.cx, |c, _| !c.shortcuts_open), "its button is not there to press");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover != Some(Popover::Shortcuts)), "its button is not there to press");
     assert_eq!(zen(&mut b), "closing", "the press fell on the backdrop");
     b.settle(CLOSE);
     assert_eq!(zen(&mut b), "closed");
 
     b.click(button, NONE);
-    assert!(b.canvas.read_with(b.cx, |c, _| c.shortcuts_open), "the bar is back");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Shortcuts)), "the bar is back");
 }
 
 #[gpui::test]
@@ -2834,7 +2860,7 @@ fn what_claude_did_before_the_app_opened_is_listed_but_not_undone(cx: &mut TestA
 
     b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
     let listed: Vec<String> =
-        b.canvas.read_with(b.cx, |c, _| c.activity.as_ref().unwrap().iter().map(|row| row.summary.clone()).collect());
+        b.canvas.read_with(b.cx, |c, _| c.activity_rows.iter().map(|row| row.summary.clone()).collect());
     assert_eq!(listed, ["Created “Old”"]);
 }
 
@@ -2906,14 +2932,14 @@ fn pressing_a_row_of_activity_selects_its_nodes_and_brings_them_into_view(cx: &m
 
     b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
     let rows: Vec<(i64, String)> =
-        b.canvas.read_with(b.cx, |c, _| c.activity.as_ref().unwrap().iter().map(|row| (row.seq, row.summary.clone())).collect());
+        b.canvas.read_with(b.cx, |c, _| c.activity_rows.iter().map(|row| (row.seq, row.summary.clone())).collect());
     assert_eq!(rows, [(2, "Created “Elsewhere”".to_owned()), (1, "Created “Far”".to_owned())]);
     assert!(!b.canvas.read_with(b.cx, |c, _| c.activity_unseen), "opening the list is looking at it");
 
     b.canvas.update_in(b.cx, |c, window, cx| c.show_activity(1, window, cx));
     b.wait(400);
     b.assert_selected(&[&far]);
-    let (camera, rect, open) = b.canvas.read_with(b.cx, |c, _| (c.camera, c.node(&far).unwrap().rect, c.activity.is_some()));
+    let (camera, rect, open) = b.canvas.read_with(b.cx, |c, _| (c.camera, c.node(&far).unwrap().rect, c.popover == Some(Popover::Activity)));
     assert_ne!(camera, Camera::default());
     let on = camera.rect_to_screen(rect);
     assert!(on.left() >= px(0.) && on.right() <= px(1920.) && on.top() >= px(0.) && on.bottom() <= px(1080.), "{on:?}");
@@ -2931,7 +2957,7 @@ fn escape_a_press_outside_and_the_shortcuts_each_close_the_activity_list(cx: &mu
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, _) = ids.unwrap();
     b.click(at(150., 150.), NONE);
-    let is_open = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.activity.is_some());
+    let is_open = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Activity));
 
     b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
     assert!(is_open(&mut b));
@@ -2947,7 +2973,7 @@ fn escape_a_press_outside_and_the_shortcuts_each_close_the_activity_list(cx: &mu
     b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
     assert!(!is_open(&mut b));
     b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
-    assert!(b.canvas.read_with(b.cx, |c, _| c.activity.is_some() && !c.shortcuts_open), "one popover at a time");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Activity)), "one popover at a time");
 }
 
 /// Finishes `id`'s capture with a page screenshot the shape headless Chrome takes.
@@ -3038,7 +3064,7 @@ fn pressing_an_inbox_item_places_it_at_the_center_of_the_view_and_selects_it(cx:
     assert_eq!((node.rect.x, node.rect.y), (cx_ - NOTE_SIZE.0 / 2.0, cy - NOTE_SIZE.1 / 2.0));
     b.assert_selected(&[&item]);
     assert!(inbox_titles(&mut b).is_empty());
-    assert!(b.canvas.read_with(b.cx, |c, _| c.inbox_open), "the list stays open for the next one");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Inbox)), "the list stays open for the next one");
 }
 
 #[gpui::test]
@@ -3099,7 +3125,7 @@ fn dropping_an_inbox_item_centers_it_under_the_pointer(cx: &mut TestAppContext) 
 #[gpui::test]
 fn cmd_i_toggles_the_inbox_and_it_shares_the_popover_slot(cx: &mut TestAppContext) {
     let mut b = open(cx, two_notes_only);
-    let is_open = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.inbox_open);
+    let is_open = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Inbox));
 
     b.cx.simulate_keystrokes("cmd-i");
     assert!(is_open(&mut b));
@@ -3125,7 +3151,7 @@ fn a_search_hit_in_the_inbox_opens_the_inbox_instead_of_switching_board(cx: &mut
     let elsewhere = b.canvas.read_with(b.cx, |c, _| c.palette.as_ref().unwrap().rows[0].elsewhere.clone());
     assert_eq!(elsewhere.as_deref(), Some("Inbox"));
     b.cx.simulate_keystrokes("enter");
-    assert!(b.canvas.read_with(b.cx, |c, _| c.palette.is_none() && c.inbox_open));
+    assert!(b.canvas.read_with(b.cx, |c, _| c.palette.is_none() && c.popover == Some(Popover::Inbox)));
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.board_id().clone()), board);
     assert!(b.other.node(&item).unwrap().unwrap().board.is_inbox());
 }
@@ -3144,7 +3170,7 @@ fn an_activity_row_about_the_inbox_opens_the_inbox(cx: &mut TestAppContext) {
 
     b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
     b.canvas.update_in(b.cx, |c, window, cx| c.show_activity(seq, window, cx));
-    assert!(b.canvas.read_with(b.cx, |c, _| c.inbox_open && c.activity.is_none()));
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Inbox)));
 }
 
 fn map_of(b: &mut Bench) -> Map {
@@ -3283,7 +3309,7 @@ fn clicking_save_in_the_views_list_saves_and_opens_its_name(cx: &mut TestAppCont
     let row = b.cx.debug_bounds("view-save").expect("the save row is drawn");
     b.click(row.center(), NONE);
     b.cx.run_until_parked();
-    assert!(b.canvas.read_with(b.cx, |c, _| c.views_open && c.renaming_view.is_some()), "the list stays open with the name field");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Views) && c.renaming_view.is_some()), "the list stays open with the name field");
     b.cx.simulate_input("Overview");
     b.cx.simulate_keystrokes("enter");
     let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
