@@ -108,7 +108,7 @@ fn shelves(sizes: &[(f32, f32)]) -> Vec<(f32, f32)> {
 
 /// Top-left for an arrangement of `size`: the top-left of `bounds` when that is
 /// clear by `GAP`, else the nearest free spot, else past everything.
-fn place(size: (f32, f32), bounds: Rect, stationary: &[Rect]) -> (f32, f32) {
+pub(crate) fn place(size: (f32, f32), bounds: Rect, stationary: &[Rect]) -> (f32, f32) {
     let clear = |(x, y): (f32, f32)| {
         let at = Rect { x, y, w: size.0, h: size.1 };
         stationary.iter().all(|o| {
