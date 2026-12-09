@@ -202,6 +202,35 @@ fn click_selects_shift_click_toggles_and_delete_removes(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_deleted_note_waits_in_the_trash_and_a_press_brings_it_back_selected(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        let old = s.create_note("Deleted before", "", None).unwrap();
+        s.delete_node(&old.id).unwrap();
+        ids = Some(two_notes(s));
+    });
+    let (_, bb) = ids.unwrap();
+    let trashed = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.trash.iter().map(|t| t.node.title.clone()).collect::<Vec<_>>());
+    assert_eq!(trashed(&mut b), ["Deleted before"], "what was deleted before the app opened is there");
+
+    b.click(at(550., 150.), NONE);
+    b.cx.simulate_keystrokes("backspace");
+    assert_eq!(trashed(&mut b), ["B", "Deleted before"]);
+
+    b.canvas.update_in(b.cx, |c, window, cx| {
+        c.toggle_trash(cx);
+        c.untrash(&bb, window, cx);
+    });
+    assert_eq!(b.titles(), ["A", "B"]);
+    b.assert_selected(&[&bb]);
+    assert_eq!(trashed(&mut b), ["Deleted before"]);
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(b.titles(), ["A"], "bringing it back is a step of its own");
+    assert_eq!(trashed(&mut b), ["B", "Deleted before"]);
+}
+
+#[gpui::test]
 fn clicking_a_covered_node_brings_it_to_the_front_and_reloads_keep_it_there(cx: &mut TestAppContext) {
     let mut ids = None;
     let mut b = open(cx, |s| {
@@ -1128,9 +1157,8 @@ fn cmd_v_with_a_picture_in_a_note_puts_it_in_the_body_not_on_the_canvas(cx: &mut
     assert_eq!(stored_text(&b).1, format!("first\n\n![](<{}>)\n\nafter", path.display()));
     assert_eq!(std::fs::read(&path).unwrap(), png(200, 100));
     b.other.delete_node(&note).unwrap();
-    assert!(path.exists(), "kept for an undo");
     b.other.purge_orphan_shots().unwrap();
-    assert!(!path.exists(), "the picture goes with its note");
+    assert!(path.exists(), "kept while its note is in the trash");
 }
 
 /// A file dragged in from Finder: the window sees only drop events, no plain

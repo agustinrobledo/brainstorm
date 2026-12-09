@@ -68,7 +68,7 @@ pub fn title(node: &Node) -> String {
     }
 }
 
-fn icon_of(kind: &NodeKind) -> &'static str {
+pub fn icon_of(kind: &NodeKind) -> &'static str {
     match kind {
         NodeKind::Note | NodeKind::Group => ICON_TEXT_T,
         NodeKind::Link { .. } => ICON_LINK,

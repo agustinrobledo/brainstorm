@@ -49,4 +49,4 @@ Nodes live on boards, one canvas each. Before every call the server follows the 
 - `create_group` frames existing nodes, all on one board, in a titled group.
 - `update_node` changes the title, replaces the body, or appends a paragraph. `[[Exact Title]]` mentions are kept in sync as edges.
 - `connect` and `disconnect` manage labelled edges between nodes on the same board.
-- `delete_node` removes a node and its edges.
+- `delete_node` removes a node and its edges. The node waits in the Trash for 30 days, where the user can bring it back.
