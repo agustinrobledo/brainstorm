@@ -9,7 +9,7 @@ use crate::style::{self, ICON_MAGNIFYING_GLASS, Typography as _, len, space, tex
 use crate::toolbar::{CONTROL_HEIGHT, icon, keycap};
 use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-    Styled as _, div, linear_color_stop, linear_gradient, point, px, transparent_black,
+    Styled as _, div, point, px, transparent_black,
 };
 use gpui_component::TitleBar;
 
@@ -37,24 +37,6 @@ pub const TRIGGER_WIDTH: f32 = 320.;
 /// The separator after the traffic lights, XS from them: a 1px line as tall
 /// as Body S type, on the bar's center line.
 pub const SEPARATOR_LEFT: f32 = LIGHTS_END + space::XS;
-
-/// The canvas color behind the bar, fading from neutral-1 to none and
-/// reaching L below the bar so cards pass softly under it. A separate layer
-/// with no listeners: the canvas still takes presses where it shows through.
-pub fn fade(cx: &gpui::Context<Canvas>) -> impl IntoElement {
-    let c = style::colors(cx);
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(len(HEIGHT + space::L))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(c.canvas, 0.35),
-            linear_color_stop(c.canvas.opacity(0.), 1.),
-        ))
-}
 
 pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
@@ -103,7 +85,7 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
         // the canvas below must not also treat the press as a click on it.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
-            // No edge or fill of its own: `fade` draws the background.
+            // No edge or fill of its own: `edge_fade` draws the background.
             TitleBar::new()
                 .h(len(HEIGHT))
                 .border_b_0()

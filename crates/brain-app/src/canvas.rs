@@ -2887,6 +2887,7 @@ impl Render for Canvas {
                         .absolute()
                         .inset_0()
                         .opacity(1.0 - cover)
+                        .child(crate::edge_fade::edges(cx))
                         .children(map)
                         .child(bottom_bar::render(
                             Popovers {
@@ -2906,7 +2907,6 @@ impl Render for Canvas {
                             viewport.size.height,
                             cx,
                         ))
-                        .child(top_bar::fade(cx))
                         .child(top_bar::render(self, cx)),
                 )
             })

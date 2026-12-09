@@ -23,8 +23,8 @@ use crate::top_bar;
 use crate::toolbar::{self, MENU_WIDTH, control, group, icon, keycap, menu_heading, pressable, vertical_separator};
 use gpui::{
     Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, ease_out_quint, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, ease_out_quint,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::scroll::{Scrollable, ScrollableElement as _};
@@ -280,8 +280,7 @@ pub fn render(
         surface(&c, room, Side::Right).child(scroll_body("display-popover").child(appearance(&c, cx)).child(backdrops(&c, cx)))
     });
 
-    // Spans the bottom edge so the canvas color can fade in behind the groups,
-    // mirroring the top bar: none at the top, neutral-1 over the lower half.
+    // Spans the bottom edge; `edge_fade` draws the canvas color behind it.
     // It has no listeners, so presses between the groups still reach the canvas.
     div()
         .absolute()
@@ -289,11 +288,6 @@ pub fn render(
         .left_0()
         .right_0()
         .p(len(space::S))
-        .bg(linear_gradient(
-            0.,
-            linear_color_stop(c.canvas, 0.5),
-            linear_color_stop(c.canvas.opacity(0.), 1.),
-        ))
         .flex()
         .items_end()
         .justify_between()
