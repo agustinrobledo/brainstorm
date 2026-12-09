@@ -48,6 +48,7 @@ pub mod motion {
     /// Dialog-sized surfaces.
     pub const LARGE: Duration = Duration::from_millis(360);
     const LARGE_EASING: [f32; 4] = [0.22, 1.0, 0.36, 1.0];
+    const EASING: [f32; 4] = [0.16, 1.0, 0.3, 1.0];
 
     /// One breath of a pulse: up and back down.
     pub const PULSE: Duration = Duration::from_millis(1600);
@@ -59,7 +60,15 @@ pub mod motion {
 
     /// The Large curve: how far along a move is when `t` of its time has passed.
     pub fn large(t: f32) -> f32 {
-        let [x1, y1, x2, y2] = LARGE_EASING;
+        bezier_ease(LARGE_EASING, t)
+    }
+
+    /// The theme's easing, for `SMALL` motion.
+    pub fn small(t: f32) -> f32 {
+        bezier_ease(EASING, t)
+    }
+
+    fn bezier_ease([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
         let bezier = |a: f32, b: f32, s: f32| {
             let r = 1.0 - s;
             3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
