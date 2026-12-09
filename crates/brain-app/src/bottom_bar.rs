@@ -422,6 +422,8 @@ enum Side {
 
 /// Wide enough for a view's name beside its keys and its two buttons.
 const VIEWS_WIDTH: f32 = 300.;
+/// Wide enough for the longest action beside its keys on one line.
+const SHORTCUTS_WIDTH: f32 = 400.;
 
 /// The theme's Popover: popup surface, radius M, elevation M, opening above
 /// its group with the popover gap. Its content scrolls when the window
@@ -467,7 +469,7 @@ fn scroll_body(id: &'static str) -> Scrollable<Stateful<Div>> {
 
 /// Every shortcut.
 fn shortcuts_popover(c: &Colors, max_height: Pixels) -> impl IntoElement {
-    surface(c, max_height, Side::Left).child(
+    surface(c, max_height, Side::Left).w(px(SHORTCUTS_WIDTH)).child(
         scroll_body("shortcuts-popover")
             .child(div().text_style(text::M).font_weight(weight::MEDIUM).child("Shortcuts"))
             .children(GROUPS.iter().map(|(name, rows)| shortcut_group(name, rows, c))),
@@ -569,7 +571,7 @@ fn shortcut_group(name: &'static str, rows: &[Shortcut], c: &Colors) -> Div {
                 .items_center()
                 .justify_between()
                 .gap(len(space::S))
-                .child(div().truncate().child(*action))
+                .child(div().flex_1().min_w_0().child(*action))
                 .child(div().flex_none().flex().items_center().gap(len(space::XXS)).children(keys.iter().map(|input| match input {
                     Input::Key(key) => keycap(*key, c.neutral_3, c),
                     Input::Gesture(gesture) => div().text_style(text::XS).text_color(c.neutral_7).child(*gesture),
