@@ -27,6 +27,7 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 - Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything.
 - Cmd+K searches every board: all words must match the start of a word, accents aside, and titles rank first. Enter jumps to the node, opening its board.
 - The Inbox at the bottom left holds what has no place yet, shared by every board, and Cmd+I opens it. Press an item to put it at the center of the open board, or drag it to where it should go. Cmd+Z takes it back.
+- Ctrl+Option+Space opens a small capture window from any app, even with the canvas closed. Type a note or paste a link and press Enter to drop it in the Inbox, Shift+Enter for a new line, Esc to cancel. The app stays running without a window, and its Dock icon opens the canvas again. The key is skipped, with a note in the log, when another app holds it.
 - Backspace deletes the selection. Cmd+Z undoes what you did in this window (moves, edits, deletes, connections, pastes), Cmd+Shift+Z redoes it. Changes Claude makes are not undone.
 - Boards: the menu at the top left switches, creates, renames and deletes boards. Cmd+1 to Cmd+9 open the boards in order. Each node lives on one board, and connections stay inside a board.
 - Click a connection to pick it: Backspace removes it, Enter or a double-click labels it.

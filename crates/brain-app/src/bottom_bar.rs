@@ -31,7 +31,15 @@ const ZOOM_STEP: f32 = 1.25;
 type Shortcut = (&'static str, &'static [&'static str]);
 
 const GROUPS: &[(&str, &[Shortcut])] = &[
-    ("Create", &[("New note", &["Double-click"]), ("Paste a link or image", &["⌘", "V"]), ("Add files", &["Drop"])]),
+    (
+        "Create",
+        &[
+            ("New note", &["Double-click"]),
+            ("Paste a link or image", &["⌘", "V"]),
+            ("Add files", &["Drop"]),
+            ("Quick capture from anywhere", &["⌃", "⌥", "Space"]),
+        ],
+    ),
     (
         "Edit",
         &[
