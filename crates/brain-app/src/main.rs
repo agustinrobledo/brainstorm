@@ -13,6 +13,7 @@ mod history;
 mod inbox;
 mod interaction;
 mod kind;
+mod minimap;
 mod arrange;
 mod ask_field;
 mod backdrop;
@@ -94,6 +95,7 @@ fn open_main_window(cx: &mut App) {
     let opened = cx.open_window(options, |window, cx| {
         // Following the system needs the window's appearance.
         style::follow_saved_appearance(window, cx);
+        minimap::load(cx);
         let store = Store::open_default().expect("opening the brain database");
         let view = cx.new(|cx| Canvas::new(store, window, cx).expect("loading the graph"));
         cx.new(|cx| Root::new(view, window, cx))
