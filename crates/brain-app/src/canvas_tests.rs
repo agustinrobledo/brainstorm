@@ -1916,6 +1916,23 @@ fn thinking_about_two_notes_adds_linked_selected_notes_as_one_undo_step(cx: &mut
 }
 
 #[gpui::test]
+fn a_new_note_starts_past_the_edge_label(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    thinking_with(&mut b, |_| Ok(thoughts(&["Objection"])));
+    ask_about_everything(&mut b, "Why did the team choose this approach over every alternative?");
+    b.wait(50);
+
+    let graph = b.other.graph().unwrap();
+    let source = graph.nodes.iter().find(|n| n.title == "B").unwrap().rect;
+    let note = graph.nodes.iter().find(|n| n.title == "Objection").unwrap().rect;
+    let label = graph.edges.iter().find_map(|e| e.label.clone()).unwrap();
+    assert_eq!(label, "Why did the team choose this…");
+    assert!(note.x - (source.x + source.w) >= 150., "gap was {}", note.x - (source.x + source.w));
+}
+
+#[gpui::test]
 fn thoughts_that_land_off_screen_are_brought_into_view(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
