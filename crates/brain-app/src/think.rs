@@ -1,6 +1,7 @@
-//! Asking Claude to think about a selection of notes. The app runs `claude -p`
-//! with a JSON schema and writes the answer itself, so placement, edges and
-//! undo stay the app's. Nothing here touches GPUI.
+//! Asking Claude to think about a selection of notes, or to sort loose notes
+//! into topics. The app runs `claude -p` with a JSON schema and writes the
+//! answer itself, so placement, edges and undo stay the app's. Nothing here
+//! touches GPUI.
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -12,6 +13,8 @@ use std::sync::Arc;
 pub const MAX_THOUGHTS: usize = 3;
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"notes":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"]}}},"required":["notes"]}"#;
+
+const TOPICS_SCHEMA: &str = r#"{"type":"object","properties":{"topics":{"type":"array","minItems":2,"maxItems":6,"items":{"type":"object","properties":{"title":{"type":"string"},"note_ids":{"type":"array","items":{"type":"string"}}},"required":["title","note_ids"]}}},"required":["topics"]}"#;
 
 /// A finder-launched app has a minimal PATH, so the usual install spots come first.
 const CANDIDATES: &[&str] = &["/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
@@ -77,6 +80,42 @@ pub struct Thought {
 
 pub type Thinker = Arc<dyn Fn(&Ask) -> Result<Vec<Thought>> + Send + Sync>;
 
+/// Loose notes to sort into topics. Claude names them `n1`, `n2`, … by position.
+pub struct Organize {
+    pub notes: Vec<Source>,
+}
+
+/// A topic Claude found: a short title and the notes under it, as indexes into
+/// `Organize::notes`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Topic {
+    pub title: String,
+    pub notes: Vec<usize>,
+}
+
+pub type Organizer = Arc<dyn Fn(&Organize) -> Result<Vec<Topic>> + Send + Sync>;
+
+/// Topics with fewer notes than this are not worth a group.
+const MIN_TOPIC_NOTES: usize = 2;
+const ORGANIZE_BODY_CHARS: usize = 300;
+
+pub fn organize_prompt(request: &Organize) -> String {
+    let mut text = String::from(
+        "These are loose notes from the user's canvas, a personal second brain.\n\
+         Write in the same language as the notes.\n\n\
+         Task: Group the notes by topic. Return between 2 and 6 topics. \
+         Each topic has a title of at most 4 words and the ids of its notes, such as n1. \
+         Every note belongs to at most one topic. \
+         Leave out a note that fits no topic.\n",
+    );
+    for (i, note) in request.notes.iter().enumerate() {
+        text.push_str(&format!("\n--- n{}: {}\n", i + 1, note.title));
+        text.push_str(&truncated(&note.body, ORGANIZE_BODY_CHARS));
+        text.push('\n');
+    }
+    text
+}
+
 pub fn prompt(ask: &Ask) -> String {
     let mut text = String::from(
         "These are notes from the user's canvas, a personal second brain.\n\
@@ -138,6 +177,15 @@ struct Reply {
     structured_output: Option<serde_json::Value>,
 }
 
+/// The structured output of a reply, or the error text of a failed run.
+fn structured(stdout: &str) -> Result<Option<serde_json::Value>> {
+    let reply: Reply = serde_json::from_str(stdout).context("Claude did not reply with JSON")?;
+    if reply.is_error {
+        bail!("{}", reply.result.unwrap_or_else(|| "Claude failed".into()));
+    }
+    Ok(reply.structured_output)
+}
+
 #[derive(Deserialize)]
 struct Output {
     notes: Vec<Note>,
@@ -150,11 +198,7 @@ struct Note {
 }
 
 pub fn parse(stdout: &str) -> Result<Vec<Thought>> {
-    let reply: Reply = serde_json::from_str(stdout).context("Claude did not reply with JSON")?;
-    if reply.is_error {
-        bail!("{}", reply.result.unwrap_or_else(|| "Claude failed".into()));
-    }
-    let output = reply.structured_output.context("Claude returned no notes")?;
+    let output = structured(stdout)?.context("Claude returned no notes")?;
     let output: Output = serde_json::from_value(output).context("Claude returned notes in an unexpected shape")?;
     let thoughts: Vec<Thought> = output
         .notes
@@ -166,6 +210,45 @@ pub fn parse(stdout: &str) -> Result<Vec<Thought>> {
         bail!("Claude returned no notes");
     }
     Ok(thoughts)
+}
+
+#[derive(Deserialize)]
+struct TopicsOutput {
+    topics: Vec<RawTopic>,
+}
+
+#[derive(Deserialize)]
+struct RawTopic {
+    title: String,
+    note_ids: Vec<String>,
+}
+
+/// The topics of a reply about `count` notes. Ids that name no note and notes
+/// already in an earlier topic are dropped, then topics left with fewer than
+/// two notes.
+pub fn parse_topics(stdout: &str, count: usize) -> Result<Vec<Topic>> {
+    let output = structured(stdout)?.context("Claude found no topics")?;
+    let output: TopicsOutput = serde_json::from_value(output).context("Claude returned topics in an unexpected shape")?;
+    let mut taken = vec![false; count];
+    let mut topics = Vec::new();
+    for raw in output.topics {
+        // A note stays free for a later topic when this one is dropped.
+        let mut claimed = taken.clone();
+        let notes: Vec<usize> = raw
+            .note_ids
+            .iter()
+            .filter_map(|id| id.trim().strip_prefix('n')?.parse::<usize>().ok()?.checked_sub(1))
+            .filter(|&i| i < count && !std::mem::replace(&mut claimed[i], true))
+            .collect();
+        if notes.len() >= MIN_TOPIC_NOTES {
+            taken = claimed;
+            topics.push(Topic { title: raw.title.trim().to_owned(), notes });
+        }
+    }
+    if topics.is_empty() {
+        bail!("Claude found no topics");
+    }
+    Ok(topics)
 }
 
 fn binary() -> Option<PathBuf> {
@@ -186,17 +269,30 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 pub fn claude(ask: &Ask) -> Result<Vec<Thought>> {
+    run(&installed()?, ask)
+}
+
+pub fn organize(request: &Organize) -> Result<Vec<Topic>> {
+    let count = request.notes.len();
+    exec(&installed()?, TOPICS_SCHEMA, organize_prompt(request), |stdout| parse_topics(stdout, count))
+}
+
+fn installed() -> Result<PathBuf> {
     if cfg!(test) {
         bail!("the real claude is never run in tests");
     }
-    let binary = binary().context("Claude Code is not installed")?;
-    run(&binary, ask)
+    binary().context("Claude Code is not installed")
 }
 
 fn run(binary: &Path, ask: &Ask) -> Result<Vec<Thought>> {
+    exec(binary, SCHEMA, prompt(ask), parse)
+}
+
+/// Runs `claude -p` over `input` and hands its stdout to `parse`.
+fn exec<T>(binary: &Path, schema: &str, input: String, parse: impl Fn(&str) -> Result<T>) -> Result<T> {
     let mut child = Command::new(binary)
         .args(["-p", "--tools", "", "--strict-mcp-config", "--no-session-persistence"])
-        .args(["--output-format", "json", "--json-schema", SCHEMA])
+        .args(["--output-format", "json", "--json-schema", schema])
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -207,8 +303,7 @@ fn run(binary: &Path, ask: &Ask) -> Result<Vec<Thought>> {
             _ => anyhow::Error::new(e).context("could not start Claude"),
         })?;
     let mut stdin = child.stdin.take().context("Claude did not open its input")?;
-    let prompt = prompt(ask);
-    let writer = std::thread::spawn(move || stdin.write_all(prompt.as_bytes()));
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
     let output = child.wait_with_output().context("Claude did not finish")?;
     writer.join().ok();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -359,5 +454,69 @@ echo '{"is_error":false,"structured_output":{"notes":[{"title":"T","body":"B"}]}
     fn run_reports_a_missing_binary_as_not_installed() {
         let missing = Path::new("/nonexistent/claude");
         assert_eq!(run(missing, &ask()).unwrap_err().to_string(), "Claude Code is not installed");
+    }
+
+    fn organize_request() -> Organize {
+        let note = |title: &str, body: &str| Source { title: title.into(), body: body.into(), link: None };
+        Organize { notes: vec![note("Pricing", "Charge per seat."), note("Hiring", &"x".repeat(400)), note("Churn", "")] }
+    }
+
+    #[test]
+    fn the_organize_prompt_lists_notes_by_short_id_with_title_and_a_cut_body() {
+        let text = organize_prompt(&organize_request());
+        for part in ["--- n1: Pricing", "Charge per seat.", "--- n2: Hiring", "--- n3: Churn", "same language", "at most 4 words", "between 2 and 6 topics", "at most one topic", "Leave out a note"] {
+            assert!(text.contains(part), "missing {part:?} in {text}");
+        }
+        assert!(text.contains(&format!("{}…", "x".repeat(300))));
+        assert!(!text.contains(&"x".repeat(301)));
+    }
+
+    fn topics_reply(topics: &str) -> String {
+        format!(r#"{{"is_error":false,"structured_output":{{"topics":{topics}}}}}"#)
+    }
+
+    #[test]
+    fn parse_topics_maps_short_ids_back_to_indexes() {
+        let stdout = topics_reply(r#"[{"title":" Money ","note_ids":["n1","n3"]},{"title":"People","note_ids":["n2","n4"]}]"#);
+        assert_eq!(
+            parse_topics(&stdout, 4).unwrap(),
+            vec![Topic { title: "Money".into(), notes: vec![0, 2] }, Topic { title: "People".into(), notes: vec![1, 3] }]
+        );
+    }
+
+    #[test]
+    fn parse_topics_drops_unknown_ids_repeats_and_topics_under_two_notes() {
+        let stdout = topics_reply(
+            r#"[{"title":"A","note_ids":["n1","n9","n0","x2","n2","n2"]},
+                {"title":"B","note_ids":["n1","n3"]},
+                {"title":"C","note_ids":["n3","n4"]}]"#,
+        );
+        assert_eq!(
+            parse_topics(&stdout, 4).unwrap(),
+            vec![Topic { title: "A".into(), notes: vec![0, 1] }, Topic { title: "C".into(), notes: vec![2, 3] }]
+        );
+    }
+
+    #[test]
+    fn parse_topics_fails_when_nothing_valid_is_left() {
+        let lone = topics_reply(r#"[{"title":"A","note_ids":["n1"]},{"title":"B","note_ids":["n7","n8"]}]"#);
+        assert_eq!(parse_topics(&lone, 3).unwrap_err().to_string(), "Claude found no topics");
+        assert_eq!(parse_topics(&topics_reply("[]"), 3).unwrap_err().to_string(), "Claude found no topics");
+        assert_eq!(parse_topics(r#"{"is_error":false}"#, 3).unwrap_err().to_string(), "Claude found no topics");
+        assert_eq!(parse_topics("oops", 3).unwrap_err().to_string(), "Claude did not reply with JSON");
+        let failed = r#"{"is_error":true,"result":"Credit balance is too low"}"#;
+        assert_eq!(parse_topics(failed, 3).unwrap_err().to_string(), "Credit balance is too low");
+    }
+
+    #[test]
+    fn exec_sends_the_organize_prompt_and_reads_the_topics() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = script(
+            dir.path(),
+            r#"grep -q "n1: Pricing" || exit 3
+echo '{"is_error":false,"structured_output":{"topics":[{"title":"T","note_ids":["n1","n2"]}]}}'"#,
+        );
+        let topics = exec(&fake, TOPICS_SCHEMA, organize_prompt(&organize_request()), |out| parse_topics(out, 3)).unwrap();
+        assert_eq!(topics, vec![Topic { title: "T".into(), notes: vec![0, 1] }]);
     }
 }
