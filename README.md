@@ -26,6 +26,7 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 - A note body supports checklists and code. `- [ ]` items draw checkboxes you click to toggle, with progress next to the title. Fenced blocks draw as code.
 - Cmd+G groups the selected nodes in a titled frame. Drag the header to move the frame and everything inside it. Deleting a group keeps its contents.
 - Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything.
+- A dragged node snaps to the edges and centers of the nodes around it, with a pink guide showing the line; hold Ctrl to move freely. With two or more selected, Arrange next to Ask Claude lines them up or spaces them evenly, and Option+Cmd+arrows align their edges.
 - Zoomed far out, cards become plain blocks and only names show: each group's at a readable size, and the title of each card outside a group. Zooming back in fades the cards' content in.
 - Ctrl+Option+1 to 9 saves where you're looking on the board, and Option+1 to 9 glides back there. Option+← and Option+→ step through the saved views in order, to present a board. Views beside the zoom controls lists them to jump to, rename or delete.
 - The minimap above the zoom controls shows the whole board with the window's view framed. Click it to glide there, or drag on it to steer. The map button beside the zoom controls hides it.

@@ -1,4 +1,5 @@
 mod activity;
+mod align;
 mod block_editor;
 mod blocks;
 mod boards;
