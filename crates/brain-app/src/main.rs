@@ -9,6 +9,7 @@ mod canvas;
 mod edges;
 mod editor;
 mod history;
+mod inbox;
 mod interaction;
 mod kind;
 mod arrange;

@@ -60,8 +60,13 @@ pub fn rows(store: &Store, graph: &Graph, boards: &[Board], query: &str) -> Vec<
     });
     hits.into_iter()
         .map(|Hit { node, snippet }| {
-            let elsewhere = (&node.board != store.board())
-                .then(|| boards.iter().find(|b| b.id == node.board).map(|b| b.name.clone()).unwrap_or_default());
+            let elsewhere = (&node.board != store.board()).then(|| {
+                if node.board.is_inbox() {
+                    "Inbox".to_owned()
+                } else {
+                    boards.iter().find(|b| b.id == node.board).map(|b| b.name.clone()).unwrap_or_default()
+                }
+            });
             Row { node, snippet, elsewhere }
         })
         .collect()
@@ -218,5 +223,11 @@ mod tests {
         let found = rows(&store, &graph, &boards, "rust");
         let shown: Vec<_> = found.iter().map(|r| (r.node.title.as_str(), r.elsewhere.as_deref())).collect();
         assert_eq!(shown, [("Rust notes", None), ("Rust belt road trip", Some("Trips"))]);
+
+        store.use_board(&brain_core::BoardId::inbox()).unwrap();
+        store.create_note("Rust reading list", "", None).unwrap();
+        store.use_board(&home).unwrap();
+        let found = rows(&store, &graph, &boards, "reading");
+        assert_eq!(found.iter().map(|r| r.elsewhere.as_deref()).collect::<Vec<_>>(), [Some("Inbox")]);
     }
 }
