@@ -3,7 +3,7 @@ mod store;
 #[cfg(test)]
 mod test_support;
 
-pub use capture::{capture_page, fetch_title, run_capture_worker};
+pub use capture::{Page, Source, capture_page, fetch_page, run_capture_worker};
 pub use store::{Activity, FIRST_BOARD, Hit, MATCH_END, MATCH_START, Snapshot, Store};
 
 /// Width over height of the picture at `path`, read from its header.
@@ -94,7 +94,7 @@ impl Rect {
 }
 
 /// Lifecycle of the picture a link, image or file node shows. Transitions:
-/// Pending -> Capturing (a worker claims it) -> Ready | Failed.
+/// Pending -> Capturing (a worker claims it) -> Ready | NoPicture | Failed.
 /// A Capturing claim older than `CLAIM_TIMEOUT_SECS` is treated as Pending again,
 /// so a crashed worker never strands a node.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -104,6 +104,8 @@ pub enum Shot {
     Capturing,
     /// `aspect` is width / height of the image at `path`.
     Ready { path: PathBuf, aspect: f32 },
+    /// Captured, and there is no picture to show: a tweet is its text.
+    NoPicture,
     Failed { error: String },
 }
 
@@ -153,6 +155,9 @@ pub struct Node {
     /// A note's picture above its title: a file in the brain's `shots/`.
     pub cover: Option<PathBuf>,
     pub origin: Origin,
+    /// The readable text of what a link or PDF file points at, for search and
+    /// for Claude. Never drawn on the card; `body` stays the user's own words.
+    pub content: Option<String>,
 }
 
 impl Node {
@@ -345,7 +350,7 @@ mod tests {
 
     fn node(id: &str, kind: NodeKind, rect: Rect) -> Node {
         let id = NodeId(id.into());
-        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0, cover: None, origin: Default::default() }
+        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0, cover: None, origin: Default::default(), content: None }
     }
 
     #[test]
