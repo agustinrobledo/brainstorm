@@ -1,6 +1,6 @@
 //! The bottom bar: three toolbar groups floating over the canvas. On the left,
 //! Shortcuts opens a popover listing every shortcut, Activity one listing
-//! what Claude changed and Inbox one listing what waits for a place; in the center, Ask Claude
+//! what Claude changed, Inbox one listing what waits for a place and Trash one listing what was deleted; in the center, Ask Claude
 //! opens the ask field; on the right, the zoom controls and the minimap's switch. Presses on the bar never reach the canvas.
 
 use crate::activity::{self, Panel};
@@ -11,9 +11,11 @@ use crate::camera::Camera;
 use crate::canvas::{Canvas, Thinking};
 use crate::inbox;
 use crate::views;
+use crate::trash;
+use brain_core::Trashed;
 use crate::style::{
     self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MAP_TRIFOLD, ICON_MINUS,
-    ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, ICON_TRAY, Typography as _, len, motion, space, text, weight,
+    ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, ICON_TRASH, ICON_TRAY, Typography as _, len, motion, space, text, weight,
 };
 use crate::top_bar;
 use crate::toolbar::{self, MENU_WIDTH, control, group, icon, keycap, menu_heading, pressable, vertical_separator};
@@ -110,6 +112,8 @@ pub struct Popovers<'a> {
     pub views: views::Panel<'a>,
     /// The Arrange button while two or more nodes are selected.
     pub arrange: Option<Arrange>,
+    /// What is in the trash, while its list is open.
+    pub trash: Option<&'a [Trashed]>,
 }
 
 /// `viewport_height` bounds the shortcuts popover to the room between the bars.
@@ -126,7 +130,7 @@ pub fn render(
     cx: &mut Context<Canvas>,
 ) -> impl IntoElement {
     let c = style::colors(cx);
-    let Popovers { shortcuts: open, activity: panel, inbox: waiting, views: saved, arrange } = popovers;
+    let Popovers { shortcuts: open, activity: panel, inbox: waiting, views: saved, arrange, trash: deleted } = popovers;
     let shortcuts = control("shortcuts", &c, cx, |canvas, _, cx| canvas.toggle_shortcuts(cx))
         .when(open, |el| el.bg(c.neutral_3))
         .child(icon(ICON_KEYBOARD, c.neutral_10))
@@ -147,6 +151,11 @@ pub fn render(
         .when(count > 0, |el| {
             el.child(div().text_style(text::XS).text_color(c.neutral_7).font_features(style::tabular()).child(count.to_string()))
         });
+
+    let trash_button = control("trash", &c, cx, |canvas, _, cx| canvas.toggle_trash(cx))
+        .when(deleted.is_some(), |el| el.bg(c.neutral_3))
+        .child(icon(ICON_TRASH, c.neutral_10))
+        .child("Trash");
 
     let running = thinking.is_running();
     let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_ask_field(window, cx);
@@ -261,6 +270,7 @@ pub fn render(
                 .child(shortcuts)
                 .child(activity)
                 .child(inbox_button)
+                .child(trash_button)
                 .when(open, |el| el.child(popover(&c, room, cx)))
                 .when_some(panel.rows, |el, rows| {
                     let list = activity::list(rows, &c, cx).id("activity-popover").flex_1().min_h_0().overflow_y_scrollbar();
@@ -268,6 +278,10 @@ pub fn render(
                 })
                 .when(waiting.open, |el| {
                     let list = inbox::list(waiting.items, &c, cx).id("inbox-popover").flex_1().min_h_0().overflow_y_scrollbar();
+                    el.child(surface(&c, room, Side::Left).child(list))
+                })
+                .when_some(deleted, |el, items| {
+                    let list = trash::list(items, &c, cx).id("trash-popover").flex_1().min_h_0().overflow_y_scrollbar();
                     el.child(surface(&c, room, Side::Left).child(list))
                 })
         }))

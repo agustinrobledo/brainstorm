@@ -23,7 +23,7 @@ pub struct Store {
 }
 
 /// Bumped with every schema change; `migrate` walks a database up to it.
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 /// The name of the board that takes the nodes of a database from before boards.
 pub const FIRST_BOARD: &str = "Brainstorm";
@@ -167,6 +167,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         if at < 7 {
             migrate_to_v7(&tx)?;
         }
+        if at < 8 {
+            migrate_to_v8(&tx)?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(tx.commit()?)
     })();
@@ -283,6 +286,50 @@ fn migrate_to_v7(tx: &Transaction) -> Result<()> {
         );",
     )?;
     Ok(())
+}
+
+/// Deleted nodes, each as the snapshot that brings it back with its edges.
+fn migrate_to_v8(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS trash (
+            id TEXT PRIMARY KEY,
+            deleted_at INTEGER NOT NULL,
+            snapshot TEXT NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+/// How long a deleted node waits in the trash.
+pub const TRASH_DAYS: i64 = 30;
+/// How many daily backups are kept. Fewer days than the trash keeps, so
+/// every picture a backup refers to is still in `shots/`.
+pub const BACKUP_DAYS: usize = 14;
+
+/// A node in the trash.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trashed {
+    pub node: Node,
+    /// Unix seconds.
+    pub deleted_at: i64,
+}
+
+/// An empty note holds nothing to miss: it is deleted, not kept.
+fn worth_keeping(n: &Node) -> bool {
+    n.kind != NodeKind::Note || !n.title.trim().is_empty() || !n.body.trim().is_empty() || n.cover.is_some()
+}
+
+/// The `y-m-d` of a unix day, in UTC (Howard Hinnant's civil_from_days).
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
 /// How many activity rows are kept.
@@ -448,6 +495,40 @@ impl Store {
         &self.dir
     }
 
+    /// Where `back_up` keeps its copies of the database.
+    pub fn backups_dir(&self) -> PathBuf {
+        self.dir.join("backups")
+    }
+
+    /// Copies the database to `backups/brain-<date>.db` once a day (UTC),
+    /// and keeps the newest `BACKUP_DAYS`. Returns the new copy, or `None`
+    /// when today's is already there. A copy is whole or absent: it is
+    /// written under another name and renamed.
+    pub fn back_up(&self) -> Result<Option<PathBuf>> {
+        let dir = self.backups_dir();
+        std::fs::create_dir_all(&dir)?;
+        let (y, m, d) = civil(now().div_euclid(86_400));
+        let path = dir.join(format!("brain-{y:04}-{m:02}-{d:02}.db"));
+        if path.exists() {
+            return Ok(None);
+        }
+        let partial = dir.join("brain-partial.tmp");
+        let _ = std::fs::remove_file(&partial);
+        self.conn.execute("VACUUM INTO ?1", [partial.to_string_lossy()])?;
+        std::fs::rename(&partial, &path)?;
+        let mut copies: Vec<PathBuf> = std::fs::read_dir(&dir)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("brain-")) && p.extension().is_some_and(|e| e == "db"))
+            .collect();
+        copies.sort();
+        let extra = copies.len().saturating_sub(BACKUP_DAYS);
+        for old in &copies[..extra] {
+            std::fs::remove_file(old)?;
+        }
+        Ok(Some(path))
+    }
+
     pub fn shot_path(&self, id: &NodeId, ext: &str) -> PathBuf {
         self.dir.join("shots").join(format!("{id}.{ext}"))
     }
@@ -585,8 +666,8 @@ impl Store {
         Ok(n as usize)
     }
 
-    /// Deletes `board` and every node on it. The last board and the inbox
-    /// cannot go. A
+    /// Deletes `board`, and every node on it goes to the trash. The last
+    /// board and the inbox cannot go. A
     /// store looking at it, or a deleted active board, moves to the oldest
     /// board left.
     pub fn delete_board(&mut self, board: &BoardId) -> Result<()> {
@@ -596,10 +677,12 @@ impl Store {
         if self.boards()?.len() <= 1 {
             bail!("the last board cannot be deleted");
         }
-        let n = self.conn.execute("DELETE FROM boards WHERE id = ?1", [&board.0])?;
-        if n == 0 {
+        if !self.board_exists(board)? {
             bail!("board {board} not found");
         }
+        let doomed: Vec<NodeId> = self.graph_of(board)?.nodes.into_iter().map(|n| n.id).collect();
+        self.bin(&doomed)?;
+        self.conn.execute("DELETE FROM boards WHERE id = ?1", [&board.0])?;
         let active = self.active_board()?;
         let looking = if &self.board == board { active.clone() } else { self.board.clone() };
         self.set_active_board(&active)?;
@@ -737,10 +820,10 @@ impl Store {
     /// so does an edge to a node that no longer exists.
     pub fn restore(&self, snapshot: &Snapshot) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        for id in &snapshot.ids {
-            if !snapshot.has(id) {
-                tx.execute("DELETE FROM nodes WHERE id = ?1", [&id.0])?;
-            }
+        let gone: Vec<NodeId> = snapshot.ids.iter().filter(|id| !snapshot.has(id)).cloned().collect();
+        self.bin(&gone)?;
+        for id in &gone {
+            tx.execute("DELETE FROM nodes WHERE id = ?1", [&id.0])?;
         }
         let columns = NODE_COLUMNS.join(", ");
         let marks = (1..=NODE_COLUMNS.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
@@ -751,6 +834,10 @@ impl Store {
         );
         for row in &snapshot.rows {
             tx.execute(&upsert, params_from_iter(row.iter()))?;
+        }
+        // Back on the canvas, out of the trash. One whose board is gone stays in it.
+        for id in snapshot.present() {
+            tx.execute("DELETE FROM trash WHERE id = ?1 AND EXISTS (SELECT 1 FROM nodes WHERE id = ?1)", [&id.0])?;
         }
         for id in &snapshot.ids {
             tx.execute("DELETE FROM edges WHERE src = ?1 OR dst = ?1", [&id.0])?;
@@ -810,11 +897,13 @@ impl Store {
         Ok(self.conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM activity", [], |r| r.get(0))?)
     }
 
-    /// Deletes the files in `shots/` whose node is gone. Deleting a node keeps
-    /// its files so an undo can bring it back whole; the app calls this when it
-    /// starts, before there is anything to undo.
+    /// Empties the trash of what waited `TRASH_DAYS`, then deletes the files
+    /// in `shots/` whose node is gone from the canvas and the trash both.
+    /// Deleting a node keeps its files so an undo can bring it back whole;
+    /// the app calls this when it starts, before there is anything to undo.
     pub fn purge_orphan_shots(&self) -> Result<usize> {
-        let mut stmt = self.conn.prepare("SELECT id FROM nodes")?;
+        self.conn.execute("DELETE FROM trash WHERE deleted_at < ?1", [now() - TRASH_DAYS * 86_400])?;
+        let mut stmt = self.conn.prepare("SELECT id FROM nodes UNION SELECT id FROM trash")?;
         let alive: HashSet<String> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         let mut purged = 0;
         for entry in std::fs::read_dir(self.dir.join("shots"))?.flatten() {
@@ -1057,8 +1146,63 @@ impl Store {
     /// until `purge_orphan_shots`, so an undo finds them; a file node's own
     /// file lives elsewhere and is never touched.
     pub fn delete_node(&self, id: &NodeId) -> Result<()> {
+        self.bin(std::slice::from_ref(id))?;
         let n = self.conn.execute("DELETE FROM nodes WHERE id = ?1", [&id.0])?;
         ensure_found(n, id)
+    }
+
+    /// Puts the nodes `ids` in the trash as they are now, with their edges,
+    /// before they are deleted. Every way a node leaves the canvas goes
+    /// through here, except an empty note's.
+    fn bin(&self, ids: &[NodeId]) -> Result<()> {
+        let t = now();
+        for id in ids {
+            let Some(node) = self.node(id)? else { continue };
+            if worth_keeping(&node) {
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO trash (id, deleted_at, snapshot) VALUES (?1, ?2, ?3)",
+                    params![id.0, t, self.snapshot(std::slice::from_ref(id))?.to_json()?],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What is in the trash, most recently deleted first.
+    pub fn trash(&self) -> Result<Vec<Trashed>> {
+        let mut stmt = self.conn.prepare("SELECT deleted_at, snapshot FROM trash ORDER BY deleted_at DESC, rowid DESC")?;
+        let rows: Vec<(i64, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        let columns = SELECT_NODE.strip_suffix(" FROM nodes").expect("SELECT_NODE reads nodes");
+        let aliased = NODE_COLUMNS.iter().enumerate().map(|(i, c)| format!("?{} AS {c}", i + 1)).collect::<Vec<_>>().join(", ");
+        let mut decode = self.conn.prepare(&format!("{columns} FROM (SELECT {aliased})"))?;
+        let mut trashed = Vec::new();
+        for (deleted_at, json) in rows {
+            let snapshot = Snapshot::from_json(&json)?;
+            let Some(row) = snapshot.rows.first() else { continue };
+            let node = decode.query_row(params_from_iter(row.iter()), row_to_node)?;
+            trashed.push(Trashed { node, deleted_at });
+        }
+        Ok(trashed)
+    }
+
+    /// Brings `id` back from the trash with the edges it had to nodes that
+    /// are still there. A node whose board is gone comes back on `fallback`.
+    pub fn untrash(&self, id: &NodeId, fallback: &BoardId) -> Result<Node> {
+        let json: String = self
+            .conn
+            .query_row("SELECT snapshot FROM trash WHERE id = ?1", [&id.0], |r| r.get(0))
+            .optional()?
+            .with_context(|| format!("node {id} is not in the trash"))?;
+        let mut snapshot = Snapshot::from_json(&json)?;
+        if let Some(board) = snapshot.board()
+            && !self.board_exists(&board)?
+        {
+            for row in &mut snapshot.rows {
+                row[2] = Value::Text(fallback.0.clone());
+            }
+        }
+        self.restore(&snapshot)?;
+        self.node(id)?.with_context(|| format!("node {id} did not come back"))
     }
 
     /// Idempotent: connecting twice updates the label. Both nodes must be on
@@ -1651,7 +1795,9 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         assert_eq!(s.claim_capture().unwrap(), None);
 
         s.delete_node(&n.id).unwrap();
-        assert!(path.exists(), "kept for an undo");
+        assert_eq!(s.purge_orphan_shots().unwrap(), 0);
+        assert!(path.exists(), "kept while the node is in the trash");
+        s.conn.execute("UPDATE trash SET deleted_at = 0", []).unwrap();
         assert_eq!(s.purge_orphan_shots().unwrap(), 1);
         assert!(!path.exists());
     }
@@ -1694,9 +1840,117 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         assert_eq!(s.node(&file.id).unwrap().unwrap().kind, NodeKind::File { path: doc.clone(), shot: Shot::Ready { path: thumb.clone(), aspect: 4.0 / 3.0 } });
 
         s.delete_node(&file.id).unwrap();
+        s.conn.execute("UPDATE trash SET deleted_at = 0", []).unwrap();
         s.purge_orphan_shots().unwrap();
         assert_eq!(std::fs::read_to_string(&doc).unwrap(), "mine");
         assert!(!thumb.exists());
+    }
+
+    fn trashed_ids(s: &Store) -> Vec<NodeId> {
+        s.trash().unwrap().into_iter().map(|t| t.node.id).collect()
+    }
+
+    #[test]
+    fn a_deleted_node_waits_in_the_trash_and_comes_back_with_its_edges() {
+        let (_d, s) = store();
+        let a = s.create_note("A", "body", None).unwrap();
+        let b = s.create_note("B", "", None).unwrap();
+        s.connect(&a.id, &b.id, Some("why")).unwrap();
+        s.delete_node(&a.id).unwrap();
+
+        let trash = s.trash().unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!((trash[0].node.title.as_str(), trash[0].node.body.as_str(), trash[0].node.rect), ("A", "body", a.rect));
+        assert!(s.graph().unwrap().edges.is_empty());
+
+        let back = s.untrash(&a.id, s.board()).unwrap();
+        assert_eq!(back, s.node(&a.id).unwrap().unwrap());
+        assert_eq!(s.graph().unwrap().edges[0].label.as_deref(), Some("why"));
+        assert!(trashed_ids(&s).is_empty());
+        assert!(s.untrash(&a.id, s.board()).is_err(), "it is no longer there");
+    }
+
+    #[test]
+    fn an_empty_note_is_deleted_outright() {
+        let (_d, s) = store();
+        let blank = s.create_note(" ", "\n", None).unwrap();
+        s.delete_node(&blank.id).unwrap();
+        assert!(trashed_ids(&s).is_empty());
+    }
+
+    #[test]
+    fn undo_takes_a_node_out_of_the_trash_and_redo_puts_it_back() {
+        let (_d, s) = store();
+        let n = s.create_note("Keep", "", None).unwrap();
+        let before = s.snapshot(std::slice::from_ref(&n.id)).unwrap();
+        s.delete_node(&n.id).unwrap();
+        let after = s.snapshot(std::slice::from_ref(&n.id)).unwrap();
+
+        s.restore(&before).unwrap();
+        assert!(trashed_ids(&s).is_empty());
+        s.restore(&after).unwrap();
+        assert_eq!(trashed_ids(&s), [n.id.clone()], "a redone delete is as safe as the first");
+    }
+
+    #[test]
+    fn a_deleted_board_s_nodes_go_to_the_trash_and_come_back_on_another_board() {
+        let (_d, mut s) = store();
+        let first = s.board().clone();
+        let doomed = s.create_board("Doomed").unwrap();
+        s.use_board(&doomed.id).unwrap();
+        let n = s.create_note("Stranded", "", None).unwrap();
+        s.delete_board(&doomed.id).unwrap();
+
+        let trash = s.trash().unwrap();
+        assert_eq!((trash.len(), &trash[0].node.board), (1, &doomed.id));
+        assert_eq!(s.untrash(&n.id, &first).unwrap().board, first);
+    }
+
+    #[test]
+    fn the_trash_forgets_after_thirty_days_and_its_pictures_go_with_it() {
+        let (_d, s) = store();
+        let n = s.create_image(&crate::test_support::png(4, 3), "png", None).unwrap();
+        let old = s.create_image(&crate::test_support::png(4, 3), "png", None).unwrap();
+        s.delete_node(&n.id).unwrap();
+        s.delete_node(&old.id).unwrap();
+        let long_ago = now() - TRASH_DAYS * 86_400 - 1;
+        s.conn.execute("UPDATE trash SET deleted_at = ?1 WHERE id = ?2", params![long_ago, old.id.0]).unwrap();
+
+        assert_eq!(s.purge_orphan_shots().unwrap(), 1);
+        assert_eq!(trashed_ids(&s), [n.id.clone()]);
+        assert!(s.shot_path(&n.id, "png").exists(), "a picture in the trash is kept");
+        assert!(!s.shot_path(&old.id, "png").exists());
+    }
+
+    #[test]
+    fn a_backup_is_made_once_a_day_and_only_the_newest_are_kept() {
+        let (_d, s) = store();
+        s.create_note("Saved", "", None).unwrap();
+        let dir = s.backups_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        for day in 1..=BACKUP_DAYS {
+            std::fs::write(dir.join(format!("brain-2000-01-{day:02}.db")), "old").unwrap();
+        }
+
+        let copy = s.back_up().unwrap().expect("none yet today");
+        assert_eq!(s.back_up().unwrap(), None, "one a day");
+        let (y, m, d) = civil(now().div_euclid(86_400));
+        assert_eq!(copy.file_name().unwrap().to_string_lossy(), format!("brain-{y:04}-{m:02}-{d:02}.db"));
+        let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(kept.len(), BACKUP_DAYS);
+        assert!(!kept.contains(&"brain-2000-01-01.db".to_owned()), "the oldest went");
+
+        let restored = tempfile::tempdir().unwrap();
+        std::fs::copy(&copy, restored.path().join("brain.db")).unwrap();
+        let titles: Vec<String> = Store::open(restored.path()).unwrap().graph().unwrap().nodes.into_iter().map(|n| n.title).collect();
+        assert_eq!(titles, ["Saved"]);
+    }
+
+    #[test]
+    fn civil_dates_match_known_days() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(11_016), (2000, 2, 29));
+        assert_eq!(civil(20_796), (2026, 12, 9));
     }
 
     #[test]

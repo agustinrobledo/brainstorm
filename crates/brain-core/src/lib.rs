@@ -4,7 +4,7 @@ mod store;
 mod test_support;
 
 pub use capture::{Page, Source, capture_page, fetch_page, run_capture_worker};
-pub use store::{Activity, FIRST_BOARD, Hit, MATCH_END, MATCH_START, Snapshot, Store};
+pub use store::{Activity, BACKUP_DAYS, FIRST_BOARD, Hit, MATCH_END, MATCH_START, Snapshot, Store, TRASH_DAYS, Trashed};
 
 /// Width over height of the picture at `path`, read from its header.
 pub fn image_aspect(path: &Path) -> Option<f32> {
