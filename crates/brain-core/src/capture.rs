@@ -128,9 +128,33 @@ fn fetch_text(url: &str, secs: u64, limit: u64) -> Result<String> {
     Ok(text)
 }
 
+/// What a page's URL served: a path does not say, the Content-Type does.
+enum Document {
+    Html(String),
+    Pdf(Vec<u8>),
+}
+
+fn fetch_document(url: &str) -> Result<Document> {
+    let mut response = agent(30).get(url).header("User-Agent", "Mozilla/5.0 (Macintosh) brainstorm").call()?;
+    let pdf = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.trim().to_ascii_lowercase().starts_with("application/pdf"));
+    let body = response.body_mut().with_config();
+    Ok(if pdf {
+        Document::Pdf(body.limit(MAX_DOWNLOAD).read_to_vec()?)
+    } else {
+        Document::Html(body.limit(PAGE_LIMIT).read_to_string()?)
+    })
+}
+
 /// Best effort, from one fetch: the page's `<title>` and its readable text.
 pub fn fetch_page(url: &str) -> Page {
-    fetch_text(url, 8, PAGE_LIMIT).map(|html| parse_page(&html)).unwrap_or_default()
+    match fetch_document(url) {
+        Ok(Document::Html(html)) => parse_page(&html),
+        _ => Page::default(),
+    }
 }
 
 fn parse_page(html: &str) -> Page {
@@ -358,7 +382,10 @@ fn download_image(url: &str, store: &Store, id: &NodeId) -> Result<PathBuf> {
 
 /// Fetches the PDF at `url` into `out`. Servers label PDFs carelessly, so the file's own header decides.
 fn download_pdf(url: &str, out: &Path) -> Result<()> {
-    let (_, bytes) = download(url)?;
+    save_pdf(&download(url)?.1, out)
+}
+
+fn save_pdf(bytes: &[u8], out: &Path) -> Result<()> {
     if !bytes.starts_with(b"%PDF") {
         bail!("not a PDF");
     }
@@ -412,11 +439,13 @@ struct Captured {
     picture: std::result::Result<Option<PathBuf>, String>,
     title: Option<String>,
     content: Option<String>,
+    /// The link turned out to be a PDF, whatever its URL looks like.
+    pdf: bool,
 }
 
 impl Captured {
     fn of(picture: Result<PathBuf>) -> Self {
-        Self { picture: picture.map(Some).map_err(|e| e.to_string()), title: None, content: None }
+        Self { picture: picture.map(Some).map_err(|e| e.to_string()), title: None, content: None, pdf: false }
     }
 }
 
@@ -469,12 +498,18 @@ fn youtube_picture(video: &str, store: &Store, id: &NodeId, services: &Services)
 
 fn capture_link(url: &str, store: &Store, id: &NodeId, services: &Services) -> Captured {
     match Source::of(url) {
-        Source::Page => {
-            let out = store.shot_path(id, "png");
-            let picture = capture_page(url, &out).map(|()| out);
-            let page = fetch_page(url);
-            Captured { title: page.title, content: page.text, ..Captured::of(picture) }
-        }
+        Source::Page => match fetch_document(url) {
+            Ok(Document::Pdf(bytes)) => capture_pdf(store, id, save_pdf(&bytes, &store.shot_path(id, "pdf"))),
+            fetched => {
+                let page = match fetched {
+                    Ok(Document::Html(html)) => parse_page(&html),
+                    _ => Page::default(),
+                };
+                let out = store.shot_path(id, "png");
+                let picture = capture_page(url, &out).map(|()| out);
+                Captured { title: page.title, content: page.text, ..Captured::of(picture) }
+            }
+        },
         Source::YouTube { id: video } => {
             let picture = youtube_picture(&video, store, id, services);
             let video = oembed(&format!("{}/oembed", services.youtube), url, "&format=json").ok();
@@ -489,16 +524,21 @@ fn capture_link(url: &str, store: &Store, id: &NodeId, services: &Services) -> C
                 picture: Ok(None),
                 title: tweet.author_name.map(|author| format!("{author} on X")),
                 content: tweet.html.as_deref().and_then(tweet_text),
+                pdf: false,
             },
             Err(e) => Captured::of(Err(e.context("tweet unavailable"))),
         },
-        Source::Pdf => {
-            let pdf = store.shot_path(id, "pdf");
-            let png = store.shot_path(id, "png");
-            let picture = download_pdf(url, &pdf).and_then(|()| thumbnail(&pdf, &png)).map(|()| png);
-            Captured { content: pdf.is_file().then(|| pdf_text(&pdf)).flatten(), ..Captured::of(picture) }
-        }
+        Source::Pdf => capture_pdf(store, id, download_pdf(url, &store.shot_path(id, "pdf"))),
     }
+}
+
+/// A PDF link once its file has been saved (or not, per `saved`): the first
+/// page as the picture and the text from the file.
+fn capture_pdf(store: &Store, id: &NodeId, saved: Result<()>) -> Captured {
+    let pdf = store.shot_path(id, "pdf");
+    let png = store.shot_path(id, "png");
+    let picture = saved.and_then(|()| thumbnail(&pdf, &png)).map(|()| png);
+    Captured { content: pdf.is_file().then(|| pdf_text(&pdf)).flatten(), pdf: true, ..Captured::of(picture) }
 }
 
 fn capture_file(src: &Path, store: &Store, id: &NodeId) -> Captured {
@@ -519,7 +559,11 @@ fn drain(dir: &Path, services: &Services) -> Result<usize> {
     let mut done = 0;
     while let Some((id, job)) = store.claim_capture()? {
         let captured = match job {
-            Job::Screenshot(url) => capture_link(&url, &store, &id, services),
+            Job::Screenshot(url) => {
+                let captured = capture_link(&url, &store, &id, services);
+                store.set_pdf(&id, captured.pdf)?;
+                captured
+            }
             Job::Download(url) => Captured::of(download_image(&url, &store, &id)),
             Job::Thumbnail(src) => capture_file(&src, &store, &id),
         };
@@ -821,6 +865,33 @@ mod tests {
     }
 
     #[test]
+    fn a_pages_content_type_says_whether_it_is_a_pdf_whatever_its_path() {
+        let base = serve(vec![
+            ("/pdf/1706.03762", "application/pdf; charset=binary", MINIMAL_PDF.as_bytes().to_vec()),
+            ("/article", "text/html", b"<title>T</title>".to_vec()),
+        ]);
+        assert!(matches!(fetch_document(&format!("{base}/pdf/1706.03762")), Ok(Document::Pdf(b)) if b.starts_with(b"%PDF")));
+        assert!(matches!(fetch_document(&format!("{base}/article")), Ok(Document::Html(h)) if h.contains("<title>")));
+    }
+
+    #[test]
+    fn a_page_served_as_a_pdf_is_a_pdf_link_and_a_bad_one_fails_as_such() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let base = serve(vec![("/pdf/1706.03762", "application/pdf", b"<html>login wall</html>".to_vec())]);
+        let node = store.create_link(&format!("{base}/pdf/1706.03762"), None, "", None).unwrap();
+        assert!(!node.pdf);
+
+        drain(dir.path(), &services(&base)).unwrap();
+        let node = store.node(&node.id).unwrap().unwrap();
+        assert!(node.pdf, "the app tags it from this, not from the url");
+        assert_eq!(node.kind, NodeKind::Link {
+            url: format!("{base}/pdf/1706.03762"),
+            shot: Shot::Failed { error: "not a PDF".into() },
+        });
+    }
+
+    #[test]
     fn a_download_that_is_not_a_pdf_fails_the_link() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -849,19 +920,21 @@ mod tests {
     fn a_pdf_link_and_a_pdf_file_get_a_thumbnail_and_searchable_text() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let base = serve(vec![("/paper.pdf", "application/pdf", MINIMAL_PDF.as_bytes().to_vec())]);
+        let base = serve(vec![("/paper.pdf", "application/pdf", MINIMAL_PDF.as_bytes().to_vec()), ("/pdf/42", "application/pdf", MINIMAL_PDF.as_bytes().to_vec())]);
         let link = store.create_link(&format!("{base}/paper.pdf"), None, "", None).unwrap();
+        let bare = store.create_link(&format!("{base}/pdf/42"), None, "", None).unwrap();
         let file_path = dir.path().join("local.pdf");
         std::fs::write(&file_path, MINIMAL_PDF).unwrap();
         let file = store.create_file(&file_path, None).unwrap();
 
-        assert_eq!(drain(dir.path(), &services(&base)).unwrap(), 2);
-        for id in [link.id.clone(), file.id] {
+        assert_eq!(drain(dir.path(), &services(&base)).unwrap(), 3);
+        assert!(store.node(&bare.id).unwrap().unwrap().pdf);
+        for id in [link.id.clone(), bare.id, file.id] {
             let node = store.node(&id).unwrap().unwrap();
             assert_eq!(node.content.as_deref(), Some("Hello brain"));
             assert!(matches!(node.kind, NodeKind::Link { shot: Shot::Ready { .. }, .. } | NodeKind::File { shot: Shot::Ready { .. }, .. }), "{:?}", node.kind);
         }
-        assert_eq!(store.search("hello", 5).unwrap().len(), 2);
+        assert_eq!(store.search("hello", 5).unwrap().len(), 3);
         assert!(dir.path().join("shots").join(format!("{}.pdf", link.id)).exists());
     }
 

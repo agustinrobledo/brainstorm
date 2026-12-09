@@ -88,15 +88,16 @@ fn nodes_v6_ddl(name: &str) -> String {
     updated_at INTEGER NOT NULL,
     cover TEXT,
     origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user','claude')),
-    content TEXT
+    content TEXT,
+    pdf INTEGER NOT NULL DEFAULT 0
 );"
     )
 }
 
-const NODE_COLUMNS: [&str; 20] = [
+const NODE_COLUMNS: [&str; 21] = [
     "id", "kind", "board", "title", "title_is_placeholder", "body", "source", "x", "y", "w", "h",
     "shot_state", "shot_detail", "shot_claimed_at", "aspect", "created_at", "updated_at", "cover", "origin",
-    "content",
+    "content", "pdf",
 ];
 
 const EDGES_DDL: &str = "
@@ -208,7 +209,7 @@ fn migrate_to_v2(tx: &Transaction) -> Result<()> {
 
     // The columns a v1 table has: every one but those later versions added.
     let columns =
-        NODE_COLUMNS.iter().filter(|c| !["board", "cover", "origin", "content"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
+        NODE_COLUMNS.iter().filter(|c| !["board", "cover", "origin", "content", "pdf"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
     tx.execute_batch(&nodes_ddl("nodes_new"))?;
     tx.execute(&format!("INSERT INTO nodes_new (board, {columns}) SELECT ?1, {columns} FROM nodes"), [&first.0])?;
     tx.execute_batch(
@@ -246,14 +247,14 @@ fn migrate_to_v5(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-/// The readable text of what a link or PDF points at, and a shot state for
-/// links with no picture. SQLite cannot widen a CHECK, so `nodes` is rebuilt,
+/// The readable text of what a link or PDF points at, a flag for links that
+/// serve a PDF, and a shot state for links with no picture. SQLite cannot widen a CHECK, so `nodes` is rebuilt,
 /// and a full-text table cannot gain a column, so the index is too. Earlier
 /// versions did not build it: this is the one place it is made.
 fn migrate_to_v6(tx: &Transaction) -> Result<()> {
     tx.execute_batch("DROP TABLE IF EXISTS nodes_fts;")?;
     tx.execute_batch(&nodes_v6_ddl("nodes_new"))?;
-    let columns = NODE_COLUMNS.iter().filter(|c| **c != "content").copied().collect::<Vec<_>>().join(", ");
+    let columns = NODE_COLUMNS.iter().filter(|c| !["content", "pdf"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
     tx.execute_batch(&format!(
         "INSERT INTO nodes_new ({columns}) SELECT {columns} FROM nodes;
          DROP TABLE nodes; ALTER TABLE nodes_new RENAME TO nodes;
@@ -1061,6 +1062,12 @@ impl Store {
         Ok(())
     }
 
+    /// Records whether the link at `id` serves a PDF.
+    pub fn set_pdf(&self, id: &NodeId, pdf: bool) -> Result<()> {
+        let n = self.conn.execute("UPDATE nodes SET pdf = ?2 WHERE id = ?1", params![id.0, pdf])?;
+        ensure_found(n, id)
+    }
+
     /// Top-left for a new node of `size` beside `anchor`, clear of every stored node.
     pub fn free_spot_near(&self, anchor: &NodeId, size: (f32, f32)) -> Result<(f32, f32)> {
         let anchor = self.node(anchor)?.with_context(|| format!("node {anchor} not found"))?;
@@ -1085,7 +1092,7 @@ impl Store {
 }
 
 const SELECT_NODE: &str = "SELECT id, kind, title, body, source, x, y, w, h, shot_state, shot_detail, \
-                           aspect, created_at, updated_at, board, cover, origin, content FROM nodes";
+                           aspect, created_at, updated_at, board, cover, origin, content, pdf FROM nodes";
 
 fn row_to_edge(r: &Row) -> rusqlite::Result<Edge> {
     Ok(Edge { from: NodeId(r.get(0)?), to: NodeId(r.get(1)?), label: r.get(2)?, mention: r.get(3)? })
@@ -1119,6 +1126,7 @@ fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
             _ => Origin::User,
         },
         content: r.get(17)?,
+        pdf: r.get(18)?,
     })
 }
 

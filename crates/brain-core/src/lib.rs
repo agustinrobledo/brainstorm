@@ -158,6 +158,9 @@ pub struct Node {
     /// The readable text of what a link or PDF file points at, for search and
     /// for Claude. Never drawn on the card; `body` stays the user's own words.
     pub content: Option<String>,
+    /// A link whose address served a PDF, whatever its path says. The card
+    /// tags it from this, since the url alone cannot tell.
+    pub pdf: bool,
 }
 
 impl Node {
@@ -350,7 +353,7 @@ mod tests {
 
     fn node(id: &str, kind: NodeKind, rect: Rect) -> Node {
         let id = NodeId(id.into());
-        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0, cover: None, origin: Default::default(), content: None }
+        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0, cover: None, origin: Default::default(), content: None, pdf: false }
     }
 
     #[test]
