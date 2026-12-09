@@ -23,6 +23,7 @@ mod palette;
 mod style;
 mod think;
 mod toolbar;
+mod trash;
 mod trip;
 mod views;
 mod top_bar;
@@ -75,6 +76,7 @@ fn main() {
 
         open_main_window(cx);
         listen_for_capture_hotkey(cx);
+        std::thread::spawn(back_up_daily);
         if std::env::var_os(OPEN_CAPTURE_ENV).is_some() {
             capture::toggle(cx);
         }
@@ -109,6 +111,24 @@ fn open_main_window(cx: &mut App) {
         Err(e) => eprintln!("brain: opening the window: {e:#}"),
     })
     .detach();
+}
+
+/// How often the backup thread checks whether today's copy exists.
+const BACKUP_CHECK: Duration = Duration::from_secs(60 * 60);
+
+/// Copies the database once a day for as long as the app runs, on its own
+/// connection so a copy never holds up the canvas.
+fn back_up_daily() {
+    let store = match Store::open_default() {
+        Ok(store) => store,
+        Err(e) => return eprintln!("brain: opening the database for backups: {e:#}"),
+    };
+    loop {
+        if let Err(e) = store.back_up() {
+            eprintln!("brain: backing up the database: {e:#}");
+        }
+        std::thread::sleep(BACKUP_CHECK);
+    }
 }
 
 /// Registers ⌃⌥Space system-wide and opens quick capture when it is pressed.

@@ -9,7 +9,7 @@ An infinite canvas for notes and web pages, built with GPUI. Claude reads and wr
 open target/Brainstorm.app
 ```
 
-Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` and the chosen `appearance`). Pictures of deleted nodes stay in `shots/` so an undo can bring them back, and are cleaned up the next time the app starts. Data from before the rename (`secondbrain`) moves there on first launch. Set `BRAIN_HOME` to use another folder.
+Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/`, `backups/` and the chosen `appearance`). While the app runs it copies `brain.db` to `backups/brain-<date>.db` once a day and keeps the last 14. To go back to one, quit the app and copy it over `brain.db`. Pictures of deleted nodes stay in `shots/` while the node is in the Trash, and are cleaned up when the app starts after it leaves. Data from before the rename (`secondbrain`) moves there on first launch. Set `BRAIN_HOME` to use another folder.
 
 ## Use
 
@@ -33,7 +33,7 @@ Data lives in `~/Library/Application Support/brainstorm` (`brain.db`, `shots/` a
 - Cmd+K searches every board: all words must match the start of a word, accents aside, and titles rank first. Enter jumps to the node, opening its board.
 - The Inbox at the bottom left holds what has no place yet, shared by every board, and Cmd+I opens it. Press an item to put it at the center of the open board, or drag it to where it should go. Cmd+Z takes it back.
 - Ctrl+Option+Space opens a small capture window from any app, even with the canvas closed. Type a note or paste a link and press Enter to drop it in the Inbox, Shift+Enter for a new line, Esc to cancel. The app stays running without a window, and its Dock icon opens the canvas again. The key is skipped, with a note in the log, when another app holds it.
-- Backspace deletes the selection. Cmd+Z undoes what you did in this window (moves, edits, deletes, connections, pastes), Cmd+Shift+Z redoes it. Changes Claude makes are not undone.
+- Backspace deletes the selection. What you or Claude delete waits in the Trash at the bottom left for 30 days, and pressing it there brings it back where it was, with its connections. A deleted board's nodes go there too. An empty note is just deleted. Cmd+Z undoes what you did in this window (moves, edits, deletes, connections, pastes), Cmd+Shift+Z redoes it. Changes Claude makes are not undone.
 - Boards: the menu at the top left switches, creates, renames and deletes boards. Cmd+1 to Cmd+9 open the boards in order. Each node lives on one board, and connections stay inside a board.
 - Click a connection to pick it: Backspace removes it, Enter or a double-click labels it.
 - `[[Title]]` in a note links it to the node with that title on the same board, and `[[Title|text]]` shows `text` instead. Typing `[[` offers the board's titles as you type, and "Link to note" in the `/` menu starts one. While you edit, a link shows as its title and moves as one piece. Clicking it closes the note, flies the camera along the connection, and opens the linked note. The connection appears and goes away with the text. Drawing or labelling the same connection by hand keeps it.

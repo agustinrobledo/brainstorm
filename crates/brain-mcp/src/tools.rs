@@ -216,7 +216,7 @@ impl Registry {
                 tool("disconnect", "Remove the edge between two nodes (either direction).",
                     json!({"type": "object", "properties": {"from": {"type": "string"}, "to": {"type": "string"}}, "required": ["from", "to"]}), disconnect)
                     .with(Effect::Nodes(|c| format!("Disconnected {} from {}", c.arg("from"), c.arg("to")))),
-                tool("delete_node", "Permanently delete a node and its edges. Only do this when the user asks or the node is a clear duplicate.",
+                tool("delete_node", "Delete a node and its edges. It waits in the user's Trash for 30 days. Only do this when the user asks or the node is a clear duplicate.",
                     json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}), delete_node)
                     .with(Effect::Nodes(|c| format!("Deleted {}", c.arg("id")))),
             ],
