@@ -1,5 +1,5 @@
-use crate::canvas::Canvas;
-use crate::style::{self, Colors, ICON_CARET_DOWN, ICON_CHECK, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
+use crate::canvas::{Canvas, Export};
+use crate::style::{self, Colors, ICON_ARROW_UP_RIGHT, ICON_CARET_DOWN, ICON_CHECK, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
 use crate::toolbar::{CONTROL_HEIGHT, MENU_WIDTH, control, icon, keycap, menu_heading, pressable};
 use crate::top_bar;
 use brain_core::{BoardId, TRASH_DAYS};
@@ -147,6 +147,20 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
     let rename = item("board-rename", &c, cx, |canvas, window, cx| canvas.start_renaming_board(window, cx))
         .child(icon(ICON_PENCIL_SIMPLE, c.neutral_10))
         .child("Rename board");
+    let separator2 = div().my(len(space::XXS)).mx(len(space::XS)).border_t_1().border_color(c.neutral_4);
+    let exports: Vec<AnyElement> = [
+        ("export-markdown", Export::Markdown, "Markdown folder…"),
+        ("export-png", Export::Png, "PNG image…"),
+        ("export-pdf", Export::Pdf, "PDF…"),
+    ]
+    .into_iter()
+    .map(|(id, format, label)| {
+        item(id, &c, cx, move |canvas, window, cx| canvas.export(format, window, cx))
+            .child(icon(ICON_ARROW_UP_RIGHT, c.neutral_10))
+            .child(div().flex_1().child(label))
+            .into_any_element()
+    })
+    .collect();
     let delete = div()
         .id("board-delete")
         .flex()
@@ -194,7 +208,10 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .child(separator)
                 .child(new)
                 .child(rename)
-                .child(delete),
+                .child(delete)
+                .child(separator2)
+                .child(menu_heading(if canvas.has_selection() { "Export the selection" } else { "Export the board" }, false, &c))
+                .children(exports),
         )
 }
 
