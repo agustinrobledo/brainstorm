@@ -116,14 +116,15 @@ impl Registry {
         });
         let near = json!({"type": "string", "description": "Node id to place the new node beside, in free space (it prefers the right). Use the main node it relates to. The new node goes on that node's board."});
         let board = json!({"type": "string", "description": "Board name (case-insensitive) or id. Omit to use the board the user has open in the app. Ignored when `near` is given."});
+        let inbox = json!({"type": "boolean", "description": "Put the node in the user's inbox to sort later instead of on a board. Use when it is not clear where it belongs. Ignores near and board."});
         Self {
             tools: vec![
-                tool("search", "Search the user's Brainstorm canvas across all boards (titles, bodies, urls, paths). Every word must match the start of a word in the node, accents ignored; titles rank first. The snippet marks matches in **bold**. Always search before creating a node so you extend existing ideas instead of duplicating them.",
+                tool("search", "Search the user's Brainstorm canvas across all boards (titles, bodies, urls, paths, and the text of saved pages, tweets and PDFs). Every word must match the start of a word in the node, accents ignored; titles rank first. The snippet marks matches in **bold**. Always search before creating a node so you extend existing ideas instead of duplicating them.",
                     json!({"type": "object", "properties": {
                         "query": {"type": "string"},
                         "limit": {"type": "integer", "default": 20}
                     }, "required": ["query"]}), search),
-                tool("get_node", "Read one node on any board in full (complete markdown body) plus its neighbors: id, title, edge label and direction (out = this node points at it, in = it points at this node). `via: \"mention\"` marks an edge made by a `[[Title]]` in the body.",
+                tool("get_node", "Read one node on any board in full (complete markdown body) plus its neighbors. A link or PDF file also returns `content`, the readable text of the page, tweet or PDF it points at (cut at 20000 characters, with `content_truncated: true`), so you can read what a saved page says without opening it. It is absent while the capture is pending or when none could be read. Neighbors: id, title, edge label and direction (out = this node points at it, in = it points at this node). `via: \"mention\"` marks an edge made by a `[[Title]]` in the body.",
                     json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}), get_node),
                 tool("get_neighborhood", "Read the context around one node without loading the whole board: the nodes within `depth` hops (default 2, max 3) of it, each with kind, title, `distance` (0 is the node itself) and a short body preview, plus the edges between them. Edges count in either direction. A group and each node it frames are one hop apart; nodes reached that way are marked `via: \"group\"`. Prefer it to list_nodes on a big board and to repeated get_node calls; use get_node when you need a node's full body. Capped at 60 nodes, nearest first; `truncated` is true when it cut some off.",
                     json!({"type": "object", "properties": {
@@ -150,17 +151,19 @@ impl Registry {
                         "body": {"type": "string", "description": "Markdown."},
                         "connect_to": connect_to.clone(),
                         "near": near.clone(),
-                        "board": board.clone()
+                        "board": board.clone(),
+                        "inbox": inbox.clone()
                     }, "required": ["title", "body"]}), create_note)
                     .with(Effect::Nodes(|c| format!("Created {}", c.made()))),
-                tool("add_link", "Save a web page as a link node. The page screenshot is captured in the background and the title is fetched automatically. Put why it matters in `note` (markdown), and connect it to the ideas it supports.",
+                tool("add_link", "Save a web page as a link node. The page screenshot, title and readable text are captured in the background (read the text with get_node); a YouTube video gets its thumbnail and title, a tweet its text, and a PDF a thumbnail and its text. Put why it matters in `note` (markdown), and connect it to the ideas it supports.",
                     json!({"type": "object", "properties": {
                         "url": {"type": "string"},
                         "title": {"type": "string", "description": "Optional. Omit to use the page's own title."},
                         "note": {"type": "string", "description": "Markdown annotation: what this page says and why it is here."},
                         "connect_to": connect_to.clone(),
                         "near": near.clone(),
-                        "board": board.clone()
+                        "board": board.clone(),
+                        "inbox": inbox.clone()
                     }, "required": ["url"]}), add_link)
                     .with(Effect::Nodes(|c| format!("Added link {}", c.made()))),
                 tool("add_image", "Add an image to the canvas. Pass exactly one of `url` (downloaded in the background) or `path` (a local image file, copied into the brain). `title` is an optional caption.",
@@ -170,7 +173,8 @@ impl Registry {
                         "title": {"type": "string", "description": "Optional caption."},
                         "connect_to": connect_to.clone(),
                         "near": near.clone(),
-                        "board": board.clone()
+                        "board": board.clone(),
+                        "inbox": inbox.clone()
                     }}), add_image)
                     .with(Effect::Nodes(|_| "Added image".to_owned())),
                 tool("add_file", "Reference a file on disk as a file node. The file is never copied. A Quick Look thumbnail is generated in the background when macOS has one.",
@@ -179,7 +183,8 @@ impl Registry {
                         "title": {"type": "string", "description": "Optional. Defaults to the file name."},
                         "connect_to": connect_to,
                         "near": near,
-                        "board": board.clone()
+                        "board": board.clone(),
+                        "inbox": inbox
                     }, "required": ["path"]}), add_file)
                     .with(Effect::Nodes(|c| format!("Added file {}", c.made()))),
                 tool("create_group", "Frame existing nodes in a titled group, like Cmd+G in the app. The group is sized to enclose the given nodes and goes on their board; they must all be on one board. A group contains every node that lies fully inside it.",
@@ -273,6 +278,8 @@ struct Placement {
     connect_to: Vec<Link>,
     near: Option<String>,
     board: Option<String>,
+    #[serde(default)]
+    inbox: bool,
 }
 
 fn nid(s: &str) -> NodeId {
@@ -306,6 +313,9 @@ fn use_board_arg(ctx: &mut Ctx, key: Option<&str>) -> Result<()> {
 }
 
 fn board_name<'a>(boards: &'a [Board], id: &BoardId) -> Option<&'a str> {
+    if id.is_inbox() {
+        return Some("Inbox");
+    }
     boards.iter().find(|b| &b.id == id).map(|b| b.name.as_str())
 }
 
@@ -343,13 +353,24 @@ fn preview(shot: &Shot) -> &'static str {
         Shot::Pending => "pending",
         Shot::Capturing => "capturing",
         Shot::Ready { .. } => "ready",
+        Shot::NoPicture => "no_picture",
         Shot::Failed { .. } => "failed",
     }
 }
 
+/// How much of a page's text `get_node` returns: enough to read, not enough to flood a context.
+const CONTENT_LIMIT: usize = 20_000;
+
 fn full(ctx: &Ctx, n: &Node) -> Result<Value> {
     let mut v = brief(&ctx.store.boards()?, n);
     v["body"] = json!(n.body);
+    if let Some(content) = &n.content {
+        let cut = content.char_indices().nth(CONTENT_LIMIT).map(|(i, _)| i);
+        v["content"] = json!(&content[..cut.unwrap_or(content.len())]);
+        if cut.is_some() {
+            v["content_truncated"] = json!(true);
+        }
+    }
     match &n.kind {
         NodeKind::Link { shot, .. } | NodeKind::Image { shot, .. } | NodeKind::File { shot, .. } => {
             v["preview"] = json!(preview(shot));
@@ -366,6 +387,10 @@ fn full(ctx: &Ctx, n: &Node) -> Result<Value> {
 
 fn place(ctx: &mut Ctx, p: &Placement, size: (f32, f32)) -> Result<Option<(f32, f32)>> {
     let at = match &p.near {
+        _ if p.inbox => {
+            ctx.store.use_board(&BoardId::inbox())?;
+            None
+        }
         Some(id) => {
             let anchor = require(ctx, id)?;
             ctx.store.use_board(&anchor.board)?;

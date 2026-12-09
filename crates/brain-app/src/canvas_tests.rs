@@ -964,13 +964,63 @@ fn a_file_card_holds_a_placeholder_then_fits_its_thumbnail_up_to_a_square(cx: &m
         assert_eq!(b.other.claim_capture().unwrap().map(|(claimed, _)| claimed), Some(id.clone()));
         let thumb = b.other.shot_path(&id, "png");
         std::fs::write(&thumb, png(w, h)).unwrap();
-        b.other.finish_capture(&id, Ok(thumb), None).unwrap();
+        b.other.finish_capture(&id, Ok(Some(thumb)), None, None).unwrap();
         b.wait(450);
     };
     finish(&mut b, 100, 50);
     assert_eq!(drawn_height(&mut b, &id), 120. + footer, "a wide thumbnail keeps its shape");
     finish(&mut b, 100, 300);
     assert_eq!(drawn_height(&mut b, &id), 240. + footer, "a tall page is cut to a square");
+}
+
+#[gpui::test]
+fn a_tweet_card_has_no_picture_and_is_as_tall_as_its_text_up_to_a_clip(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        id = Some(s.create_link("https://x.com/jack/status/20", None, "", Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    let finish = |b: &mut Bench, text: Option<&str>| {
+        b.other.recapture(&id).unwrap();
+        b.other.claim_capture().unwrap();
+        b.other.finish_capture(&id, Ok(None), Some("jack on X"), text).unwrap();
+        b.wait(450);
+    };
+    // The one-line title in its padding, the button row and the bottom padding: no picture, no separator.
+    let bare = (21. + 26. + 21.) + 54. + 21.;
+    finish(&mut b, None);
+    assert_eq!(drawn_height(&mut b, &id), bare);
+
+    finish(&mut b, Some("just setting up my twttr"));
+    assert_eq!(drawn_height(&mut b, &id), bare + 10. + 22., "one line of text under the title");
+
+    let long = vec!["a line of a long thread"; 40].join("\n");
+    finish(&mut b, Some(&long));
+    assert_eq!(drawn_height(&mut b, &id), bare + 10. + 7. * 22. + 6. * 10., "clipped like a note body: seven paragraphs and their gaps fit in ten lines");
+    assert_eq!(b.other.node(&id).unwrap().unwrap().body, "", "the text is never the annotation");
+}
+
+#[gpui::test]
+fn a_link_card_keeps_a_wide_picture_whole_and_cuts_a_tall_one_to_a_square(cx: &mut TestAppContext) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        id = Some(s.create_link("https://example.com/paper.pdf", None, "", Some((100., 100.))).unwrap().id);
+    });
+    let id = id.unwrap();
+    // Separator, the one-line title in its padding, the button row and the bottom padding.
+    let footer = 5. + (21. + 26. + 21.) + 54. + 21.;
+    let finish = |b: &mut Bench, w, h| {
+        b.other.recapture(&id).unwrap();
+        b.other.claim_capture().unwrap();
+        let shot = b.other.shot_path(&id, "png");
+        std::fs::write(&shot, png(w, h)).unwrap();
+        b.other.finish_capture(&id, Ok(Some(shot)), None, None).unwrap();
+        b.wait(450);
+    };
+    finish(&mut b, 1280, 800);
+    assert_eq!(drawn_height(&mut b, &id), 200. + footer, "a page capture keeps its shape");
+    finish(&mut b, 100, 300);
+    assert_eq!(drawn_height(&mut b, &id), 320. + footer, "a tall first page is cut to a square");
 }
 
 #[gpui::test]
@@ -2821,7 +2871,7 @@ fn finish_page_capture(b: &mut Bench, id: &NodeId) {
     assert_eq!(b.other.claim_capture().unwrap().map(|(claimed, _)| claimed), Some(id.clone()));
     let shot = b.other.shot_path(id, "png");
     std::fs::write(&shot, png(1280, 800)).unwrap();
-    b.other.finish_capture(id, Ok(shot), Some("A page with a title")).unwrap();
+    b.other.finish_capture(id, Ok(Some(shot)), Some("A page with a title"), None).unwrap();
     b.wait(450);
 }
 
@@ -2860,4 +2910,155 @@ fn two_links_added_while_the_app_is_open_never_overlap_once_captured(cx: &mut Te
     finish_page_capture(&mut b, &first);
     finish_page_capture(&mut b, &second);
     assert_apart(&mut b, &first, &second);
+}
+
+/// What the MCP server does for an `add_note` with `inbox` set.
+fn to_inbox(b: &Bench, title: &str) -> NodeId {
+    let mut store = Store::open(b._dir.path()).unwrap();
+    store.use_board(&BoardId::inbox()).unwrap();
+    store.create_note(title, "", None).unwrap().id
+}
+
+fn inbox_titles(b: &mut Bench) -> Vec<String> {
+    b.canvas.read_with(b.cx, |c, _| c.inbox.iter().map(|n| n.title.clone()).collect())
+}
+
+fn view_center(b: &mut Bench) -> (f32, f32) {
+    let size = b.cx.update(|window, _| window.viewport_size());
+    (f32::from(size.width) / 2.0, f32::from(size.height) / 2.0)
+}
+
+#[gpui::test]
+fn an_item_added_to_the_inbox_by_another_connection_shows_up_after_a_poll(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    assert!(inbox_titles(&mut b).is_empty());
+
+    to_inbox(&b, "Later");
+    b.wait(450);
+    assert_eq!(inbox_titles(&mut b), ["Later"]);
+    assert_eq!(shown_titles(&mut b), ["A", "B"], "the board itself is untouched");
+}
+
+#[gpui::test]
+fn pressing_an_inbox_item_places_it_at_the_center_of_the_view_and_selects_it(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let item = to_inbox(&b, "Later");
+    b.wait(450);
+    b.click(at(150., 150.), NONE);
+    b.canvas.update(b.cx, |c, cx| c.toggle_inbox(cx));
+
+    b.canvas.update_in(b.cx, |c, window, cx| c.place_inbox_item(&item, None, window, cx));
+    let node = b.other.node(&item).unwrap().unwrap();
+    let (cx_, cy) = view_center(&mut b);
+    assert_eq!(node.board, b.canvas.read_with(b.cx, |c, _| c.board_id().clone()));
+    assert_eq!((node.rect.x, node.rect.y), (cx_ - NOTE_SIZE.0 / 2.0, cy - NOTE_SIZE.1 / 2.0));
+    b.assert_selected(&[&item]);
+    assert!(inbox_titles(&mut b).is_empty());
+    assert!(b.canvas.read_with(b.cx, |c, _| c.inbox_open), "the list stays open for the next one");
+}
+
+#[gpui::test]
+fn an_item_pressed_while_the_center_is_taken_lands_clear_of_every_node(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_note("Wall", "", Some((0., 0.))).unwrap();
+    });
+    let (cx_, cy) = view_center(&mut b);
+    let wall = b.other.graph().unwrap().nodes.remove(0).id;
+    b.other.set_rect(&wall, Rect { x: cx_ - 400., y: cy - 300., w: 800., h: 600. }).unwrap();
+    let item = to_inbox(&b, "Later");
+    b.wait(450);
+
+    b.canvas.update_in(b.cx, |c, window, cx| c.place_inbox_item(&item, None, window, cx));
+    let (wall, node) = (b.other.node(&wall).unwrap().unwrap().rect, b.other.node(&item).unwrap().unwrap().rect);
+    let apart = |a: Rect, b: Rect| a.x + a.w + brain_core::GAP <= b.x
+            || b.x + b.w + brain_core::GAP <= a.x
+            || a.y + a.h + brain_core::GAP <= b.y
+            || b.y + b.h + brain_core::GAP <= a.y;
+    assert!(apart(wall, node), "{wall:?} {node:?}");
+}
+
+#[gpui::test]
+fn undoing_a_placement_puts_the_item_back_in_the_inbox(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let item = to_inbox(&b, "Later");
+    b.wait(450);
+    b.canvas.update_in(b.cx, |c, window, cx| c.place_inbox_item(&item, None, window, cx));
+    assert_eq!(shown_titles(&mut b), ["A", "B", "Later"]);
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(shown_titles(&mut b), ["A", "B"]);
+    assert_eq!(inbox_titles(&mut b), ["Later"]);
+    assert!(b.other.node(&item).unwrap().unwrap().board.is_inbox());
+
+    b.cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(shown_titles(&mut b), ["A", "B", "Later"]);
+    assert!(inbox_titles(&mut b).is_empty());
+}
+
+#[gpui::test]
+fn dropping_an_inbox_item_centers_it_under_the_pointer(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let item = to_inbox(&b, "Later");
+    b.wait(450);
+
+    // The drop listener reads the pointer, as it does for a file dropped from Finder.
+    b.cx.simulate_mouse_move(at(700., 500.), None, NONE);
+    b.canvas.update_in(b.cx, |c, window, cx| {
+        let at = c.camera.to_world(window.mouse_position());
+        c.place_inbox_item(&item, Some(at), window, cx);
+    });
+    let node = b.other.node(&item).unwrap().unwrap();
+    assert_eq!((node.rect.x, node.rect.y), (700. - NOTE_SIZE.0 / 2.0, 500. - NOTE_SIZE.1 / 2.0));
+    b.assert_selected(&[&item]);
+}
+
+#[gpui::test]
+fn cmd_i_toggles_the_inbox_and_it_shares_the_popover_slot(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let is_open = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.inbox_open);
+
+    b.cx.simulate_keystrokes("cmd-i");
+    assert!(is_open(&mut b));
+    b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
+    assert!(!is_open(&mut b), "one popover at a time");
+    b.cx.simulate_keystrokes("cmd-i");
+    b.cx.simulate_keystrokes("escape");
+    assert!(!is_open(&mut b));
+    b.cx.simulate_keystrokes("cmd-i");
+    b.click(at(900., 600.), NONE);
+    assert!(!is_open(&mut b), "a press on the canvas closes it");
+}
+
+#[gpui::test]
+fn a_search_hit_in_the_inbox_opens_the_inbox_instead_of_switching_board(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
+    let item = to_inbox(&b, "Zebra later");
+    b.wait(450);
+
+    b.cx.simulate_keystrokes("cmd-k");
+    b.cx.simulate_input("zebra");
+    let elsewhere = b.canvas.read_with(b.cx, |c, _| c.palette.as_ref().unwrap().rows[0].elsewhere.clone());
+    assert_eq!(elsewhere.as_deref(), Some("Inbox"));
+    b.cx.simulate_keystrokes("enter");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.palette.is_none() && c.inbox_open));
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.board_id().clone()), board);
+    assert!(b.other.node(&item).unwrap().unwrap().board.is_inbox());
+}
+
+#[gpui::test]
+fn an_activity_row_about_the_inbox_opens_the_inbox(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let mut store = Store::open(b._dir.path()).unwrap();
+    store.use_board(&BoardId::inbox()).unwrap();
+    let before = store.snapshot(&[]).unwrap();
+    let node = store.create_note("Later", "", None).unwrap();
+    let before = before.with_absent([node.id.clone()]);
+    let after = store.snapshot(before.ids()).unwrap();
+    let seq = store.log_activity(store.board(), "Added “Later” to the inbox", &before, &after).unwrap();
+    b.wait(450);
+
+    b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
+    b.canvas.update_in(b.cx, |c, window, cx| c.show_activity(seq, window, cx));
+    assert!(b.canvas.read_with(b.cx, |c, _| c.inbox_open && c.activity.is_none()));
 }

@@ -7,10 +7,11 @@ use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
 use crate::kind::{self, OpenTarget};
 use crate::style::{
-    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, TextStyle, Typography as _, len, motion, space,
+    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, ICON_PLAY, ICON_WARNING_CIRCLE, TextStyle, Typography as _, len,
+    motion, space,
     text, weight,
 };
-use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot};
+use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot, Source};
 use gpui::{
     AnimationExt as _, AnyElement, BoxShadow, Bounds, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
@@ -85,14 +86,16 @@ pub fn render(
         NodeKind::Note => card.children(cover_view(&t, &c)).child(text_section(&t, &c, cx).flex_1()),
         NodeKind::Link { url, shot } => {
             let failed = matches!(shot, Shot::Failed { .. });
-            card.child(link_preview(shot, &t, &c)).child(footer(&t, link_row(&t, url, failed, &c, cx), &c, cx))
+            let picture = link_preview(url, shot, &t, &c);
+            let separated = picture.is_some();
+            card.children(picture).child(footer(&t, link_row(&t, url, failed, &c, cx), separated, &c, cx))
         }
         NodeKind::Image { shot, .. } => {
             let caption = caption(&t, &c);
             card.child(image_view(shot, caption.is_some(), &t, &c, cx)).children(caption)
         }
         NodeKind::File { path, shot } => {
-            card.child(file_preview(shot, &t, &c)).child(footer(&t, file_row(path, &c, cx), &c, cx))
+            card.child(file_preview(shot, &t, &c)).child(footer(&t, file_row(path, &c, cx), true, &c, cx))
         }
     };
     glowing(card, &chrome, shadows, &c)
@@ -428,24 +431,95 @@ fn message(frame: Div, c: &Colors) -> Div {
         .text_color(c.neutral_7)
 }
 
-fn failure(text: String, c: &Colors) -> Div {
-    div().w_full().line_clamp(3).text_center().text_color(c.error).child(text)
+/// What went wrong with a capture, said for a person: a headline, what to
+/// do about it, and the raw error only when there is no plain way to say it.
+#[derive(Debug, PartialEq)]
+pub struct Trouble {
+    pub headline: &'static str,
+    pub hint: &'static str,
+    pub detail: Option<String>,
 }
 
-fn link_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
-    let frame = frame(c).flex_1().min_h(len(48.));
-    match shot {
+/// Reads the worker's error. A link is a page, anything else a download.
+pub fn trouble(error: &str, page: bool) -> Trouble {
+    let known = |headline, hint| Trouble { headline, hint, detail: None };
+    let has = |code: &str| error.contains(code);
+    if has("ERR_NAME_NOT_RESOLVED") {
+        known("Couldn't find this site", "Check the address, or retry once you're online.")
+    } else if has("ERR_INTERNET_DISCONNECTED") || has("ERR_NETWORK_CHANGED") {
+        known("You're offline", "Retry once you're connected.")
+    } else if has("ERR_CONNECTION_REFUSED") || has("ERR_CONNECTION_RESET") || has("ERR_CONNECTION_TIMED_OUT") || has("ERR_TIMED_OUT") {
+        known("The site didn't answer", "It may be down. Retry in a while.")
+    } else if has("ERR_CERT_") || has("ERR_SSL_") {
+        known("The site's security check failed", "Its certificate isn't valid, so it wasn't opened.")
+    } else if has("no Chrome/Chromium found") {
+        known("Capturing pages needs Chrome", "Install Chrome, or set BRAIN_CHROME to a Chromium browser.")
+    } else if has("tweet unavailable") {
+        known("Couldn't load this post", "It may be deleted or private. Retry in a while.")
+    } else if has("not a PDF") {
+        known("This PDF couldn't be read", "The site sent something else. Open it in the browser.")
+    } else if has("not a supported image type") || has("not a readable image") {
+        known("This link isn't an image", "Paste it as a link to keep the page instead.")
+    } else if page {
+        Trouble { headline: "Couldn't capture this page", hint: "Retry, or open it in the browser.", detail: Some(error.to_owned()) }
+    } else {
+        Trouble { headline: "Couldn't download this image", hint: "Retry, or check the link.", detail: Some(error.to_owned()) }
+    }
+}
+
+/// A calm, centered account of a failed capture. The error color is kept
+/// for the icon: the card still works and a retry often fixes it.
+fn failure(trouble: Trouble, c: &Colors) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(len(space::XXS))
+        .text_center()
+        .child(svg().path(ICON_WARNING_CIRCLE).flex_none().size(len(space::L)).mb(len(space::XXS)).text_color(c.error))
+        .child(div().text_style(text::S).font_weight(weight::MEDIUM).text_color(c.neutral_10).child(trouble.headline))
+        .child(div().w_full().line_clamp(2).text_color(c.neutral_7).child(trouble.hint))
+        .children(trouble.detail.map(|detail| div().w_full().truncate().text_color(c.neutral_6).child(detail)))
+}
+
+/// The size of the play button over a video's picture.
+const PLAY_BADGE: f32 = space::L + space::M;
+
+/// A video's picture is a still: a play button on it says so.
+fn play_badge(height: gpui::Rems, c: &Colors) -> Div {
+    div().absolute().top_0().left_0().w_full().h(height).flex().items_center().justify_center().child(
+        div()
+            .size(len(PLAY_BADGE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(c.popup)
+            .shadow(style::shadow_m(c))
+            .child(svg().path(ICON_PLAY).flex_none().size(len(space::M)).text_color(c.neutral_10)),
+    )
+}
+
+/// A link's picture area. A link with no picture has none: its text is the card.
+fn link_preview(url: &str, shot: &Shot, t: &Parts, c: &Colors) -> Option<Div> {
+    let frame = frame(c).relative().flex_1().min_h(len(48.));
+    Some(match shot {
         // Anchored top-left at the capture's own shape, so the page's header
         // stays visible when the card is taller than the picture.
         Shot::Ready { path, aspect } => {
             let height = len(t.node.rect.w / aspect);
-            frame.child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(c.radius.m)))
+            let video = matches!(Source::of(url), Source::YouTube { .. });
+            frame
+                .child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(c.radius.m)))
+                .when(video, |el| el.child(play_badge(height, c)))
         }
         Shot::Pending | Shot::Capturing => message(frame, c).child("Capturing page…"),
+        Shot::NoPicture => return None,
         // Retry sits in the footer's action row: a themed button does not fit
         // beside the message in a default-sized card.
-        Shot::Failed { error } => message(frame, c).child(failure(format!("Capture failed: {error}"), c)),
-    }
+        Shot::Failed { error } => message(frame, c).child(failure(trouble(error, true), c)),
+    })
 }
 
 fn image_view(shot: &Shot, captioned: bool, t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
@@ -456,10 +530,10 @@ fn image_view(shot: &Shot, captioned: bool, t: &Parts, c: &Colors, cx: &mut Cont
         Shot::Ready { path, .. } => frame.child(
             img(path.clone()).size_full().rounded_t(len(c.radius.m)).rounded_b(bottom),
         ),
-        Shot::Pending | Shot::Capturing => message(frame, c).child("Downloading image…"),
+        Shot::Pending | Shot::Capturing | Shot::NoPicture => message(frame, c).child("Downloading image…"),
         Shot::Failed { error } => {
             let id = t.node.id.clone();
-            message(frame, c).child(failure(format!("Download failed: {error}"), c)).child(
+            message(frame, c).child(failure(trouble(error, false), c)).child(
                 button("retry", "Retry", None, c).on_click(cx.listener(
                     move |canvas, _, window, cx| canvas.retry_capture(&id, window, cx),
                 )),
@@ -490,20 +564,21 @@ fn file_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
     let frame = frame(c).flex_none().h(len(t.layout.preview)).flex().items_center().justify_center();
     match shot {
         Shot::Ready { path, .. } => frame.p(len(space::S)).child(img(path.clone()).size_full()),
-        Shot::Pending | Shot::Capturing | Shot::Failed { .. } => frame.child(
+        Shot::Pending | Shot::Capturing | Shot::NoPicture | Shot::Failed { .. } => frame.child(
             svg().path(ICON_FILE).flex_none().size(len(2.0 * space::L)).text_color(c.neutral_6),
         ),
     }
 }
 
-/// Under a link's or file's picture: a separator, the text, and `row`.
-fn footer(t: &Parts, row: Div, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+/// Under a link's or file's picture: a separator (when there is a picture to
+/// separate from), the text, and `row`.
+fn footer(t: &Parts, row: Div, separated: bool, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let editing_body = t.editor.is_some() && CardKind::of(&t.node.kind).has_body();
     div()
         .flex_none()
         .flex()
         .flex_col()
-        .child(separator(c))
+        .when(separated, |el| el.child(separator(c)))
         .child(text_section(t, c, cx).when(editing_body, |el| el.h(len(128.))))
         .child(row.px(len(space::M)).pb(len(space::M)))
 }
@@ -522,6 +597,7 @@ fn link_row(t: &Parts, url: &str, failed: bool, c: &Colors, cx: &mut Context<Can
     let target = OpenTarget::Url(url.to_owned());
     let id = t.node.id.clone();
     footer_row(c)
+        .when(t.node.pdf || Source::of(url) == Source::Pdf, |el| el.child(chip("PDF", c)))
         .child(div().flex_1().truncate().child(host_of(url).to_owned()))
         .when(failed, |el| {
             el.child(button("retry", "Retry", None, c).on_click(cx.listener(
@@ -535,26 +611,27 @@ fn link_row(t: &Parts, url: &str, failed: bool, c: &Colors, cx: &mut Context<Can
 /// says so instead of offering to open it.
 fn file_row(path: &Path, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let extension = path.extension().map(|e| e.to_string_lossy().to_uppercase());
-    let row = footer_row(c)
-        .children(extension.map(|ext| {
-            // A long extension gives way to the button beside it.
-            div()
-                .min_w_0()
-                .truncate()
-                .px(len(space::XS))
-                .py(len(space::XXS))
-                .rounded(len(c.radius.xs))
-                .bg(c.neutral_3)
-                .font_weight(weight::MEDIUM)
-                .text_color(c.neutral_8)
-                .child(ext)
-        }))
-        .child(div().flex_1());
+    let row = footer_row(c).children(extension.map(|ext| chip(ext, c))).child(div().flex_1());
     if path.exists() {
         row.child(open_button(OpenTarget::Path(path.to_owned()), c, cx))
     } else {
         row.child(div().flex_none().text_color(c.error).child("Missing"))
     }
+}
+
+/// A small tag: a file's extension, or a link's kind. A long one gives way to
+/// the button beside it.
+fn chip(label: impl Into<SharedString>, c: &Colors) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .px(len(space::XS))
+        .py(len(space::XXS))
+        .rounded(len(c.radius.xs))
+        .bg(c.neutral_3)
+        .font_weight(weight::MEDIUM)
+        .text_color(c.neutral_8)
+        .child(label.into())
 }
 
 fn open_button(target: OpenTarget, c: &Colors, cx: &mut Context<Canvas>) -> gpui::Stateful<Div> {
@@ -652,5 +729,37 @@ mod tests {
         assert_eq!(host_of("https://docs.rs/gpui/latest?x=1"), "docs.rs");
         assert_eq!(host_of("http://example.com"), "example.com");
         assert_eq!(host_of("example.com#top"), "example.com");
+    }
+}
+
+#[cfg(test)]
+mod trouble_tests {
+    use super::{Trouble, trouble};
+
+    #[test]
+    fn known_chrome_errors_read_as_plain_words_without_the_code() {
+        let unresolved = trouble("page load failed: net::ERR_NAME_NOT_RESOLVED", true);
+        assert_eq!(unresolved, Trouble {
+            headline: "Couldn't find this site",
+            hint: "Check the address, or retry once you're online.",
+            detail: None,
+        });
+        assert_eq!(trouble("page load failed: net::ERR_INTERNET_DISCONNECTED", true).headline, "You're offline");
+        assert_eq!(trouble("page load failed: net::ERR_CONNECTION_TIMED_OUT", true).headline, "The site didn't answer");
+        assert_eq!(trouble("page load failed: net::ERR_CERT_DATE_INVALID", true).headline, "The site's security check failed");
+        assert_eq!(trouble("no Chrome/Chromium found; set BRAIN_CHROME", true).headline, "Capturing pages needs Chrome");
+        assert_eq!(trouble("not a supported image type", false).headline, "This link isn't an image");
+        assert_eq!(trouble("tweet unavailable: http status 404", true).headline, "Couldn't load this post");
+        assert_eq!(trouble("not a PDF", true).headline, "This PDF couldn't be read");
+    }
+
+    #[test]
+    fn an_unknown_error_keeps_its_text_as_the_detail() {
+        assert_eq!(trouble("chrome produced no screenshot (exit status: 9)", true), Trouble {
+            headline: "Couldn't capture this page",
+            hint: "Retry, or open it in the browser.",
+            detail: Some("chrome produced no screenshot (exit status: 9)".to_owned()),
+        });
+        assert_eq!(trouble("http status 404", false).headline, "Couldn't download this image");
     }
 }
