@@ -460,6 +460,13 @@ fn pdf_text(path: &Path) -> Option<String> {
     (output.status.success() && !text.is_empty()).then_some(text)
 }
 
+/// The video's still at its own 16:9 shape: the largest size, which older or
+/// small videos lack, then the medium one. (`hqdefault` is 4:3 with black bars.)
+fn youtube_picture(video: &str, store: &Store, id: &NodeId, services: &Services) -> Result<PathBuf> {
+    let size = |name: &str| download_image(&format!("{}/vi/{video}/{name}.jpg", services.youtube_images), store, id);
+    size("maxresdefault").or_else(|_| size("mqdefault"))
+}
+
 fn capture_link(url: &str, store: &Store, id: &NodeId, services: &Services) -> Captured {
     match Source::of(url) {
         Source::Page => {
@@ -469,7 +476,7 @@ fn capture_link(url: &str, store: &Store, id: &NodeId, services: &Services) -> C
             Captured { title: page.title, content: page.text, ..Captured::of(picture) }
         }
         Source::YouTube { id: video } => {
-            let picture = download_image(&format!("{}/vi/{video}/hqdefault.jpg", services.youtube_images), store, id);
+            let picture = youtube_picture(&video, store, id, services);
             let video = oembed(&format!("{}/oembed", services.youtube), url, "&format=json").ok();
             Captured {
                 title: video.as_ref().and_then(|v| v.title.clone()),
@@ -741,7 +748,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let oembed = br#"{"title":"Never Gonna Give You Up","author_name":"Rick Astley","type":"video"}"#.to_vec();
-        let base = serve(vec![("/vi/dQw4w9WgXcQ/hqdefault.jpg", "image/jpeg", png(4, 3)), ("/oembed", "application/json", oembed)]);
+        let base = serve(vec![("/vi/dQw4w9WgXcQ/maxresdefault.jpg", "image/jpeg", png(16, 9)), ("/oembed", "application/json", oembed)]);
         let node = store.create_link("https://www.youtube.com/watch?v=dQw4w9WgXcQ", None, "", None).unwrap();
 
         assert_eq!(drain(dir.path(), &services(&base)).unwrap(), 1);
@@ -752,15 +759,27 @@ mod tests {
         assert_eq!(node.body, "");
         assert_eq!(node.kind, NodeKind::Link {
             url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
-            shot: Shot::Ready { path, aspect: 4.0 / 3.0 },
+            shot: Shot::Ready { path, aspect: 16.0 / 9.0 },
         });
+    }
+
+    #[test]
+    fn a_video_without_a_maxres_still_falls_back_to_the_medium_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let base = serve(vec![("/vi/abc123/mqdefault.jpg", "image/jpeg", png(16, 9))]);
+        let node = store.create_link("https://youtu.be/abc123", None, "", None).unwrap();
+
+        drain(dir.path(), &services(&base)).unwrap();
+        let NodeKind::Link { shot, .. } = store.node(&node.id).unwrap().unwrap().kind else { panic!() };
+        assert!(matches!(shot, Shot::Ready { aspect, .. } if aspect == 16.0 / 9.0), "{shot:?}");
     }
 
     #[test]
     fn a_youtube_link_whose_oembed_fails_keeps_its_picture_and_its_placeholder_title() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let base = serve(vec![("/vi/abc123/hqdefault.jpg", "image/jpeg", png(4, 3))]);
+        let base = serve(vec![("/vi/abc123/mqdefault.jpg", "image/jpeg", png(16, 9))]);
         let node = store.create_link("https://youtu.be/abc123", None, "", None).unwrap();
 
         drain(dir.path(), &services(&base)).unwrap();
