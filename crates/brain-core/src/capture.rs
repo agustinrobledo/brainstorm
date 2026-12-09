@@ -13,7 +13,7 @@ const CHROME_CANDIDATES: &[&str] = &[
     "chromium",
 ];
 
-fn chrome() -> Result<PathBuf> {
+pub(crate) fn chrome() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("BRAIN_CHROME") {
         return Ok(p.into());
     }
