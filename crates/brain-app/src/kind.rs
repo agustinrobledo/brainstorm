@@ -61,6 +61,7 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             cover: None,
+            origin: Default::default(),
         }
     }
 

@@ -1,6 +1,6 @@
 use crate::{
     Board, BoardId, CLAIM_TIMEOUT_SECS, Edge, FILE_SIZE, Graph, IMAGE_SIZE, Job, LINK_SIZE,
-    NOTE_SIZE, Node, NodeId, NodeKind, Rect, Shot, mentions,
+    NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect, Shot, mentions,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::types::Value;
@@ -23,7 +23,7 @@ pub struct Store {
 }
 
 /// Bumped with every schema change; `migrate` walks a database up to it.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// The name of the board that takes the nodes of a database from before boards.
 pub const FIRST_BOARD: &str = "Brainstorm";
@@ -69,9 +69,9 @@ fn nodes_ddl(name: &str) -> String {
     )
 }
 
-const NODE_COLUMNS: [&str; 18] = [
+const NODE_COLUMNS: [&str; 19] = [
     "id", "kind", "board", "title", "title_is_placeholder", "body", "source", "x", "y", "w", "h",
-    "shot_state", "shot_detail", "shot_claimed_at", "aspect", "created_at", "updated_at", "cover",
+    "shot_state", "shot_detail", "shot_claimed_at", "aspect", "created_at", "updated_at", "cover", "origin",
 ];
 
 const EDGES_DDL: &str = "
@@ -129,6 +129,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         if at < 3 {
             migrate_to_v3(&tx)?;
         }
+        if at < 4 {
+            migrate_to_v4(&tx)?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(tx.commit()?)
     })();
@@ -174,7 +177,7 @@ fn migrate_to_v2(tx: &Transaction) -> Result<()> {
 
     // The columns a v1 table has: every one but those later versions added.
     let columns =
-        NODE_COLUMNS.iter().filter(|c| !["board", "cover"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
+        NODE_COLUMNS.iter().filter(|c| !["board", "cover", "origin"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
     tx.execute_batch(&nodes_ddl("nodes_new"))?;
     tx.execute(&format!("INSERT INTO nodes_new (board, {columns}) SELECT ?1, {columns} FROM nodes"), [&first.0])?;
     tx.execute_batch(
@@ -190,6 +193,12 @@ fn migrate_to_v2(tx: &Transaction) -> Result<()> {
 /// A note's cover: a picture in `shots/` shown above its title.
 fn migrate_to_v3(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE nodes ADD COLUMN cover TEXT;")?;
+    Ok(())
+}
+
+/// Who made a node. Every node from before this was the user's.
+fn migrate_to_v4(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE nodes ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user','claude'));")?;
     Ok(())
 }
 
@@ -655,6 +664,17 @@ impl Store {
         Ok(self.node(&id)?.expect("just inserted"))
     }
 
+    /// Marks who made a node. Creates start as the user's.
+    pub fn set_origin(&self, id: &NodeId, origin: Origin) -> Result<Node> {
+        let value = match origin {
+            Origin::User => "user",
+            Origin::Claude => "claude",
+        };
+        let n = self.conn.execute("UPDATE nodes SET origin = ?2 WHERE id = ?1", params![id.0, value])?;
+        ensure_found(n, id)?;
+        Ok(self.node(id)?.expect("just updated"))
+    }
+
     pub fn update_text(&self, id: &NodeId, title: Option<&str>, body: Option<&str>) -> Result<()> {
         let n = self.conn.execute(
             "UPDATE nodes SET title = COALESCE(?2, title), body = COALESCE(?3, body), \
@@ -875,7 +895,7 @@ impl Store {
 }
 
 const SELECT_NODE: &str = "SELECT id, kind, title, body, source, x, y, w, h, shot_state, shot_detail, \
-                           aspect, created_at, updated_at, board, cover FROM nodes";
+                           aspect, created_at, updated_at, board, cover, origin FROM nodes";
 
 fn row_to_edge(r: &Row) -> rusqlite::Result<Edge> {
     Ok(Edge { from: NodeId(r.get(0)?), to: NodeId(r.get(1)?), label: r.get(2)?, mention: r.get(3)? })
@@ -904,6 +924,10 @@ fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
         cover: r.get::<_, Option<String>>(15)?.map(PathBuf::from),
+        origin: match r.get::<_, String>(16)?.as_str() {
+            "claude" => Origin::Claude,
+            _ => Origin::User,
+        },
     })
 }
 
@@ -1086,6 +1110,7 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         assert_eq!(version(&s), SCHEMA_VERSION);
         let g = s.graph().unwrap();
         assert!(g.nodes.iter().all(|n| n.cover.is_none()), "no note had a cover");
+        assert!(g.nodes.iter().all(|n| n.origin == Origin::User), "every old node is the user's");
         assert_eq!(g.nodes.len(), 2);
         assert_eq!(g.nodes[0].kind, NodeKind::Note);
         assert_eq!(g.nodes[0].body, "ownership");
@@ -1107,6 +1132,21 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         let again = Store::open(dir.path()).unwrap();
         assert_eq!(version(&again), SCHEMA_VERSION);
         assert_eq!(again.graph().unwrap().nodes.len(), 1);
+    }
+
+    #[test]
+    fn origin_defaults_to_user_survives_undo_and_redo_of_a_delete() {
+        let (_d, s) = store();
+        let mine = s.create_note("Mine", "", None).unwrap();
+        let theirs = s.create_note("Theirs", "", None).unwrap();
+        assert_eq!(mine.origin, Origin::User);
+        assert_eq!(s.set_origin(&theirs.id, Origin::Claude).unwrap().origin, Origin::Claude);
+        let ids = [mine.id.clone(), theirs.id.clone()];
+        let before = s.snapshot(&ids).unwrap();
+        s.delete_node(&theirs.id).unwrap();
+        s.restore(&before).unwrap();
+        assert_eq!(s.node(&theirs.id).unwrap().unwrap().origin, Origin::Claude);
+        assert_eq!(s.node(&mine.id).unwrap().unwrap().origin, Origin::User);
     }
 
     #[test]

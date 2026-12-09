@@ -130,6 +130,15 @@ pub enum Job {
     Thumbnail(PathBuf),
 }
 
+/// Who made a node: the user at the canvas, or Claude through Ask Claude or the MCP tools.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    #[default]
+    User,
+    Claude,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Node {
     pub id: NodeId,
@@ -143,6 +152,7 @@ pub struct Node {
     pub updated_at: i64,
     /// A note's picture above its title: a file in the brain's `shots/`.
     pub cover: Option<PathBuf>,
+    pub origin: Origin,
 }
 
 impl Node {
@@ -335,7 +345,7 @@ mod tests {
 
     fn node(id: &str, kind: NodeKind, rect: Rect) -> Node {
         let id = NodeId(id.into());
-        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0, cover: None }
+        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0, cover: None, origin: Default::default() }
     }
 
     #[test]

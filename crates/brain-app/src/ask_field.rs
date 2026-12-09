@@ -1,0 +1,69 @@
+//! The popover that opens on ⌘J: a heading and one field for any question about
+//! the selection. Enter asks it.
+
+use crate::bottom_bar;
+use crate::canvas::Canvas;
+use crate::style::{self, Typography as _, len, radius, space, text};
+use crate::toolbar::{FIELD_WIDTH, menu_heading};
+use gpui::{
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Styled as _, Subscription, Window, div, px,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+
+/// The question field, focused as the menu opens.
+pub struct Field {
+    pub input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+impl Field {
+    pub fn new(window: &mut Window, cx: &mut Context<Canvas>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask anything about this…"));
+        let _subscription =
+            cx.subscribe_in(&input, window, |canvas, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    canvas.ask_typed_question(window, cx);
+                }
+            });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        Self { input, _subscription }
+    }
+}
+
+pub fn render(field: &Field, cx: &mut Context<Canvas>) -> impl IntoElement {
+    let c = style::colors(cx);
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .justify_center()
+        .items_end()
+        .pb(px(bottom_bar::HEIGHT))
+        .on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| {
+            cx.stop_propagation();
+            canvas.close_ask_field(window, cx);
+        }))
+        .child(
+            div()
+                .w(px(FIELD_WIDTH))
+                .flex()
+                .flex_col()
+                .p(len(space::XXS))
+                .rounded(len(radius::S))
+                .bg(c.popup)
+                .shadow(style::shadow_m(&c))
+                .text_style(text::S)
+                .text_color(c.neutral_10)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(menu_heading("Ask Claude", true, &c))
+                .child(
+                    div()
+                        .p(len(space::S))
+                        .rounded(len(radius::S))
+                        .bg(c.neutral_3)
+                        .child(Input::new(&field.input).appearance(false).text_style(text::S)),
+                )
+        )
+}
