@@ -64,7 +64,7 @@ fn full_session() {
     assert_eq!(
         names,
         [
-            "search", "get_node", "list_nodes", "list_boards", "create_board", "create_note", "add_link", "add_image", "add_file", "create_group", "update_node", "set_cover",
+            "search", "get_node", "get_neighborhood", "list_nodes", "list_boards", "create_board", "create_note", "add_link", "add_image", "add_file", "create_group", "update_node", "set_cover",
             "connect", "disconnect", "delete_node"
         ]
     );
@@ -309,4 +309,54 @@ fn images_files_and_groups() {
     assert_eq!(empty["result"]["isError"], true);
     let unknown = s.request("tools/call", json!({"name": "create_group", "arguments": {"title": "x", "node_ids": ["nope"]}}));
     assert!(unknown["result"]["content"][0]["text"].as_str().unwrap().contains("not found"));
+}
+
+#[test]
+fn get_neighborhood_walks_edges_and_groups_out_to_depth() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+    let note = |s: &mut Session, title: &str, near: Option<&str>| {
+        s.call("create_note", json!({"title": title, "body": format!("about {title}"), "near": near}))["id"].as_str().unwrap().to_owned()
+    };
+    let a = note(&mut s, "a", None);
+    let b = note(&mut s, "b", Some(&a));
+    let c = note(&mut s, "c", Some(&b));
+    let d = note(&mut s, "d", Some(&c));
+    for (from, to) in [(&a, &b), (&b, &c), (&c, &d)] {
+        s.call("connect", json!({"from": from, "to": to}));
+    }
+    let group = s.call("create_group", json!({"title": "frame", "node_ids": [a]}))["id"].as_str().unwrap().to_owned();
+    s.call("create_note", json!({"title": "unrelated", "body": ""}));
+
+    let titles = |r: &Value| r["nodes"].as_array().unwrap().iter().map(|n| (n["title"].as_str().unwrap().to_owned(), n["distance"].as_u64().unwrap())).collect::<Vec<_>>();
+    let pairs = |r: &Value| r["edges"].as_array().unwrap().iter().map(|e| (e["from"].as_str().unwrap().to_owned(), e["to"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
+    let t = |s: &str, d: u64| (s.to_owned(), d);
+
+    let one = s.call("get_neighborhood", json!({"node": b, "depth": 1}));
+    assert_eq!(one["center"], b);
+    assert_eq!(one["board"], "Brainstorm");
+    assert_eq!(one["truncated"], false);
+    assert_eq!(titles(&one), [t("b", 0), t("a", 1), t("c", 1)]);
+    assert_eq!(one["nodes"][0]["preview"], "about b");
+    assert_eq!(one["nodes"][0]["kind"], "note");
+    assert_eq!(pairs(&one), [(a.clone(), b.clone()), (b.clone(), c.clone())]);
+
+    let two = s.call("get_neighborhood", json!({"node": b}));
+    assert_eq!(titles(&two), [t("b", 0), t("a", 1), t("c", 1), t("frame", 2), t("d", 2)]);
+    assert_eq!(pairs(&two), [(a.clone(), b.clone()), (b.clone(), c.clone()), (c.clone(), d.clone())]);
+
+    let from_a = s.call("get_neighborhood", json!({"node": a, "depth": 1}));
+    assert_eq!(titles(&from_a), [t("a", 0), t("b", 1), t("frame", 1)]);
+    assert_eq!(from_a["nodes"][2]["id"], group);
+    assert_eq!(from_a["nodes"][2]["kind"], "group");
+    assert_eq!(from_a["nodes"][2]["via"], "group");
+    assert!(from_a["nodes"][1].get("via").is_none());
+
+    let from_group = s.call("get_neighborhood", json!({"node": group, "depth": 1}));
+    assert_eq!(titles(&from_group), [t("frame", 0), t("a", 1)]);
+    assert_eq!(from_group["nodes"][1]["via"], "group");
+
+    let all = s.call("get_neighborhood", json!({"node": b, "depth": 9}));
+    assert_eq!(titles(&all), [t("b", 0), t("a", 1), t("c", 1), t("frame", 2), t("d", 2)]);
+    assert!(!titles(&all).iter().any(|(title, _)| title == "unrelated"));
 }
