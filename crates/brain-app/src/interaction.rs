@@ -176,6 +176,7 @@ mod tests {
             updated_at: 0,
             origin: Default::default(),
             cover: None,
+            content: None,
         }
     }
 

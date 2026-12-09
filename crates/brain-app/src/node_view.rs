@@ -7,10 +7,10 @@ use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
 use crate::kind::{self, OpenTarget};
 use crate::style::{
-    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, TextStyle, Typography as _, len, motion, space,
+    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, ICON_PLAY, TextStyle, Typography as _, len, motion, space,
     text, weight,
 };
-use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot};
+use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot, Source};
 use gpui::{
     AnimationExt as _, AnyElement, BoxShadow, Bounds, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
@@ -85,14 +85,16 @@ pub fn render(
         NodeKind::Note => card.children(cover_view(&t, &c)).child(text_section(&t, &c, cx).flex_1()),
         NodeKind::Link { url, shot } => {
             let failed = matches!(shot, Shot::Failed { .. });
-            card.child(link_preview(shot, &t, &c)).child(footer(&t, link_row(&t, url, failed, &c, cx), &c, cx))
+            let picture = link_preview(url, shot, &t, &c);
+            let separated = picture.is_some();
+            card.children(picture).child(footer(&t, link_row(&t, url, failed, &c, cx), separated, &c, cx))
         }
         NodeKind::Image { shot, .. } => {
             let caption = caption(&t, &c);
             card.child(image_view(shot, caption.is_some(), &t, &c, cx)).children(caption)
         }
         NodeKind::File { path, shot } => {
-            card.child(file_preview(shot, &t, &c)).child(footer(&t, file_row(path, &c, cx), &c, cx))
+            card.child(file_preview(shot, &t, &c)).child(footer(&t, file_row(path, &c, cx), true, &c, cx))
         }
     };
     glowing(card, &chrome, shadows, &c)
@@ -432,20 +434,43 @@ fn failure(text: String, c: &Colors) -> Div {
     div().w_full().line_clamp(3).text_center().text_color(c.error).child(text)
 }
 
-fn link_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
-    let frame = frame(c).flex_1().min_h(len(48.));
-    match shot {
+/// The size of the play button over a video's picture.
+const PLAY_BADGE: f32 = space::L + space::M;
+
+/// A video's picture is a still: a play button on it says so.
+fn play_badge(height: gpui::Rems, c: &Colors) -> Div {
+    div().absolute().top_0().left_0().w_full().h(height).flex().items_center().justify_center().child(
+        div()
+            .size(len(PLAY_BADGE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(c.popup)
+            .shadow(style::shadow_m(c))
+            .child(svg().path(ICON_PLAY).flex_none().size(len(space::M)).text_color(c.neutral_10)),
+    )
+}
+
+/// A link's picture area. A link with no picture has none: its text is the card.
+fn link_preview(url: &str, shot: &Shot, t: &Parts, c: &Colors) -> Option<Div> {
+    let frame = frame(c).relative().flex_1().min_h(len(48.));
+    Some(match shot {
         // Anchored top-left at the capture's own shape, so the page's header
         // stays visible when the card is taller than the picture.
         Shot::Ready { path, aspect } => {
             let height = len(t.node.rect.w / aspect);
-            frame.child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(c.radius.m)))
+            let video = matches!(Source::of(url), Source::YouTube { .. });
+            frame
+                .child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(c.radius.m)))
+                .when(video, |el| el.child(play_badge(height, c)))
         }
         Shot::Pending | Shot::Capturing => message(frame, c).child("Capturing page…"),
+        Shot::NoPicture => return None,
         // Retry sits in the footer's action row: a themed button does not fit
         // beside the message in a default-sized card.
         Shot::Failed { error } => message(frame, c).child(failure(format!("Capture failed: {error}"), c)),
-    }
+    })
 }
 
 fn image_view(shot: &Shot, captioned: bool, t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
@@ -456,7 +481,7 @@ fn image_view(shot: &Shot, captioned: bool, t: &Parts, c: &Colors, cx: &mut Cont
         Shot::Ready { path, .. } => frame.child(
             img(path.clone()).size_full().rounded_t(len(c.radius.m)).rounded_b(bottom),
         ),
-        Shot::Pending | Shot::Capturing => message(frame, c).child("Downloading image…"),
+        Shot::Pending | Shot::Capturing | Shot::NoPicture => message(frame, c).child("Downloading image…"),
         Shot::Failed { error } => {
             let id = t.node.id.clone();
             message(frame, c).child(failure(format!("Download failed: {error}"), c)).child(
@@ -490,20 +515,21 @@ fn file_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
     let frame = frame(c).flex_none().h(len(t.layout.preview)).flex().items_center().justify_center();
     match shot {
         Shot::Ready { path, .. } => frame.p(len(space::S)).child(img(path.clone()).size_full()),
-        Shot::Pending | Shot::Capturing | Shot::Failed { .. } => frame.child(
+        Shot::Pending | Shot::Capturing | Shot::NoPicture | Shot::Failed { .. } => frame.child(
             svg().path(ICON_FILE).flex_none().size(len(2.0 * space::L)).text_color(c.neutral_6),
         ),
     }
 }
 
-/// Under a link's or file's picture: a separator, the text, and `row`.
-fn footer(t: &Parts, row: Div, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+/// Under a link's or file's picture: a separator (when there is a picture to
+/// separate from), the text, and `row`.
+fn footer(t: &Parts, row: Div, separated: bool, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let editing_body = t.editor.is_some() && CardKind::of(&t.node.kind).has_body();
     div()
         .flex_none()
         .flex()
         .flex_col()
-        .child(separator(c))
+        .when(separated, |el| el.child(separator(c)))
         .child(text_section(t, c, cx).when(editing_body, |el| el.h(len(128.))))
         .child(row.px(len(space::M)).pb(len(space::M)))
 }
@@ -522,6 +548,7 @@ fn link_row(t: &Parts, url: &str, failed: bool, c: &Colors, cx: &mut Context<Can
     let target = OpenTarget::Url(url.to_owned());
     let id = t.node.id.clone();
     footer_row(c)
+        .when(Source::of(url) == Source::Pdf, |el| el.child(chip("PDF", c)))
         .child(div().flex_1().truncate().child(host_of(url).to_owned()))
         .when(failed, |el| {
             el.child(button("retry", "Retry", None, c).on_click(cx.listener(
@@ -535,26 +562,27 @@ fn link_row(t: &Parts, url: &str, failed: bool, c: &Colors, cx: &mut Context<Can
 /// says so instead of offering to open it.
 fn file_row(path: &Path, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let extension = path.extension().map(|e| e.to_string_lossy().to_uppercase());
-    let row = footer_row(c)
-        .children(extension.map(|ext| {
-            // A long extension gives way to the button beside it.
-            div()
-                .min_w_0()
-                .truncate()
-                .px(len(space::XS))
-                .py(len(space::XXS))
-                .rounded(len(c.radius.xs))
-                .bg(c.neutral_3)
-                .font_weight(weight::MEDIUM)
-                .text_color(c.neutral_8)
-                .child(ext)
-        }))
-        .child(div().flex_1());
+    let row = footer_row(c).children(extension.map(|ext| chip(ext, c))).child(div().flex_1());
     if path.exists() {
         row.child(open_button(OpenTarget::Path(path.to_owned()), c, cx))
     } else {
         row.child(div().flex_none().text_color(c.error).child("Missing"))
     }
+}
+
+/// A small tag: a file's extension, or a link's kind. A long one gives way to
+/// the button beside it.
+fn chip(label: impl Into<SharedString>, c: &Colors) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .px(len(space::XS))
+        .py(len(space::XXS))
+        .rounded(len(c.radius.xs))
+        .bg(c.neutral_3)
+        .font_weight(weight::MEDIUM)
+        .text_color(c.neutral_8)
+        .child(label.into())
 }
 
 fn open_button(target: OpenTarget, c: &Colors, cx: &mut Context<Canvas>) -> gpui::Stateful<Div> {
