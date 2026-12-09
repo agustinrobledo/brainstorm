@@ -13,6 +13,7 @@ use crate::interaction::{
 use crate::inbox::{self, InboxDrag};
 use crate::kind;
 use crate::minimap::{self, Map};
+use crate::views;
 use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
@@ -26,7 +27,7 @@ use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
     Activity, Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
-    Shot, Store, free_spot_near, group_rect_around, run_capture_worker,
+    Shot, Store, View, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
@@ -150,6 +151,12 @@ pub struct Canvas {
     /// What waits in the inbox, newest first.
     inbox: Vec<Node>,
     inbox_open: bool,
+    /// The open board's saved views, by slot.
+    views: Vec<View>,
+    views_open: bool,
+    /// The view last jumped to, where ⌥← and ⌥→ step from.
+    view_at: Option<u8>,
+    renaming_view: Option<views::Renaming>,
     edit_session: u64,
     selection: BTreeSet<NodeId>,
     selected_edge: Option<(NodeId, NodeId)>,
@@ -206,6 +213,7 @@ impl Canvas {
         let graph = store.graph()?;
         let boards = store.boards()?;
         let inbox = store.inbox()?;
+        let saved_views = store.views(store.board())?;
         let mut camera = Camera::default();
         camera.fit(graph.nodes.iter().map(|n| n.rect), window.viewport_size());
         let focus = cx.focus_handle();
@@ -240,6 +248,10 @@ impl Canvas {
             activity_unseen: false,
             inbox,
             inbox_open: false,
+            views: saved_views,
+            views_open: false,
+            view_at: None,
+            renaming_view: None,
             edit_session: 0,
             selection: BTreeSet::new(),
             selected_edge: None,
@@ -449,6 +461,7 @@ impl Canvas {
         if self.activity.take().is_none() {
             self.shortcuts_open = false;
             self.inbox_open = false;
+            self.views_open = false;
             self.activity_unseen = false;
             self.load_activity();
         }
@@ -488,6 +501,7 @@ impl Canvas {
     fn open_inbox(&mut self, cx: &mut Context<Self>) {
         self.inbox_open = true;
         self.shortcuts_open = false;
+        self.views_open = false;
         self.activity = None;
         cx.notify();
     }
@@ -538,6 +552,11 @@ impl Canvas {
             Ok(inbox) => self.inbox = inbox,
             Err(e) => eprintln!("brain: loading inbox: {e:#}"),
         }
+        match self.store.views(self.store.board()) {
+            Ok(views) => self.views = views,
+            Err(e) => eprintln!("brain: loading views: {e:#}"),
+        }
+        self.view_at = self.view_at.filter(|slot| self.views.iter().any(|v| v.slot == *slot));
         match self.store.graph() {
             Ok(graph) => self.graph = graph,
             Err(e) => {
@@ -680,6 +699,8 @@ impl Canvas {
         self.selected_edge = None;
         self.raised.clear();
         self.hovered = None;
+        self.view_at = None;
+        self.renaming_view = None;
         self.reload(window, cx);
         self.camera = match self.cameras.get(board) {
             Some(camera) => *camera,
@@ -806,6 +827,7 @@ impl Canvas {
             self.shortcuts_open = false;
             self.activity = None;
             self.inbox_open = false;
+            self.views_open = false;
             self.zen = if cx.reduce_motion() {
                 Zen::Open
             } else {
@@ -1161,6 +1183,12 @@ impl Canvas {
             self.close_ask_field(window, cx);
         } else if self.palette.is_some() {
             self.close_palette(window, cx);
+        } else if self.renaming_view.is_some() {
+            self.renaming_view = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else if std::mem::take(&mut self.views_open) {
+            cx.notify();
         } else if self.shortcuts_open {
             self.toggle_shortcuts(cx);
         } else if self.activity.take().is_some() || std::mem::take(&mut self.inbox_open) {
@@ -1718,7 +1746,76 @@ impl Canvas {
         self.shortcuts_open = !self.shortcuts_open;
         self.activity = None;
         self.inbox_open = false;
+        self.views_open = false;
         cx.notify();
+    }
+
+    pub fn toggle_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_renaming_view(window, cx);
+        self.views_open = !self.views_open;
+        if self.views_open {
+            self.shortcuts_open = false;
+            self.activity = None;
+            self.inbox_open = false;
+        }
+        cx.notify();
+    }
+
+    /// Glides to the view in `slot`; does nothing when the slot is empty.
+    pub fn go_to_view(&mut self, slot: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(to) = self.views.iter().find(|v| v.slot == slot).map(|v| views::camera_for(v, window.viewport_size()))
+        else {
+            return;
+        };
+        self.finish_renaming_view(window, cx);
+        self.end_trip(cx);
+        self.views_open = false;
+        self.view_at = Some(slot);
+        self.glide_to(to, window, cx);
+        cx.notify();
+    }
+
+    fn step_views(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(slot) = views::step(&self.views, self.view_at, back) {
+            self.go_to_view(slot, window, cx);
+        }
+    }
+
+    /// Saves where the window looks into `slot`, keeping the name of a view already there.
+    pub fn save_view(&mut self, slot: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let view = views::here(slot, String::new(), self.camera, window.viewport_size());
+        let board = self.store.board().clone();
+        self.write_untracked(window, cx, |store| store.save_view(&board, &view));
+        self.view_at = Some(slot);
+    }
+
+    /// Saves where the window looks into the first free slot and names it.
+    pub fn save_new_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slot) = views::free_slot(&self.views) else { return };
+        self.save_view(slot, window, cx);
+        self.start_renaming_view(slot, window, cx);
+    }
+
+    pub fn start_renaming_view(&mut self, slot: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_renaming_view(window, cx);
+        let Some(view) = self.views.iter().find(|v| v.slot == slot) else { return };
+        let name = views::shown(&view.name, slot);
+        self.renaming_view = Some(views::Renaming::new(slot, name, window, cx));
+        cx.notify();
+    }
+
+    pub fn finish_renaming_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.renaming_view.take() else { return };
+        let name = field.input.read(cx).value().trim().to_owned();
+        let board = self.store.board().clone();
+        self.write_untracked(window, cx, |store| store.rename_view(&board, field.slot, &name));
+        self.focus.focus(window, cx);
+    }
+
+    pub fn delete_view(&mut self, slot: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_renaming_view(window, cx);
+        let board = self.store.board().clone();
+        self.write_untracked(window, cx, |store| store.delete_view(&board, slot));
     }
 
     /// The minimap while it is on, the board has nodes and no page covers the canvas.
@@ -1740,6 +1837,8 @@ impl Canvas {
         self.shortcuts_open = false;
         self.activity = None;
         self.inbox_open = false;
+        self.views_open = false;
+        self.finish_renaming_view(window, cx);
         self.end_trip(cx);
         self.stop_editing(window, cx);
         self.finish_label(window, cx);
@@ -1975,6 +2074,18 @@ impl Canvas {
         {
             self.switch_board(&board, window, cx);
             return;
+        }
+        let m = keys.modifiers;
+        if m.alt && !m.platform && !m.shift && !typing {
+            if let Some(slot) = views::slot_of_key(&keys.key) {
+                if m.control { self.save_view(slot, window, cx) } else { self.go_to_view(slot, window, cx) }
+                return;
+            }
+            if let back @ ("left" | "right") = keys.key.as_str()
+                && !m.control
+            {
+                return self.step_views(back == "left", window, cx);
+            }
         }
         if event.keystroke.key == "space" && !typing && !self.space_held {
             self.space_held = true;
@@ -2490,6 +2601,7 @@ impl Render for Canvas {
                                 shortcuts: self.shortcuts_open,
                                 activity: Panel { rows: self.activity.as_deref(), unseen: self.activity_unseen },
                                 inbox: inbox::Panel { items: &self.inbox, open: self.inbox_open },
+                                views: views::Panel { views: &self.views, open: self.views_open, renaming: self.renaming_view.as_ref() },
                             },
                             &self.thinking,
                             ask,
