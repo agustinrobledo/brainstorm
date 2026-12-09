@@ -11,7 +11,7 @@
 //!         the card's own face on it, so the hand-off shows no seam
 //!   0.25  ring gone (RING_FADE)
 //!   0.50  the card's face gone; content starts fading in (CONTENT_FROM)
-//!   1.00  the page: radius::M, backdrop at BACKDROP
+//!   1.00  the page: radius M, backdrop at BACKDROP
 //!
 //! A page closed on a blank note (a stray double-click) is about to be thrown
 //! away, so it does not go home. It stays where it is, with no ring at any
@@ -20,7 +20,7 @@
 
 use crate::block_editor::BlockEditor;
 use crate::canvas::Canvas;
-use crate::style::{self, Typography as _, len, motion, radius, space, text};
+use crate::style::{self, Typography as _, len, motion, space, text};
 use crate::zoomed::zoomed;
 use crate::{bottom_bar, top_bar};
 use gpui::{
@@ -217,7 +217,7 @@ pub fn render(
         shadows.insert(0, style::ring(c.color_1.opacity(ring)));
     }
     // The card's radius scales with the camera; the page's does not.
-    let corner = radius::M * zoom + (radius::M - radius::M * zoom) * openness;
+    let corner = c.radius.m * zoom + (c.radius.m - c.radius.m * zoom) * openness;
     let sheet = div()
         .absolute()
         .left(sheet.origin.x)
@@ -238,7 +238,7 @@ pub fn render(
     div()
         .absolute()
         .inset_0()
-        .bg(c.neutral_1.opacity(BACKDROP * openness * presence))
+        .bg(c.canvas.opacity(BACKDROP * openness * presence))
         // Nothing on the canvas takes the mouse while the page is up.
         .occlude()
         .on_mouse_down(

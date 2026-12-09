@@ -1,5 +1,5 @@
 use crate::canvas::Canvas;
-use crate::style::{self, Colors, ICON_CARET_DOWN, ICON_CHECK, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, radius, space, text, weight};
+use crate::style::{self, Colors, ICON_CARET_DOWN, ICON_CHECK, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
 use crate::toolbar::{CONTROL_HEIGHT, MENU_WIDTH, control, icon, keycap, menu_heading, pressable};
 use crate::top_bar;
 use brain_core::BoardId;
@@ -59,7 +59,7 @@ pub fn switcher(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .items_center()
                 .px(len(space::XS))
                 .py(len(space::XXS))
-                .rounded(len(radius::S))
+                .rounded(len(c.radius.s))
                 .bg(c.neutral_3)
                 .text_color(c.neutral_10)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -101,7 +101,7 @@ pub(crate) fn item(id: impl Into<gpui::ElementId>, c: &Colors, cx: &mut Context<
         .items_center()
         .gap(len(space::XS))
         .p(len(space::XS))
-        .rounded(len(radius::S))
+        .rounded(len(c.radius.s))
         .cursor_pointer()
         .hover(move |el| el.bg(fill))
         .on_click(cx.listener(move |canvas, _, window, cx| on_click(canvas, window, cx)))
@@ -153,7 +153,7 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
         .items_center()
         .gap(len(space::XS))
         .p(len(space::XS))
-        .rounded(len(radius::S))
+        .rounded(len(c.radius.s))
         .child(icon(ICON_TRASH, if only_one { c.neutral_6 } else { c.error }))
         .child(div().flex_1().child("Delete board…"))
         .map(|el| {
@@ -183,7 +183,7 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .p(len(space::XXS))
-                .rounded(len(radius::S))
+                .rounded(len(c.radius.s))
                 .bg(c.popup)
                 .shadow(style::shadow_m(&c))
                 .text_style(text::S)
@@ -235,7 +235,7 @@ fn confirm_delete(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement
                 .flex_col()
                 .gap(len(space::S))
                 .p(len(space::M))
-                .rounded(len(radius::M))
+                .rounded(len(c.radius.m))
                 .bg(c.popup)
                 .shadow(style::shadow_m(&c))
                 .text_color(c.neutral_10)

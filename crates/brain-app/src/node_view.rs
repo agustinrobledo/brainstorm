@@ -7,7 +7,7 @@ use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
 use crate::kind::{self, OpenTarget};
 use crate::style::{
-    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, TextStyle, Typography as _, len, motion, radius, space,
+    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, TextStyle, Typography as _, len, motion, space,
     text, weight,
 };
 use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot};
@@ -57,7 +57,7 @@ pub fn render(
         .top(bounds.origin.y)
         .w(bounds.size.width)
         .h(bounds.size.height)
-        .rounded(len(radius::M))
+        .rounded(len(c.radius.m))
         .text_style(text::S)
         .text_color(c.neutral_10)
         .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY));
@@ -80,7 +80,7 @@ pub fn render(
         .when(editor.is_some(), |el| el.occlude());
     let card = match &node.kind {
         NodeKind::Group => unreachable!("a group is a frame, drawn above"),
-        NodeKind::Note => card.children(cover_view(&t)).child(text_section(&t, &c, cx).flex_1()),
+        NodeKind::Note => card.children(cover_view(&t, &c)).child(text_section(&t, &c, cx).flex_1()),
         NodeKind::Link { url, shot } => {
             let failed = matches!(shot, Shot::Failed { .. });
             card.child(link_preview(shot, &t, &c)).child(footer(&t, link_row(&t, url, failed, &c, cx), &c, cx))
@@ -125,14 +125,17 @@ const READING_GLOW_SPREAD: f32 = 3.0;
 
 /// A note's cover, edge to edge above its title and whole: the layout gave
 /// it the card's width at the picture's own shape.
-fn cover_view(t: &Parts) -> Option<gpui::Img> {
+fn cover_view(t: &Parts, c: &Colors) -> Option<gpui::Img> {
     let path = t.node.cover.as_ref().filter(|_| t.layout.preview > 0.0)?;
-    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).rounded_t(len(radius::M)))
+    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).rounded_t(len(c.radius.m)))
 }
 
 /// A group: a see-through frame with its name in a header strip. No fill and
 /// no elevation, so the cards it holds stay the surfaces. The selection ring
 /// is the frame's own edge, because a shadow would fill the frame.
+/// How strong a group's edge is next to the connections' ink.
+const GROUP_EDGE: f32 = 0.45;
+
 fn group_frame(placed: Div, lit: bool, t: &Parts, c: &Colors) -> Div {
     let header = div().h(len(GROUP_HEADER)).flex().items_center();
     let header = match t.editor {
@@ -144,13 +147,13 @@ fn group_frame(placed: Div, lit: bool, t: &Parts, c: &Colors) -> Div {
         )),
         None => header
             .px(len(space::M))
-            .text_color(c.neutral_8)
+            .text_color(c.ink)
             .child(title_view(&t.layout.title, t.node, c).flex_1().min_w_0()),
     };
     let frame = if lit {
         placed.border_2().border_color(c.color_1)
     } else {
-        placed.border_1().border_color(c.neutral_4)
+        placed.border_1().border_color(c.ink.opacity(GROUP_EDGE))
     };
     frame.child(header)
 }
@@ -234,7 +237,7 @@ fn body_view(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
             .right_0()
             .top(len(code.top))
             .h(len(code.height))
-            .rounded(len(radius::S))
+            .rounded(len(c.radius.s))
             .bg(c.neutral_3)
             .when_some(code.lang.clone(), |el, lang| {
                 el.child(
@@ -257,7 +260,7 @@ fn body_view(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
             .top(len(picture.top))
             .w(len(picture.width))
             .h(len(picture.height))
-            .rounded(len(radius::S))
+            .rounded(len(c.radius.s))
     });
     // Text that ran out fades away; a picture is always shown whole.
     let fade = body
@@ -356,7 +359,7 @@ pub fn checkbox(id: impl Into<ElementId>, checked: bool, c: &Colors) -> gpui::St
         .flex()
         .items_center()
         .justify_center()
-        .rounded(len(radius::XS))
+        .rounded(len(c.radius.xs))
         .cursor_pointer()
         // A press on the box must not select or drag the card.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -401,7 +404,7 @@ fn highlights(line: &Line, c: &Colors) -> Vec<(Range<usize>, HighlightStyle)> {
 /// The picture area of a card, before its content. Rounded like the card:
 /// GPUI clips children to the card's rectangle, not its corners.
 fn frame(c: &Colors) -> Div {
-    div().w_full().overflow_hidden().rounded_t(len(radius::M)).bg(c.neutral_3)
+    div().w_full().overflow_hidden().rounded_t(len(c.radius.m)).bg(c.neutral_3)
 }
 
 /// A frame holding a short status instead of a picture.
@@ -428,7 +431,7 @@ fn link_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
         // stays visible when the card is taller than the picture.
         Shot::Ready { path, aspect } => {
             let height = len(t.node.rect.w / aspect);
-            frame.child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(radius::M)))
+            frame.child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(c.radius.m)))
         }
         Shot::Pending | Shot::Capturing => message(frame, c).child("Capturing page…"),
         // Retry sits in the footer's action row: a themed button does not fit
@@ -439,11 +442,11 @@ fn link_preview(shot: &Shot, t: &Parts, c: &Colors) -> Div {
 
 fn image_view(shot: &Shot, captioned: bool, t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     // With no caption under it the picture also takes the card's bottom corners.
-    let bottom = len(if captioned { 0.0 } else { radius::M });
+    let bottom = len(if captioned { 0.0 } else { c.radius.m });
     let frame = frame(c).flex_none().h(len(t.layout.preview)).rounded_b(bottom);
     match shot {
         Shot::Ready { path, .. } => frame.child(
-            img(path.clone()).size_full().rounded_t(len(radius::M)).rounded_b(bottom),
+            img(path.clone()).size_full().rounded_t(len(c.radius.m)).rounded_b(bottom),
         ),
         Shot::Pending | Shot::Capturing => message(frame, c).child("Downloading image…"),
         Shot::Failed { error } => {
@@ -532,7 +535,7 @@ fn file_row(path: &Path, c: &Colors, cx: &mut Context<Canvas>) -> Div {
                 .truncate()
                 .px(len(space::XS))
                 .py(len(space::XXS))
-                .rounded(len(radius::XS))
+                .rounded(len(c.radius.xs))
                 .bg(c.neutral_3)
                 .font_weight(weight::MEDIUM)
                 .text_color(c.neutral_8)
@@ -575,7 +578,7 @@ fn button(
         .gap(len(space::XS))
         .px(len(space::L))
         .py(len(space::S))
-        .rounded(len(radius::S))
+        .rounded(len(c.radius.s))
         .bg(c.neutral_3)
         .text_style(text::S)
         .font_weight(weight::MEDIUM)
