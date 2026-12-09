@@ -33,6 +33,52 @@ pub struct Chrome {
     pub fresh: f32,
     /// The title is being carried in from a link and must not show twice.
     pub hide_title: bool,
+    /// How much of the card's content shows, from `detail`: 0 leaves a blank block.
+    pub detail: f32,
+}
+
+/// Zoomed out past `FAR` a card is a blank block and its text is not laid
+/// out; zoomed in past `NEAR` it shows everything. In between it fades, so
+/// nothing pops while zooming.
+const FAR: f32 = 0.3;
+const NEAR: f32 = 0.45;
+
+/// How much of a card's content shows at `zoom`, 0 to 1.
+pub fn detail(zoom: f32) -> f32 {
+    ((zoom - FAR) / (NEAR - FAR)).clamp(0.0, 1.0)
+}
+
+/// Names narrower than this on screen are left out: there is no room to read them.
+const MIN_LABEL_ROOM: f32 = 40.;
+
+/// A node's title at a fixed screen size, for when the canvas is too far out
+/// to read the card itself. A group's name sits on a chip of the canvas color
+/// so it reads over the cards it frames; a card outside any group shows its
+/// title small inside its block. Cards in a group show nothing: the group's
+/// name stands for them. `shown` fades it in as the cards' content fades out.
+/// Placed outside the zoomed layer, so it does not scale.
+pub fn far_label(node: &Node, bounds: Bounds<Pixels>, shown: f32, dimmed: bool, c: &Colors) -> Option<AnyElement> {
+    let group = node.kind == NodeKind::Group;
+    let inset = if group { space::XS } else { space::XXS };
+    let room = f32::from(bounds.size.width) - inset * 2.;
+    if shown <= 0.0 || node.title.trim().is_empty() || room < MIN_LABEL_ROOM {
+        return None;
+    }
+    let label = div()
+        .debug_selector(|| format!("far-label {}", node.title))
+        .absolute()
+        .left(bounds.origin.x + px(inset))
+        .top(bounds.origin.y + px(inset))
+        .max_w(px(room))
+        .truncate()
+        .text_color(c.neutral_10)
+        .opacity(shown * if dimmed { style::DIM_OPACITY } else { 1.0 });
+    let label = if group {
+        label.px(len(space::XXS)).rounded(len(c.radius.xs)).bg(c.canvas).text_style(text::M).font_weight(weight::MEDIUM)
+    } else {
+        label.max_h(bounds.size.height - px(inset * 2.)).text_style(text::XS).font_weight(weight::MEDIUM)
+    };
+    Some(label.child(node.title.clone()).into_any_element())
 }
 
 /// Renders a node into `bounds` (screen pixels). Must be placed inside a
@@ -65,8 +111,11 @@ pub fn render(
         .text_color(c.neutral_10)
         .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY));
     let t = Parts { node, editor, layout, hide_title: chrome.hide_title };
+    // An open editor always shows; anything else follows the zoom.
+    let detail = if editor.is_some() { 1.0 } else { chrome.detail };
     if node.kind == NodeKind::Group {
-        return glowing(group_frame(placed, lit, &t, &c), &chrome, Vec::new(), &c);
+        let frame = group_frame(placed, lit, detail, &t, &c);
+        return glowing(frame, &chrome, Vec::new(), &c);
     }
 
     let mut shadows = style::shadow_m(&c);
@@ -81,24 +130,28 @@ pub fn render(
         .shadow(shadows.clone())
         // Clicks inside the editor belong to its inputs, not to the canvas gestures.
         .when(editor.is_some(), |el| el.occlude());
-    let card = match &node.kind {
+    if detail <= 0.0 {
+        return glowing(card, &chrome, shadows, &c);
+    }
+    let content = div().size_full().flex().flex_col().when(detail < 1.0, |el| el.opacity(detail));
+    let content = match &node.kind {
         NodeKind::Group => unreachable!("a group is a frame, drawn above"),
-        NodeKind::Note => card.children(cover_view(&t, &c)).child(text_section(&t, &c, cx).flex_1()),
+        NodeKind::Note => content.children(cover_view(&t, &c)).child(text_section(&t, &c, cx).flex_1()),
         NodeKind::Link { url, shot } => {
             let failed = matches!(shot, Shot::Failed { .. });
             let picture = link_preview(url, shot, &t, &c);
             let separated = picture.is_some();
-            card.children(picture).child(footer(&t, link_row(&t, url, failed, &c, cx), separated, &c, cx))
+            content.children(picture).child(footer(&t, link_row(&t, url, failed, &c, cx), separated, &c, cx))
         }
         NodeKind::Image { shot, .. } => {
             let caption = caption(&t, &c);
-            card.child(image_view(shot, caption.is_some(), &t, &c, cx)).children(caption)
+            content.child(image_view(shot, caption.is_some(), &t, &c, cx)).children(caption)
         }
         NodeKind::File { path, shot } => {
-            card.child(file_preview(shot, &t, &c)).child(footer(&t, file_row(path, &c, cx), true, &c, cx))
+            content.child(file_preview(shot, &t, &c)).child(footer(&t, file_row(path, &c, cx), true, &c, cx))
         }
     };
-    glowing(card, &chrome, shadows, &c)
+    glowing(card.child(content), &chrome, shadows, &c)
 }
 
 /// Claude is reading this card: a glow in the selection color pulses around
@@ -147,8 +200,8 @@ fn cover_view(t: &Parts, c: &Colors) -> Option<gpui::Img> {
 /// How strong a group's edge is next to the connections' ink.
 const GROUP_EDGE: f32 = 0.45;
 
-fn group_frame(placed: Div, lit: bool, t: &Parts, c: &Colors) -> Div {
-    let header = div().h(len(GROUP_HEADER)).flex().items_center();
+fn group_frame(placed: Div, lit: bool, detail: f32, t: &Parts, c: &Colors) -> Div {
+    let header = div().h(len(GROUP_HEADER)).flex().items_center().when(detail < 1.0, |el| el.opacity(detail));
     let header = match t.editor {
         // Only the name takes clicks while it is edited; the frame's body stays canvas.
         Some(editor) => header.px(len(space::XXS)).occlude().child(title_input(
@@ -718,6 +771,21 @@ pub fn handles(bounds: Bounds<Pixels>, c: &Colors) -> impl IntoElement {
                 .rounded_br(px(5.))
                 .border_color(c.neutral_7),
         )
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    #[test]
+    fn content_shows_in_full_up_close_fades_between_and_is_gone_far_out() {
+        assert_eq!(detail(1.0), 1.0);
+        assert_eq!(detail(NEAR), 1.0);
+        assert_eq!(detail(FAR), 0.0);
+        assert_eq!(detail(0.1), 0.0);
+        let mid = detail((FAR + NEAR) / 2.);
+        assert!((mid - 0.5).abs() < 1e-4, "{mid}");
+    }
 }
 
 #[cfg(test)]
