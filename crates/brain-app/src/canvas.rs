@@ -113,6 +113,8 @@ pub struct Canvas {
     /// Laid-out card text per node; recomputed only when its key changes.
     layouts: HashMap<NodeId, (LayoutKey, Rc<CardLayout>)>,
     camera: Camera,
+    /// A camera move in flight, from `reveal`. Anything else that moves the camera ends it.
+    glide: Option<Glide>,
     pub boards: Vec<Board>,
     cameras: HashMap<BoardId, Camera>,
     pub board_menu: Menu,
@@ -202,6 +204,7 @@ impl Canvas {
             selected_edge: None,
             label_editor: None,
             trip: None,
+            glide: None,
             interaction: Interaction::Idle,
             hovered: None,
             space_held: false,
@@ -1174,7 +1177,7 @@ impl Canvas {
             Ok(created) => {
                 let new_notes = created.clone();
                 self.adopt(created, window, cx);
-                self.reveal(&sources, &new_notes, window);
+                self.reveal(&sources, &new_notes, window, cx);
             }
             Err(e) => {
                 let message = format!("{e:#}").lines().next().unwrap_or_default().to_owned();
@@ -1190,13 +1193,55 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Brings the sources and the notes made from them into view. Nothing
-    /// animates a camera move but a link's trip, so this is a direct jump.
-    fn reveal(&mut self, sources: &[NodeId], created: &[NodeId], window: &Window) {
+    /// Brings the sources and the notes made from them into view, gliding
+    /// there, or jumping when the user wants less motion.
+    fn reveal(&mut self, sources: &[NodeId], created: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
         let rects = self.graph.nodes.iter().filter(|n| sources.contains(&n.id) || created.contains(&n.id)).map(|n| n.rect);
-        if let Some(all) = rects.reduce(crate::camera::union) {
-            self.camera.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT);
+        let Some(all) = rects.reduce(crate::camera::union) else { return };
+        let from = self.camera;
+        let mut to = from;
+        if !to.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT) {
+            return;
         }
+        if cx.reduce_motion() {
+            self.camera = to;
+            return;
+        }
+        let task = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(GLIDE_FRAME).await;
+                let more = this.update_in(cx, |this, window, cx| this.glide_step(window, cx));
+                if !more.unwrap_or(false) {
+                    break;
+                }
+            }
+        });
+        self.glide = Some(Glide { from, to, started: cx.background_executor().now(), applied: from, _task: task });
+    }
+
+    /// One frame of the glide. Returns whether another is due: not once it has
+    /// landed, nor once the camera is no longer where the glide left it.
+    fn glide_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(glide) = &mut self.glide else { return false };
+        if self.camera != glide.applied {
+            self.glide = None;
+            return false;
+        }
+        let t = (cx.background_executor().now().saturating_duration_since(glide.started).as_secs_f32()
+            / style::motion::LARGE.as_secs_f32())
+        .min(1.0);
+        let camera = if t >= 1.0 {
+            glide.to
+        } else {
+            crate::camera::glide(glide.from, glide.to, style::motion::large(t), window.viewport_size())
+        };
+        glide.applied = camera;
+        self.camera = camera;
+        if t >= 1.0 {
+            self.glide = None;
+        }
+        cx.notify();
+        t < 1.0
     }
 
     /// The Ask Claude button is on the bar while something is selected, and
@@ -1821,6 +1866,18 @@ fn paint_grid(camera: &Camera, bounds: Bounds<Pixels>, color: Hsla, window: &mut
         }
         y += step;
     }
+}
+
+/// How often a glide steps: about 60 frames a second.
+const GLIDE_FRAME: Duration = Duration::from_millis(16);
+
+struct Glide {
+    from: Camera,
+    to: Camera,
+    started: std::time::Instant,
+    /// The camera the last step set; a different one means the user moved it.
+    applied: Camera,
+    _task: Task<()>,
 }
 
 impl Render for Canvas {

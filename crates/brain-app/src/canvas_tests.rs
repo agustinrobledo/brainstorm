@@ -1924,6 +1924,9 @@ fn thoughts_that_land_off_screen_are_brought_into_view(cx: &mut TestAppContext) 
     b.canvas.update(b.cx, |c, _| c.camera = Camera { offset: point(px(1500.), px(-60.)), zoom: 1.0 });
     ask_about_everything(&mut b, "What is missing?");
     b.wait(50);
+    let mid = b.canvas.read_with(b.cx, |c, _| c.camera);
+    assert_ne!(mid, Camera { offset: point(px(1500.), px(-60.)), zoom: 1.0 }, "it has started moving");
+    b.wait(400);
 
     let (camera, rects): (Camera, Vec<Rect>) =
         b.canvas.read_with(b.cx, |c, _| (c.camera, c.graph.nodes.iter().map(|n| n.rect).collect()));
@@ -1934,6 +1937,28 @@ fn thoughts_that_land_off_screen_are_brought_into_view(cx: &mut TestAppContext) 
         assert!(on.left() >= px(0.) && on.right() <= px(1920.), "{on:?}");
         assert!(on.top() >= px(top_bar::HEIGHT) && on.bottom() <= px(1080. - bottom_bar::HEIGHT), "{on:?}");
     }
+}
+
+#[gpui::test]
+fn a_scroll_during_the_reveal_cancels_it_and_keeps_the_users_camera(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    thinking_with(&mut b, |_| Ok(thoughts(&["Objection"])));
+    let start = Camera { offset: point(px(1500.), px(-60.)), zoom: 1.0 };
+    b.canvas.update(b.cx, |c, _| c.camera = start);
+    ask_about_everything(&mut b, "What is missing?");
+    b.wait(100);
+    b.cx.simulate_event(ScrollEvent {
+        position: at(300., 600.),
+        delta: gpui::ScrollDelta::Pixels(at(0., 40.)),
+        ..Default::default()
+    });
+    let theirs = b.canvas.read_with(b.cx, |c, _| c.camera);
+    assert_ne!(theirs, start);
+    b.wait(400);
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), theirs);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.glide.is_none()));
 }
 
 #[gpui::test]
