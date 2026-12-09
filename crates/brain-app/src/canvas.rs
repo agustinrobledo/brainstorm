@@ -2364,9 +2364,11 @@ impl Render for Canvas {
         let c = style::colors(cx);
         let viewport = Bounds::new(Point::default(), window.viewport_size());
         let curves = self.curves();
+        let detail = node_view::detail(camera.zoom);
 
         let labels: Vec<_> = curves
             .iter()
+            .filter(|_| detail > 0.0)
             .filter_map(|w| Some((camera.to_screen(w.curve.midpoint()), w.label.clone()?, w.strength)))
             .map(|(at, label, strength)| {
                 // A zero-size flex box centers its overflowing child on `at`.
@@ -2379,7 +2381,7 @@ impl Render for Canvas {
                         .bg(c.canvas)
                         .text_style(text::XS)
                         .text_color(c.ink)
-                        .when(strength == Strength::Dimmed, |el| el.opacity(style::DIM_OPACITY))
+                        .opacity(detail * if strength == Strength::Dimmed { style::DIM_OPACITY } else { 1.0 })
                         .child(label),
                 )
             })
@@ -2415,6 +2417,7 @@ impl Render for Canvas {
         let spotlight = self.spotlight();
         let mut cards = Vec::with_capacity(visible.len());
         let mut handles = Vec::new();
+        let mut far_labels = Vec::new();
         let paged = self.paged_node().cloned();
         let editing = self.editing.take();
         let in_card = editing.as_ref().filter(|_| self.zen.is_closed());
@@ -2431,8 +2434,13 @@ impl Render for Canvas {
                 dimmed: spotlight.as_ref().is_some_and(|s| !s.contains(&node.id)),
                 reading: self.thinking.reads(&node.id),
                 fresh: self.freshness(&node.id, cx),
+                detail,
             };
             let editor = in_card.filter(|e| e.id == node.id);
+            let in_group = || self.graph.nodes.iter().any(|g| g.kind == NodeKind::Group && g.id != node.id && g.frames(node));
+            if editor.is_none() && detail < 1.0 && (node.kind == NodeKind::Group || !in_group()) {
+                far_labels.extend(node_view::far_label(node, *bounds, 1.0 - detail, chrome.dimmed, &c));
+            }
             cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));
             if editor.is_none() && !connecting && self.shows_handles(&node.id) {
                 handles.push(node_view::handles(*bounds, &c));
@@ -2448,7 +2456,7 @@ impl Render for Canvas {
             let look = zen::Look { ring: self.page_ring(&editor.id, look.ring), ..look };
             // The card as the canvas draws it, laid on the sheet while it is near the card.
             let face = zen::shows_face(look.openness).then(|| {
-                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false, fresh: 0.0 };
+                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false, fresh: 0.0, detail: 1.0 };
                 let at = Bounds::new(point(px(0.), px(0.)), card.size);
                 node_view::render(node, at, chrome, None, &self.layouts[&node.id].1, cx)
             });
@@ -2571,6 +2579,7 @@ impl Render for Canvas {
                 // reads as missing.
                 div().absolute().size_full().children(cards).children(labels),
             ))
+            .children(far_labels)
             .children(handles)
             .children(marquee)
             .when(self.graph.nodes.is_empty(), |el| {
