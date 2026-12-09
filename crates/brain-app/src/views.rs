@@ -16,13 +16,6 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 
-/// What the bar shows of the views: their list while it is open.
-pub struct Panel<'a> {
-    pub views: &'a [View],
-    pub open: bool,
-    pub renaming: Option<&'a Renaming>,
-}
-
 /// The name field of a view being renamed.
 pub struct Renaming {
     pub slot: u8,

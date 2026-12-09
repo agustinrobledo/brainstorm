@@ -2,11 +2,12 @@
 //! keycap used wherever a shortcut is shown.
 
 use crate::canvas::Canvas;
-use crate::style::{Colors, Typography as _, len, space, text, weight};
+use crate::style::{self, Colors, Typography as _, len, space, text, weight};
 use gpui::{
-    ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, svg,
+    AnyView, App, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, svg,
 };
+use gpui_component::tooltip::Tooltip;
 
 /// One Body S control with XXS/XS padding.
 pub const CONTROL_HEIGHT: f32 = space::XXS * 2. + text::S.line;
@@ -90,6 +91,33 @@ pub fn keycap(key: impl Into<SharedString>, fill: gpui::Hsla, c: &Colors) -> Div
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_10)
         .child(key.into())
+}
+
+/// A tooltip for a control: `label`, then `keys` as keycaps. gpui-component's
+/// tooltip supplies the placement and motion; the surface is the theme's Popover.
+pub fn tooltip(label: &'static str, keys: &'static [&'static str], c: &Colors) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let c = *c;
+    move |window, cx| {
+        Tooltip::element(move |_, _| {
+            div()
+                .flex()
+                .items_center()
+                .gap(len(space::XS))
+                .text_style(text::S)
+                .text_color(c.neutral_10)
+                .child(label)
+                .when(!keys.is_empty(), |el| {
+                    el.child(div().flex().gap(len(space::XXS)).children(keys.iter().map(|key| keycap(*key, c.neutral_3, &c))))
+                })
+        })
+        .bg(c.popup)
+        .border_0()
+        .rounded(len(c.radius.s))
+        .shadow(style::shadow_m(&c))
+        .px(len(space::XS))
+        .py(len(space::XXS))
+        .build(window, cx)
+    }
 }
 
 /// The narrowest a menu gets, wide enough for a row's label and its trailing

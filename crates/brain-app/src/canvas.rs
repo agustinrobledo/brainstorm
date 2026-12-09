@@ -1,4 +1,4 @@
-use crate::activity::{self, Panel};
+use crate::activity;
 use crate::block_editor::ImageSource;
 use crate::blocks::BlockId;
 use crate::camera::{Camera, World};
@@ -10,7 +10,7 @@ use crate::editor::{Editor, Field};
 use crate::interaction::{
     Hit, Interaction, drag_set, hit_test, marquee_hits, rect_between, resized,
 };
-use crate::inbox::{self, InboxDrag};
+use crate::inbox::InboxDrag;
 use crate::kind;
 use crate::minimap::{self, Map};
 use crate::views;
@@ -58,6 +58,8 @@ actions!(
         FitAll,
         TogglePalette,
         ToggleInbox,
+        ToggleShortcuts,
+        ToggleDisplay,
         SelectAll,
         Undo,
         Redo
@@ -103,6 +105,17 @@ impl Thinking {
     }
 }
 
+/// The bottom bar's popovers. At most one is open, so opening one closes the rest.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Popover {
+    Shortcuts,
+    Display,
+    Activity,
+    Inbox,
+    Trash,
+    Views,
+}
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("backspace", DeleteSelected, Some(CONTEXT)),
@@ -117,6 +130,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
         KeyBinding::new("cmd-i", ToggleInbox, Some(CONTEXT)),
+        KeyBinding::new("cmd-/", ToggleShortcuts, Some(CONTEXT)),
+        KeyBinding::new("cmd-,", ToggleDisplay, Some(CONTEXT)),
         KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
@@ -147,16 +162,16 @@ pub struct Canvas {
     fresh: HashMap<NodeId, Instant>,
     /// Repaints while anything is fresh.
     fresh_timer: Option<Task<()>>,
-    /// The activity list's rows, newest first, while it is open.
-    activity: Option<Vec<Activity>>,
+    /// The popover that is open.
+    popover: Option<Popover>,
+    /// The activity list's rows, newest first; loaded each time it opens.
+    activity_rows: Vec<Activity>,
     /// Activity arrived since the list was last open.
     activity_unseen: bool,
     /// What waits in the inbox, newest first.
     inbox: Vec<Node>,
-    inbox_open: bool,
     /// The open board's saved views, by slot.
     views: Vec<View>,
-    views_open: bool,
     /// The Arrange menu is open.
     arrange_open: bool,
     /// The view last jumped to, where ⌥← and ⌥→ step from.
@@ -164,7 +179,6 @@ pub struct Canvas {
     renaming_view: Option<views::Renaming>,
     /// What waits in the trash, most recently deleted first.
     trash: Vec<Trashed>,
-    trash_open: bool,
     edit_session: u64,
     selection: BTreeSet<NodeId>,
     selected_edge: Option<(NodeId, NodeId)>,
@@ -178,7 +192,6 @@ pub struct Canvas {
     /// Not `Closed` only while `editing` is a note's editor.
     zen: Zen,
     palette: Option<Palette>,
-    shortcuts_open: bool,
     thinking: Thinking,
     thinker: Thinker,
     /// Shows a finished export in Finder. Tests swap it: their platform has no Finder.
@@ -265,17 +278,15 @@ impl Canvas {
             history: History::default(),
             fresh: HashMap::new(),
             fresh_timer: None,
-            activity: None,
+            popover: None,
+            activity_rows: Vec::new(),
             activity_unseen: false,
             inbox,
-            inbox_open: false,
             views: saved_views,
-            views_open: false,
             arrange_open: false,
             view_at: None,
             renaming_view: None,
             trash,
-            trash_open: false,
             edit_session: 0,
             selection: BTreeSet::new(),
             selected_edge: None,
@@ -288,7 +299,6 @@ impl Canvas {
             editing: None,
             zen: Zen::Closed,
             palette: None,
-            shortcuts_open: false,
             thinking: Thinking::Idle,
             ask_shown: false,
             ask_appearance: 0,
@@ -486,9 +496,10 @@ impl Canvas {
                 }
             }));
         }
-        match self.activity {
-            Some(_) => self.load_activity(),
-            None => self.activity_unseen = true,
+        if self.popover == Some(Popover::Activity) {
+            self.load_activity();
+        } else {
+            self.activity_unseen = true;
         }
         cx.notify();
     }
@@ -516,29 +527,46 @@ impl Canvas {
     }
 
     fn load_activity(&mut self) {
-        self.activity = Some(self.store.recent_activity(activity::SHOWN).unwrap_or_else(|e| {
+        self.activity_rows = self.store.recent_activity(activity::SHOWN).unwrap_or_else(|e| {
             eprintln!("brain: reading activity: {e:#}");
             Vec::new()
-        }));
+        });
+    }
+
+    /// Puts `to` in the popover slot, replacing whatever was there.
+    fn set_popover(&mut self, to: Option<Popover>) {
+        self.popover = to;
+        if to == Some(Popover::Activity) {
+            self.activity_unseen = false;
+            self.load_activity();
+        }
+    }
+
+    /// Opens `which`, or closes it when it is the one open.
+    fn toggle_popover(&mut self, which: Popover, cx: &mut Context<Self>) {
+        self.set_popover((self.popover != Some(which)).then_some(which));
+        cx.notify();
+    }
+
+    /// Closes `which` if it is the one open. Returns whether it was.
+    fn close_popover(&mut self, which: Popover) -> bool {
+        let was = self.popover == Some(which);
+        if was {
+            self.popover = None;
+        }
+        was
     }
 
     /// Opens the list of what Claude changed, or closes it.
     pub fn toggle_activity(&mut self, cx: &mut Context<Self>) {
-        if self.activity.take().is_none() {
-            self.shortcuts_open = false;
-            self.inbox_open = false;
-            self.views_open = false;
-            self.trash_open = false;
-            self.activity_unseen = false;
-            self.load_activity();
-        }
-        cx.notify();
+        self.toggle_popover(Popover::Activity, cx);
     }
 
     /// A row of the list was pressed: goes to its board, selects the nodes the
     /// change left that are still there, and brings them into view.
     pub fn show_activity(&mut self, seq: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.activity.take().and_then(|rows| rows.into_iter().find(|row| row.seq == seq)) else {
+        self.close_popover(Popover::Activity);
+        let Some(row) = std::mem::take(&mut self.activity_rows).into_iter().find(|row| row.seq == seq) else {
             return;
         };
         if row.board.is_inbox() {
@@ -557,33 +585,17 @@ impl Canvas {
 
     /// Opens or closes the list of what waits for a place.
     pub fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
-        if self.inbox_open {
-            self.inbox_open = false;
-            cx.notify();
-        } else {
-            self.open_inbox(cx);
-        }
+        self.toggle_popover(Popover::Inbox, cx);
     }
 
     fn open_inbox(&mut self, cx: &mut Context<Self>) {
-        self.inbox_open = true;
-        self.trash_open = false;
-        self.shortcuts_open = false;
-        self.views_open = false;
-        self.activity = None;
+        self.set_popover(Some(Popover::Inbox));
         cx.notify();
     }
 
     /// Opens or closes the list of deleted nodes.
     pub fn toggle_trash(&mut self, cx: &mut Context<Self>) {
-        self.trash_open = !self.trash_open;
-        if self.trash_open {
-            self.inbox_open = false;
-            self.shortcuts_open = false;
-            self.activity = None;
-            self.views_open = false;
-        }
-        cx.notify();
+        self.toggle_popover(Popover::Trash, cx);
     }
 
     /// Brings `id` back from the trash as one undo step, on its own board
@@ -998,11 +1010,7 @@ impl Canvas {
         self.editing = Some(editor);
         if note {
             // The bar that opens them is hidden while the page is up.
-            self.shortcuts_open = false;
-            self.activity = None;
-            self.inbox_open = false;
-            self.views_open = false;
-            self.trash_open = false;
+            self.popover = None;
             self.zen = if cx.reduce_motion() {
                 Zen::Open
             } else {
@@ -1362,11 +1370,9 @@ impl Canvas {
             self.renaming_view = None;
             self.focus.focus(window, cx);
             cx.notify();
-        } else if std::mem::take(&mut self.views_open) || std::mem::take(&mut self.arrange_open) {
+        } else if self.close_popover(Popover::Views) || std::mem::take(&mut self.arrange_open) {
             cx.notify();
-        } else if self.shortcuts_open {
-            self.toggle_shortcuts(cx);
-        } else if self.activity.take().is_some() || std::mem::take(&mut self.inbox_open) || std::mem::take(&mut self.trash_open) {
+        } else if self.popover.take().is_some() {
             cx.notify();
         } else if self.editing.is_some() {
             self.leave_editing(window, cx);
@@ -1973,23 +1979,17 @@ impl Canvas {
     }
 
     pub fn toggle_shortcuts(&mut self, cx: &mut Context<Self>) {
-        self.shortcuts_open = !self.shortcuts_open;
-        self.activity = None;
-        self.inbox_open = false;
-        self.views_open = false;
-        cx.notify();
+        self.toggle_popover(Popover::Shortcuts, cx);
+    }
+
+    /// Opens or closes the theme and background settings.
+    pub fn toggle_display(&mut self, cx: &mut Context<Self>) {
+        self.toggle_popover(Popover::Display, cx);
     }
 
     pub fn toggle_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_renaming_view(window, cx);
-        self.views_open = !self.views_open;
-        if self.views_open {
-            self.shortcuts_open = false;
-            self.activity = None;
-            self.inbox_open = false;
-            self.trash_open = false;
-        }
-        cx.notify();
+        self.toggle_popover(Popover::Views, cx);
     }
 
     /// Glides to the view in `slot`; does nothing when the slot is empty.
@@ -2000,7 +2000,7 @@ impl Canvas {
         };
         self.finish_renaming_view(window, cx);
         self.end_trip(cx);
-        self.views_open = false;
+        self.close_popover(Popover::Views);
         self.view_at = Some(slot);
         self.glide_to(to, window, cx);
         cx.notify();
@@ -2061,18 +2061,13 @@ impl Canvas {
 
     pub fn toggle_minimap(&mut self, cx: &mut Context<Self>) {
         minimap::toggle(cx);
-        self.trash_open = false;
         cx.notify();
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.shortcuts_open = false;
-        self.activity = None;
-        self.inbox_open = false;
-        self.views_open = false;
+        self.popover = None;
         self.arrange_open = false;
         self.finish_renaming_view(window, cx);
-        self.trash_open = false;
         self.end_trip(cx);
         self.stop_editing(window, cx);
         self.finish_label(window, cx);
@@ -2823,6 +2818,8 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(|this, _: &ToggleInbox, _, cx| this.toggle_inbox(cx)))
+            .on_action(cx.listener(|this, _: &ToggleShortcuts, _, cx| this.toggle_shortcuts(cx)))
+            .on_action(cx.listener(|this, _: &ToggleDisplay, _, cx| this.toggle_display(cx)))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.palette_move(false, cx)))
@@ -2893,12 +2890,14 @@ impl Render for Canvas {
                         .children(map)
                         .child(bottom_bar::render(
                             Popovers {
-                                shortcuts: self.shortcuts_open,
-                                activity: Panel { rows: self.activity.as_deref(), unseen: self.activity_unseen },
-                                inbox: inbox::Panel { items: &self.inbox, open: self.inbox_open },
-                                views: views::Panel { views: &self.views, open: self.views_open, renaming: self.renaming_view.as_ref() },
+                                open: self.popover,
+                                activity: &self.activity_rows,
+                                activity_unseen: self.activity_unseen,
+                                inbox: &self.inbox,
+                                views: &self.views,
+                                renaming: self.renaming_view.as_ref(),
                                 arrange: (arrange_count >= 2).then_some(bottom_bar::Arrange { open: self.arrange_open, count: arrange_count }),
-                                trash: self.trash_open.then_some(self.trash.as_slice()),
+                                trash: &self.trash,
                             },
                             &self.thinking,
                             ask,
