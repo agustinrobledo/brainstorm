@@ -117,6 +117,8 @@ mod tests {
             updated_at: 0,
             cover: None,
             origin: Default::default(),
+            content: None,
+            pdf: false,
         }
     }
 
