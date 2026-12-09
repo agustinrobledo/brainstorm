@@ -1,5 +1,5 @@
 use crate::{
-    Board, BoardId, INBOX, CLAIM_TIMEOUT_SECS, Edge, FILE_SIZE, Graph, IMAGE_SIZE, Job, LINK_SIZE,
+    Board, BoardId, INBOX, VIEW_SLOTS, View, CLAIM_TIMEOUT_SECS, Edge, FILE_SIZE, Graph, IMAGE_SIZE, Job, LINK_SIZE,
     NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect, Shot, mentions,
 };
 use anyhow::{Context, Result, bail};
@@ -23,7 +23,7 @@ pub struct Store {
 }
 
 /// Bumped with every schema change; `migrate` walks a database up to it.
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 /// The name of the board that takes the nodes of a database from before boards.
 pub const FIRST_BOARD: &str = "Brainstorm";
@@ -164,6 +164,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         if at < 6 {
             migrate_to_v6(&tx)?;
         }
+        if at < 7 {
+            migrate_to_v7(&tx)?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(tx.commit()?)
     })();
@@ -264,6 +267,20 @@ fn migrate_to_v6(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "INSERT INTO nodes_fts (id, title, body, source, content) \
          SELECT id, title, body, COALESCE(source, ''), COALESCE(content, '') FROM nodes",
+    )?;
+    Ok(())
+}
+
+/// Saved views, up to nine per board, gone with their board.
+fn migrate_to_v7(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS views (
+            board TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+            slot INTEGER NOT NULL CHECK (slot BETWEEN 1 AND 9),
+            name TEXT NOT NULL,
+            x REAL NOT NULL, y REAL NOT NULL, zoom REAL NOT NULL,
+            PRIMARY KEY (board, slot)
+        );",
     )?;
     Ok(())
 }
@@ -518,6 +535,47 @@ impl Store {
         if n == 0 {
             bail!("board {board} not found");
         }
+        Ok(())
+    }
+
+    /// The views saved on `board`, by slot.
+    pub fn views(&self, board: &BoardId) -> Result<Vec<View>> {
+        let mut stmt = self.conn.prepare("SELECT slot, name, x, y, zoom FROM views WHERE board = ?1 ORDER BY slot")?;
+        let views = stmt
+            .query_map([&board.0], |r| {
+                Ok(View { slot: r.get(0)?, name: r.get(1)?, x: r.get(2)?, y: r.get(3)?, zoom: r.get(4)? })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(views)
+    }
+
+    /// Saves where `view` looks into its slot on `board`. A slot already in
+    /// use keeps its name and takes the new position.
+    pub fn save_view(&self, board: &BoardId, view: &View) -> Result<()> {
+        if !(1..=VIEW_SLOTS).contains(&view.slot) {
+            bail!("a view goes in a slot from 1 to {VIEW_SLOTS}, not {}", view.slot);
+        }
+        self.conn.execute(
+            "INSERT INTO views (board, slot, name, x, y, zoom) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (board, slot) DO UPDATE SET x = excluded.x, y = excluded.y, zoom = excluded.zoom",
+            params![board.0, view.slot, view.name.trim(), view.x, view.y, view.zoom],
+        )?;
+        Ok(())
+    }
+
+    pub fn rename_view(&self, board: &BoardId, slot: u8, name: &str) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE views SET name = ?3 WHERE board = ?1 AND slot = ?2",
+            params![board.0, slot, name.trim()],
+        )?;
+        if n == 0 {
+            bail!("no view in slot {slot}");
+        }
+        Ok(())
+    }
+
+    pub fn delete_view(&self, board: &BoardId, slot: u8) -> Result<()> {
+        self.conn.execute("DELETE FROM views WHERE board = ?1 AND slot = ?2", params![board.0, slot])?;
         Ok(())
     }
 
@@ -1452,14 +1510,45 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
     }
 
     #[test]
+    fn a_view_keeps_its_name_when_saved_over_and_goes_with_its_board() {
+        let (_dir, mut s) = store();
+        let board = s.board().clone();
+        let at = |slot, name: &str, x| View { slot, name: name.into(), x, y: 20., zoom: 0.5 };
+        s.save_view(&board, &at(2, " Overview ", 10.)).unwrap();
+        s.save_view(&board, &at(1, "Start", 0.)).unwrap();
+        s.save_view(&board, &at(2, "ignored", 99.)).unwrap();
+        assert_eq!(s.views(&board).unwrap(), vec![at(1, "Start", 0.), at(2, "Overview", 99.)]);
+
+        s.rename_view(&board, 1, "Intro").unwrap();
+        s.delete_view(&board, 2).unwrap();
+        assert_eq!(s.views(&board).unwrap(), vec![at(1, "Intro", 0.)]);
+        assert!(s.save_view(&board, &at(10, "Too far", 0.)).is_err());
+
+        let other = s.create_board("Other").unwrap();
+        s.save_view(&other.id, &at(1, "Elsewhere", 0.)).unwrap();
+        s.delete_board(&other.id).unwrap();
+        assert_eq!(s.conn.query_row("SELECT COUNT(*) FROM views", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_v6_database_gains_saved_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        s.conn.execute_batch("DROP TABLE views; PRAGMA user_version = 6;").unwrap();
+        drop(s);
+        let s = Store::open(dir.path()).unwrap();
+        assert_eq!(s.views(s.board()).unwrap(), vec![]);
+    }
+
+    #[test]
     fn a_database_from_a_newer_binary_opens_and_keeps_its_version() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(dir.path()).unwrap();
-        s.conn.execute_batch("PRAGMA user_version = 7;").unwrap();
+        s.conn.execute_batch("PRAGMA user_version = 8;").unwrap();
         drop(s);
 
         let s = Store::open(dir.path()).unwrap();
-        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
         assert_eq!(s.create_note("Still works", "", None).unwrap().title, "Still works");
     }
 

@@ -3106,3 +3106,102 @@ fn a_hidden_minimap_takes_no_presses(cx: &mut TestAppContext) {
     b.click(spot, NONE);
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera::default());
 }
+
+fn camera(b: &mut Bench) -> Camera {
+    b.canvas.read_with(b.cx, |c, _| c.camera)
+}
+
+fn pan_to(b: &mut Bench, camera: Camera) {
+    b.canvas.update(b.cx, |c, cx| {
+        c.camera = camera;
+        cx.notify();
+    });
+}
+
+#[gpui::test]
+fn control_option_digit_saves_the_view_and_option_digit_glides_back(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let saved = Camera { offset: at(-400., 120.), zoom: 0.5 };
+    pan_to(&mut b, saved);
+    b.cx.simulate_keystrokes("ctrl-alt-2");
+    let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
+    let stored = b.other.views(&board).unwrap();
+    assert_eq!(stored.iter().map(|v| (v.slot, v.zoom)).collect::<Vec<_>>(), vec![(2, 0.5)]);
+
+    pan_to(&mut b, Camera::default());
+    b.cx.simulate_keystrokes("alt-2");
+    b.wait(400);
+    let back = camera(&mut b);
+    assert_eq!(back.zoom, 0.5);
+    assert!((back.offset.x - saved.offset.x).abs() < px(0.5) && (back.offset.y - saved.offset.y).abs() < px(0.5), "{back:?}");
+
+    pan_to(&mut b, Camera::default());
+    b.cx.simulate_keystrokes("alt-5");
+    b.wait(400);
+    assert_eq!(camera(&mut b), Camera::default(), "an empty slot goes nowhere");
+
+    // What macOS sends for ⌥⇧2 on a US layout: the symbol, with shift taken off.
+    b.cx.simulate_keystrokes("alt-@");
+    b.wait(400);
+    assert_eq!(camera(&mut b), Camera::default(), "a shifted digit is not a slot");
+}
+
+#[gpui::test]
+fn option_arrows_step_through_the_views_in_order(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let spots = [(1, Camera { offset: at(0., 0.), zoom: 1.0 }), (4, Camera { offset: at(-900., 0.), zoom: 1.0 })];
+    for (slot, spot) in spots {
+        pan_to(&mut b, spot);
+        b.cx.simulate_keystrokes(&format!("ctrl-alt-{slot}"));
+    }
+    b.cx.simulate_keystrokes("alt-1");
+    b.wait(400);
+    b.cx.simulate_keystrokes("alt-right");
+    b.wait(400);
+    assert_eq!(camera(&mut b), spots[1].1);
+    b.cx.simulate_keystrokes("alt-right");
+    b.wait(400);
+    assert_eq!(camera(&mut b), spots[0].1, "it wraps around to the first");
+    b.cx.simulate_keystrokes("alt-left");
+    b.wait(400);
+    assert_eq!(camera(&mut b), spots[1].1);
+}
+
+#[gpui::test]
+fn views_belong_to_their_board(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_keystrokes("ctrl-alt-1");
+    b.canvas.update_in(b.cx, |c, window, cx| c.new_board(window, cx));
+    b.cx.simulate_keystrokes("escape");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.views.is_empty()));
+}
+
+#[gpui::test]
+fn saving_from_the_list_takes_the_first_free_slot_and_names_it(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_keystrokes("ctrl-alt-1");
+    b.canvas.update_in(b.cx, |c, window, cx| {
+        c.toggle_views(window, cx);
+        c.save_new_view(window, cx);
+    });
+    b.cx.simulate_input("Close-up");
+    b.cx.simulate_keystrokes("enter");
+    let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
+    let names: Vec<(u8, String)> = b.other.views(&board).unwrap().into_iter().map(|v| (v.slot, v.name)).collect();
+    assert_eq!(names, vec![(1, String::new()), (2, "Close-up".into())]);
+}
+
+#[gpui::test]
+fn clicking_save_in_the_views_list_saves_and_opens_its_name(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.canvas.update_in(b.cx, |c, window, cx| c.toggle_views(window, cx));
+    b.cx.run_until_parked();
+    let row = b.cx.debug_bounds("view-save").expect("the save row is drawn");
+    b.click(row.center(), NONE);
+    b.cx.run_until_parked();
+    assert!(b.canvas.read_with(b.cx, |c, _| c.views_open && c.renaming_view.is_some()), "the list stays open with the name field");
+    b.cx.simulate_input("Overview");
+    b.cx.simulate_keystrokes("enter");
+    let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
+    assert_eq!(b.other.views(&board).unwrap().into_iter().map(|v| v.name).collect::<Vec<_>>(), vec!["Overview"]);
+}
