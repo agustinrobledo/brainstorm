@@ -6,6 +6,7 @@ mod bottom_bar;
 mod card_text;
 mod camera;
 mod canvas;
+mod capture;
 mod edges;
 mod editor;
 mod history;
@@ -27,16 +28,40 @@ mod zoomed;
 
 use brain_core::Store;
 use canvas::Canvas;
+use global_hotkey::{
+    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
+    hotkey::{Code, HotKey, Modifiers},
+};
 use gpui::{
-    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
-    actions, px, size,
+    App, AppContext as _, Bounds, Global, KeyBinding, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, actions, px, size,
 };
 use gpui_component::{Root, Theme, ThemeMode};
+use std::time::Duration;
 
 actions!(app, [Quit]);
 
+/// The canvas window, so a click on the Dock icon can find or remake it.
+struct MainWindow(WindowHandle<Root>);
+impl Global for MainWindow {}
+
+/// How often the hotkey's events are collected; GPUI has no hotkey of its own.
+const HOTKEY_POLL: Duration = Duration::from_millis(50);
+
+/// Set to open the quick capture window at launch, for checking it without the hotkey.
+const OPEN_CAPTURE_ENV: &str = "BRAIN_OPEN_CAPTURE";
+
 fn main() {
-    gpui_platform::application().with_assets(style::Assets).run(|cx: &mut App| {
+    let app = gpui_platform::application().with_assets(style::Assets);
+    app.on_reopen(|cx| {
+        // The app outlives its window, as on macOS generally; the Dock brings it back.
+        match cx.try_global::<MainWindow>().map(|main| main.0) {
+            Some(main) if main.update(cx, |_, window, _| window.activate_window()).is_ok() => {}
+            _ => open_main_window(cx),
+        }
+        cx.activate(true);
+    });
+    app.run(|cx: &mut App| {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         style::install(cx);
@@ -44,36 +69,64 @@ fn main() {
         block_editor::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
 
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1280.), px(820.)),
-                cx,
-            ))),
-            // The app draws its own title bar (top_bar.rs) and moves the window itself.
-            titlebar: Some(TitlebarOptions {
-                title: Some("Brainstorm".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(top_bar::traffic_lights()),
-            }),
-            app_owns_titlebar_drag: true,
-            ..Default::default()
-        };
-        let opened = cx.open_window(options, |window, cx| {
-            // Following the system needs the window's appearance.
-            style::follow_saved_appearance(window, cx);
-            let store = Store::open_default().expect("opening the brain database");
-            let view = cx.new(|cx| Canvas::new(store, window, cx).expect("loading the graph"));
-            cx.new(|cx| Root::new(view, window, cx))
-        });
-        cx.spawn(async move |_| {
-            if let Err(e) = opened.await {
-                eprintln!("brain: opening the window: {e:#}");
-            }
-        })
-        .detach();
+        open_main_window(cx);
+        listen_for_capture_hotkey(cx);
+        if std::env::var_os(OPEN_CAPTURE_ENV).is_some() {
+            capture::toggle(cx);
+        }
         cx.activate(true);
     });
+}
+
+fn open_main_window(cx: &mut App) {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(820.)), cx))),
+        // The app draws its own title bar (top_bar.rs) and moves the window itself.
+        titlebar: Some(TitlebarOptions {
+            title: Some("Brainstorm".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(top_bar::traffic_lights()),
+        }),
+        app_owns_titlebar_drag: true,
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, |window, cx| {
+        // Following the system needs the window's appearance.
+        style::follow_saved_appearance(window, cx);
+        let store = Store::open_default().expect("opening the brain database");
+        let view = cx.new(|cx| Canvas::new(store, window, cx).expect("loading the graph"));
+        cx.new(|cx| Root::new(view, window, cx))
+    });
+    cx.spawn(async move |cx| match opened.await {
+        Ok(handle) => {
+            cx.update(|cx| cx.set_global(MainWindow(handle)));
+        }
+        Err(e) => eprintln!("brain: opening the window: {e:#}"),
+    })
+    .detach();
+}
+
+/// Registers ⌃⌥Space system-wide and opens quick capture when it is pressed.
+/// A key another app already holds is logged, and the app carries on without it.
+fn listen_for_capture_hotkey(cx: &mut App) {
+    let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
+    let registered = GlobalHotKeyManager::new().and_then(|manager| manager.register(hotkey).map(|()| manager));
+    let manager = match registered {
+        Ok(manager) => manager,
+        Err(e) => return eprintln!("brain: registering the quick capture hotkey: {e}"),
+    };
+    cx.spawn(async move |cx| {
+        // Registered keys stop working with the manager, so it lives as long as the loop.
+        let _manager = manager;
+        loop {
+            cx.background_executor().timer(HOTKEY_POLL).await;
+            while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
+                if event.id() == hotkey.id() && event.state() == HotKeyState::Pressed {
+                    cx.update(capture::toggle);
+                }
+            }
+        }
+    })
+    .detach();
 }
