@@ -38,6 +38,7 @@ Nodes live on boards, one canvas each. Before every call the server follows the 
 
 - `search` finds nodes on every board by title, body, url, or path. Each word matches the start of a word, accents ignored, titles first. Matches in the snippet are in `**bold**`.
 - `get_node` reads one node in full with its neighbors. Edges made by a `[[Title]]` mention are marked `"via": "mention"`.
+- `get_neighborhood` reads the nodes within `depth` hops (default 2, max 3) of one node, with their edges. A group and each node it frames are one hop apart and is marked `"via": "group"`. Capped at 60 nodes, nearest first.
 - `list_nodes` returns every node and edge on one board. Start here.
 - `list_boards` lists boards with their node counts and which one is open in the app.
 - `create_board` makes an empty board without switching the one the user has open.
