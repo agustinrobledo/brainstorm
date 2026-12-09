@@ -1,6 +1,7 @@
 use crate::canvas::Canvas;
-use crate::toolbar;
-use crate::style::{self, Typography as _, len, space, text, weight};
+use crate::toolbar::{self, CONTROL_HEIGHT};
+use crate::top_bar;
+use crate::style::{self, ICON_MAGNIFYING_GLASS, Typography as _, len, space, text, weight};
 use brain_core::{Board, Graph, Hit, MATCH_END, MATCH_START, Node, NodeKind, Store};
 use gpui::{
     AppContext as _, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement,
@@ -86,6 +87,9 @@ pub fn marked(snippet: &str) -> (String, Vec<Range<usize>>) {
 
 /// A modal Autocomplete: the theme's Dialog backdrop under an Autocomplete
 /// popover that holds the input part, the option rows, and the empty message.
+/// It opens in place of the title bar's search field: the input lands on the
+/// field's center line and keeps its icon and height, so the field you
+/// pressed is the one you type in, widened, with the matches dropping below.
 pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
     let rows = &palette.rows;
@@ -99,7 +103,8 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
         .flex()
         .items_start()
         .justify_center()
-        .pt(px(110.))
+        // The popover's XXS padding above the input, taken from the field's top.
+        .pt(len((top_bar::HEIGHT - CONTROL_HEIGHT) / 2. - space::XXS))
         .bg(c.backdrop)
         .on_mouse_down(
             MouseButton::Left,
@@ -121,10 +126,23 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
-                        .p(len(space::S))
+                        .flex()
+                        .items_center()
+                        .gap(len(space::XS))
+                        .px(len(space::XS))
+                        .h(len(CONTROL_HEIGHT))
                         .rounded(len(c.radius.s))
                         .bg(c.neutral_3)
-                        .child(Input::new(&palette.input).appearance(false).text_style(text::S)),
+                        .child(toolbar::icon(ICON_MAGNIFYING_GLASS, c.neutral_7))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&palette.input)
+                                    .appearance(false)
+                                    .text_style(text::S)
+                                    .p_0()
+                                    .h(len(text::S.line)),
+                            ),
+                        ),
                 )
                 .when(nothing, |el| {
                     el.child(
