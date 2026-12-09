@@ -478,6 +478,7 @@ pub fn tabular() -> gpui::FontFeatures {
 }
 
 pub const ICON_TRAY: &str = "icons/tray.svg";
+pub const ICON_MAP_TRIFOLD: &str = "icons/map-trifold.svg";
 
 const ICONS: &[(&str, &[u8])] = &[
     (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
@@ -511,6 +512,7 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_CLOCK_COUNTER_CLOCKWISE, include_bytes!("../assets/icons/clock-counter-clockwise.svg")),
     (ICON_PLAY, include_bytes!("../assets/icons/play.svg")),
     (ICON_TRAY, include_bytes!("../assets/icons/tray.svg")),
+    (ICON_MAP_TRIFOLD, include_bytes!("../assets/icons/map-trifold.svg")),
 ];
 
 impl AssetSource for Assets {

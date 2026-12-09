@@ -1,4 +1,5 @@
 use crate::camera::World;
+use crate::minimap::Map;
 use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Rect};
 use gpui::{Pixels, Point};
 use std::collections::BTreeSet;
@@ -31,6 +32,11 @@ pub enum Interaction {
         id: NodeId,
         start: World,
         origin: Rect,
+    },
+    /// Dragging on the minimap; `map` is held as it was at the press, so the
+    /// map does not slide under the pointer as the view moves.
+    Steering {
+        map: Map,
     },
 }
 
