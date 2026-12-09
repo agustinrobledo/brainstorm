@@ -14,7 +14,7 @@ cargo build --release -p brain-mcp
 claude mcp add brainstorm -s user -- /abs/path/target/release/brain-mcp
 ```
 
-`-s user` makes it available in every project. If you registered it as `secondbrain` before the rename, remove that entry first with `claude mcp remove secondbrain -s user`.
+`-s user` makes it available in every project.
 
 ## Register with Claude Desktop
 
