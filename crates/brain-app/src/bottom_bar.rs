@@ -53,6 +53,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             ("Label a connection", &["Double-click line"]),
             ("Group the selection", &["⌘", "G"]),
             ("Ask Claude about the selection", &["⌘", "J"]),
+            ("Organize loose notes by topic", &["⌘", "Shift", "J"]),
         ],
     ),
     (
@@ -88,7 +89,7 @@ pub fn render(
         .child(icon(ICON_KEYBOARD, c.neutral_10))
         .child("Shortcuts");
 
-    let running = matches!(thinking, Thinking::Running { .. });
+    let running = thinking.is_running();
     let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_ask_field(window, cx);
     // Inert while running: no hover fill, no pointer.
     let ask_button = if running { pressable("ask-claude", &c, cx, on_click).cursor_default() } else { control("ask-claude", &c, cx, on_click) };
@@ -104,7 +105,11 @@ pub fn render(
     let ask_button = ask_button
         .when(matches!(thinking, Thinking::Choosing(_)), |el| el.bg(c.neutral_3))
         .child(mark)
-        .child(if running { "Thinking…" } else { "Ask Claude" })
+        .child(match thinking {
+            Thinking::Running { .. } => "Thinking…",
+            Thinking::Organizing { .. } => "Organizing…",
+            _ => "Ask Claude",
+        })
         .when(!running, |el| {
             el.child(
                 div()

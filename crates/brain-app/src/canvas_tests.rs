@@ -2428,3 +2428,212 @@ fn asking_about_an_answer_sends_the_notes_linked_to_it_as_context(cx: &mut TestA
     assert_eq!(context, ["A"]);
     assert!(ids.is_some());
 }
+
+/// Five loose notes and one already framed by the group "Fixed", far to the right.
+fn loose_and_framed(store: &Store) -> (Vec<NodeId>, NodeId, NodeId) {
+    let at = [(100., 100.), (500., 100.), (900., 100.), (100., 400.), (500., 400.)];
+    let loose = ["N1", "N2", "N3", "N4", "N5"]
+        .iter()
+        .zip(at)
+        .map(|(title, at)| store.create_note(title, "", Some(at)).unwrap().id)
+        .collect();
+    let framed = store.create_note("Kept", "", Some((3000., 100.))).unwrap().id;
+    let frame = store.create_group("Fixed", Rect { x: 2976., y: 44., w: 328., h: 260. }).unwrap().id;
+    (loose, framed, frame)
+}
+
+type Requests = Arc<std::sync::Mutex<Vec<Vec<String>>>>;
+
+/// Fakes Claude: each topic is a title and the titles of its notes, answered in
+/// the indexes the request gave them; records the titles it was asked about.
+fn organizing_with(b: &mut Bench, topics: &'static [(&'static str, &'static [&'static str])]) -> Requests {
+    let seen: Requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    b.canvas.update(b.cx, |c, _| {
+        c.organizer = Arc::new(move |request| {
+            let titles: Vec<String> = request.notes.iter().map(|n| n.title.clone()).collect();
+            log.lock().unwrap().push(titles.clone());
+            Ok(topics
+                .iter()
+                .map(|(title, notes)| think::Topic {
+                    title: (*title).into(),
+                    notes: notes.iter().map(|n| titles.iter().position(|t| t == n).unwrap_or(99)).collect(),
+                })
+                .collect())
+        });
+    });
+    seen
+}
+
+fn stored_rects(b: &Bench) -> Vec<(String, Rect)> {
+    b.other.graph().unwrap().nodes.iter().map(|n| (n.title.clone(), n.rect)).collect()
+}
+
+#[gpui::test]
+fn organizing_groups_the_loose_notes_by_topic_in_one_undo_step(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(loose_and_framed(s)));
+    let (loose, kept, fixed) = ids.unwrap();
+    let seen = organizing_with(&mut b, &[("Money", &["N1", "N3", "N5"]), ("People", &["N2", "N4"])]);
+    let before = stored_rects(&b);
+
+    b.cx.simulate_keystrokes("cmd-shift-j");
+    b.wait(50);
+
+    assert_eq!(*seen.lock().unwrap(), [["N1", "N2", "N3", "N4", "N5"]], "the framed note is not asked about");
+    let graph = b.other.graph().unwrap();
+    let group = |title: &str| graph.nodes.iter().find(|n| n.title == title && n.kind == NodeKind::Group).unwrap();
+    let framed_by = |g: &Node| -> Vec<String> {
+        let mut titles: Vec<String> = graph.nodes.iter().filter(|n| g.frames(n)).map(|n| n.title.clone()).collect();
+        titles.sort();
+        titles
+    };
+    assert_eq!(framed_by(group("Money")), ["N1", "N3", "N5"]);
+    assert_eq!(framed_by(group("People")), ["N2", "N4"]);
+    assert_eq!(framed_by(group("Fixed")), ["Kept"]);
+    assert_eq!(group("Money").origin, Origin::Claude);
+    assert_eq!(group("People").origin, Origin::Claude);
+    assert_eq!(graph.nodes.len(), 9);
+    let kept_node = graph.nodes.iter().find(|n| n.id == kept).unwrap();
+    assert_eq!(kept_node.rect, before.iter().find(|(t, _)| t == "Kept").unwrap().1, "the framed note stayed");
+    for (i, a) in graph.nodes.iter().enumerate() {
+        for o in &graph.nodes[i + 1..] {
+            let nested = a.frames(o) || o.frames(a);
+            assert!(nested || !crate::interaction::intersects(a.rect, o.rect), "{} overlaps {}", a.title, o.title);
+        }
+    }
+    let mut selected = b.selected();
+    selected.sort();
+    let mut groups = vec![group("Money").id.clone(), group("People").id.clone()];
+    groups.sort();
+    assert_eq!(selected, groups, "the new groups are selected");
+    assert!(is_idle(&mut b));
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(stored_rects(&b), before);
+    assert_eq!(b.titles().len(), 7);
+    assert!(loose.iter().chain([&kept, &fixed]).all(|id| b.other.node(id).unwrap().is_some()));
+}
+
+#[gpui::test]
+fn a_reply_with_unknown_ids_and_a_one_note_topic_is_cleaned(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        loose_and_framed(s);
+    });
+    organizing_with(&mut b, &[("Money", &["N1", "N2", "N9"]), ("Alone", &["N3"])]);
+    let before = stored_rects(&b);
+    b.cx.simulate_keystrokes("cmd-shift-j");
+    b.wait(50);
+
+    let graph = b.other.graph().unwrap();
+    let groups: Vec<&Node> = graph.nodes.iter().filter(|n| n.kind == NodeKind::Group && n.title != "Fixed").collect();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].title, "Money");
+    assert_eq!(graph.nodes.iter().filter(|n| groups[0].frames(n)).count(), 2);
+    let n3 = |rects: &[(String, Rect)]| rects.iter().find(|(t, _)| t == "N3").unwrap().1;
+    assert_eq!(n3(&stored_rects(&b)), n3(&before), "a note left out stays where it was");
+}
+
+#[gpui::test]
+fn only_the_selected_loose_notes_are_organized(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(loose_and_framed(s)));
+    let (loose, kept, _) = ids.unwrap();
+    let seen = organizing_with(&mut b, &[("Some", &["N1", "N2"])]);
+    let chosen = [loose[0].clone(), loose[1].clone(), loose[2].clone(), kept];
+    b.canvas.update(b.cx, |c, _| c.selection = chosen.into_iter().collect());
+    b.cx.simulate_keystrokes("cmd-shift-j");
+    b.wait(50);
+    assert_eq!(*seen.lock().unwrap(), [["N1", "N2", "N3"]]);
+}
+
+#[gpui::test]
+fn fewer_than_three_loose_notes_say_so_and_ask_nothing(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        let (loose, ..) = loose_and_framed(s);
+        for id in &loose[2..] {
+            s.delete_node(id).unwrap();
+        }
+    });
+    let seen = organizing_with(&mut b, &[("Never", &["N1", "N2"])]);
+    b.cx.simulate_keystrokes("cmd-shift-j");
+    b.wait(50);
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Failed(m) if m == "Nothing loose to organize")));
+    assert_eq!(b.titles().len(), 4);
+}
+
+#[gpui::test]
+fn a_failed_organize_shows_claudes_error(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        loose_and_framed(s);
+    });
+    b.canvas.update(b.cx, |c, _| c.organizer = Arc::new(|_| Err(anyhow::anyhow!("Claude found no topics"))));
+    b.cx.simulate_keystrokes("cmd-shift-j");
+    b.wait(50);
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Failed(m) if m == "Claude found no topics")));
+    assert_eq!(b.titles().len(), 7);
+}
+
+/// Where the ask field's Organize row sits: the last row of the card that stands on the bottom bar.
+fn organize_row() -> Point<Pixels> {
+    at(960., 1080. - bottom_bar::HEIGHT - space::XXS - crate::toolbar::CONTROL_HEIGHT / 2.)
+}
+
+#[gpui::test]
+fn the_ask_field_offers_organizing_only_with_three_loose_notes_in_scope(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(loose_and_framed(s)));
+    let (loose, kept, _) = ids.unwrap();
+    let seen = organizing_with(&mut b, &[("Money", &["N1", "N2", "N3"])]);
+
+    let select = |b: &mut Bench, chosen: Vec<NodeId>| {
+        b.canvas.update(b.cx, |c, _| c.selection = chosen.into_iter().collect());
+    };
+    select(&mut b, vec![loose[0].clone(), loose[1].clone(), kept.clone()]);
+    b.cx.simulate_keystrokes("cmd-j");
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.can_organize()), "two loose notes and a framed one");
+    b.click(organize_row(), NONE);
+    b.wait(50);
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Choosing(_))), "no row there, the field stays open");
+    b.cx.simulate_keystrokes("escape");
+
+    select(&mut b, loose[..3].to_vec());
+    b.cx.simulate_keystrokes("cmd-j");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.can_organize()));
+    b.click(organize_row(), NONE);
+    b.wait(50);
+    assert_eq!(*seen.lock().unwrap(), [["N1", "N2", "N3"]]);
+    assert_eq!(b.titles().len(), 8, "one group was added");
+}
+
+#[gpui::test]
+fn cmd_shift_j_inside_the_ask_field_organizes_and_closes_it(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        loose_and_framed(s);
+    });
+    let seen = organizing_with(&mut b, &[("Money", &["N1", "N2"])]);
+    b.cx.simulate_keystrokes("cmd-a cmd-j cmd-shift-j");
+    b.wait(50);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(is_idle(&mut b));
+}
+
+#[gpui::test]
+fn an_answer_for_a_board_the_user_left_changes_nothing_and_shows_no_error(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(loose_and_framed(s)));
+    let (loose, ..) = ids.unwrap();
+    let first = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
+    let second = b.other.create_board("Other").unwrap().id;
+    let before = b.other.graph_of(&first).unwrap().nodes.len();
+    b.canvas.update_in(b.cx, |c, window, cx| {
+        c.thinking = Thinking::Organizing { board: first.clone() };
+        c.switch_board(&second, window, cx);
+        let topics = vec![think::Topic { title: "Late".into(), notes: vec![0, 1] }];
+        c.organized(Ok(topics), loose, window, cx);
+    });
+    assert_eq!(b.other.graph_of(&first).unwrap().nodes.len(), before);
+    assert!(is_idle(&mut b));
+}
