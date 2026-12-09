@@ -47,9 +47,20 @@ impl std::fmt::Display for NodeId {
 #[serde(transparent)]
 pub struct BoardId(pub String);
 
+/// The id of the hidden board where new things wait to be placed.
+pub const INBOX: &str = "inbox";
+
 impl BoardId {
     pub fn new() -> Self {
         Self(uuid::Uuid::now_v7().to_string())
+    }
+
+    pub fn inbox() -> Self {
+        Self(INBOX.to_owned())
+    }
+
+    pub fn is_inbox(&self) -> bool {
+        self.0 == INBOX
     }
 }
 

@@ -480,3 +480,28 @@ fn get_node_reads_the_text_of_a_link_cut_at_20000_characters_and_search_finds_it
     assert_eq!(hits[0]["id"], link.id.0);
     assert!(hits[0]["snippet"].as_str().unwrap().starts_with("**Zebras** graze"), "{hits}");
 }
+
+#[test]
+fn inbox_puts_a_node_in_the_inbox_whatever_board_or_near_says() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+    let open = s.call("create_note", json!({"title": "On the board", "body": ""}));
+
+    let loose = s.call("create_note", json!({"title": "Sort me", "body": "", "inbox": true, "board": "Brainstorm", "near": open["id"]}));
+    assert_eq!(loose["board"], "Inbox");
+    let link = s.call("add_link", json!({"url": "example.com", "inbox": true}));
+    assert_eq!(link["board"], "Inbox");
+
+    let store = brain_core::Store::open(home.path()).unwrap();
+    assert_eq!(store.inbox().unwrap().iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["example.com", "Sort me"]);
+    assert_eq!(store.graph().unwrap().nodes.len(), 1, "the open board only has its own note");
+    assert_eq!(summaries(home.path()), ["Created “On the board”", "Created “Sort me”", "Added link “example.com”"]);
+    let logged = store.activity_after(0).unwrap();
+    assert_eq!(logged[1].board, brain_core::BoardId::inbox());
+
+    assert_eq!(s.call("search", json!({"query": "sort"}))[0]["board"], "Inbox");
+    let boards = s.call("list_boards", json!({}));
+    assert_eq!(boards.as_array().unwrap().len(), 1, "the inbox is not a board");
+    let after = s.call("create_note", json!({"title": "Back on the board", "body": ""}));
+    assert_eq!(after["board"], "Brainstorm", "the next call follows the open board again");
+}

@@ -2865,3 +2865,154 @@ fn escape_a_press_outside_and_the_shortcuts_each_close_the_activity_list(cx: &mu
     b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
     assert!(b.canvas.read_with(b.cx, |c, _| c.activity.is_some() && !c.shortcuts_open), "one popover at a time");
 }
+
+/// What the MCP server does for an `add_note` with `inbox` set.
+fn to_inbox(b: &Bench, title: &str) -> NodeId {
+    let mut store = Store::open(b._dir.path()).unwrap();
+    store.use_board(&BoardId::inbox()).unwrap();
+    store.create_note(title, "", None).unwrap().id
+}
+
+fn inbox_titles(b: &mut Bench) -> Vec<String> {
+    b.canvas.read_with(b.cx, |c, _| c.inbox.iter().map(|n| n.title.clone()).collect())
+}
+
+fn view_center(b: &mut Bench) -> (f32, f32) {
+    let size = b.cx.update(|window, _| window.viewport_size());
+    (f32::from(size.width) / 2.0, f32::from(size.height) / 2.0)
+}
+
+#[gpui::test]
+fn an_item_added_to_the_inbox_by_another_connection_shows_up_after_a_poll(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    assert!(inbox_titles(&mut b).is_empty());
+
+    to_inbox(&b, "Later");
+    b.wait(450);
+    assert_eq!(inbox_titles(&mut b), ["Later"]);
+    assert_eq!(shown_titles(&mut b), ["A", "B"], "the board itself is untouched");
+}
+
+#[gpui::test]
+fn pressing_an_inbox_item_places_it_at_the_center_of_the_view_and_selects_it(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let item = to_inbox(&b, "Later");
+    b.wait(450);
+    b.click(at(150., 150.), NONE);
+    b.canvas.update(b.cx, |c, cx| c.toggle_inbox(cx));
+
+    b.canvas.update_in(b.cx, |c, window, cx| c.place_inbox_item(&item, None, window, cx));
+    let node = b.other.node(&item).unwrap().unwrap();
+    let (cx_, cy) = view_center(&mut b);
+    assert_eq!(node.board, b.canvas.read_with(b.cx, |c, _| c.board_id().clone()));
+    assert_eq!((node.rect.x, node.rect.y), (cx_ - NOTE_SIZE.0 / 2.0, cy - NOTE_SIZE.1 / 2.0));
+    b.assert_selected(&[&item]);
+    assert!(inbox_titles(&mut b).is_empty());
+    assert!(b.canvas.read_with(b.cx, |c, _| c.inbox_open), "the list stays open for the next one");
+}
+
+#[gpui::test]
+fn an_item_pressed_while_the_center_is_taken_lands_clear_of_every_node(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_note("Wall", "", Some((0., 0.))).unwrap();
+    });
+    let (cx_, cy) = view_center(&mut b);
+    let wall = b.other.graph().unwrap().nodes.remove(0).id;
+    b.other.set_rect(&wall, Rect { x: cx_ - 400., y: cy - 300., w: 800., h: 600. }).unwrap();
+    let item = to_inbox(&b, "Later");
+    b.wait(450);
+
+    b.canvas.update_in(b.cx, |c, window, cx| c.place_inbox_item(&item, None, window, cx));
+    let (wall, node) = (b.other.node(&wall).unwrap().unwrap().rect, b.other.node(&item).unwrap().unwrap().rect);
+    let apart = |a: Rect, b: Rect| a.x + a.w + brain_core::GAP <= b.x
+            || b.x + b.w + brain_core::GAP <= a.x
+            || a.y + a.h + brain_core::GAP <= b.y
+            || b.y + b.h + brain_core::GAP <= a.y;
+    assert!(apart(wall, node), "{wall:?} {node:?}");
+}
+
+#[gpui::test]
+fn undoing_a_placement_puts_the_item_back_in_the_inbox(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let item = to_inbox(&b, "Later");
+    b.wait(450);
+    b.canvas.update_in(b.cx, |c, window, cx| c.place_inbox_item(&item, None, window, cx));
+    assert_eq!(shown_titles(&mut b), ["A", "B", "Later"]);
+
+    b.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(shown_titles(&mut b), ["A", "B"]);
+    assert_eq!(inbox_titles(&mut b), ["Later"]);
+    assert!(b.other.node(&item).unwrap().unwrap().board.is_inbox());
+
+    b.cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(shown_titles(&mut b), ["A", "B", "Later"]);
+    assert!(inbox_titles(&mut b).is_empty());
+}
+
+#[gpui::test]
+fn dropping_an_inbox_item_centers_it_under_the_pointer(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let item = to_inbox(&b, "Later");
+    b.wait(450);
+
+    // The drop listener reads the pointer, as it does for a file dropped from Finder.
+    b.cx.simulate_mouse_move(at(700., 500.), None, NONE);
+    b.canvas.update_in(b.cx, |c, window, cx| {
+        let at = c.camera.to_world(window.mouse_position());
+        c.place_inbox_item(&item, Some(at), window, cx);
+    });
+    let node = b.other.node(&item).unwrap().unwrap();
+    assert_eq!((node.rect.x, node.rect.y), (700. - NOTE_SIZE.0 / 2.0, 500. - NOTE_SIZE.1 / 2.0));
+    b.assert_selected(&[&item]);
+}
+
+#[gpui::test]
+fn cmd_i_toggles_the_inbox_and_it_shares_the_popover_slot(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let is_open = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.inbox_open);
+
+    b.cx.simulate_keystrokes("cmd-i");
+    assert!(is_open(&mut b));
+    b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
+    assert!(!is_open(&mut b), "one popover at a time");
+    b.cx.simulate_keystrokes("cmd-i");
+    b.cx.simulate_keystrokes("escape");
+    assert!(!is_open(&mut b));
+    b.cx.simulate_keystrokes("cmd-i");
+    b.click(at(900., 600.), NONE);
+    assert!(!is_open(&mut b), "a press on the canvas closes it");
+}
+
+#[gpui::test]
+fn a_search_hit_in_the_inbox_opens_the_inbox_instead_of_switching_board(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
+    let item = to_inbox(&b, "Zebra later");
+    b.wait(450);
+
+    b.cx.simulate_keystrokes("cmd-k");
+    b.cx.simulate_input("zebra");
+    let elsewhere = b.canvas.read_with(b.cx, |c, _| c.palette.as_ref().unwrap().rows[0].elsewhere.clone());
+    assert_eq!(elsewhere.as_deref(), Some("Inbox"));
+    b.cx.simulate_keystrokes("enter");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.palette.is_none() && c.inbox_open));
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.board_id().clone()), board);
+    assert!(b.other.node(&item).unwrap().unwrap().board.is_inbox());
+}
+
+#[gpui::test]
+fn an_activity_row_about_the_inbox_opens_the_inbox(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let mut store = Store::open(b._dir.path()).unwrap();
+    store.use_board(&BoardId::inbox()).unwrap();
+    let before = store.snapshot(&[]).unwrap();
+    let node = store.create_note("Later", "", None).unwrap();
+    let before = before.with_absent([node.id.clone()]);
+    let after = store.snapshot(before.ids()).unwrap();
+    let seq = store.log_activity(store.board(), "Added “Later” to the inbox", &before, &after).unwrap();
+    b.wait(450);
+
+    b.canvas.update(b.cx, |c, cx| c.toggle_activity(cx));
+    b.canvas.update_in(b.cx, |c, window, cx| c.show_activity(seq, window, cx));
+    assert!(b.canvas.read_with(b.cx, |c, _| c.inbox_open && c.activity.is_none()));
+}

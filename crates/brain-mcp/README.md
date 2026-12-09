@@ -34,7 +34,7 @@ Set `BRAIN_HOME` in the `env` block to use a different data directory. The defau
 
 ## Tools
 
-Nodes live on boards, one canvas each. Before every call the server follows the board the user has open in the app, so new nodes land where they are looking. Tools that create nodes, `list_nodes` and `create_group` take an optional `board` (name, case-insensitive, or id) to use another one. A node created `near` another goes on that node's board. Node output includes the board's name.
+Nodes live on boards, one canvas each. Before every call the server follows the board the user has open in the app, so new nodes land where they are looking. Tools that create nodes, `list_nodes` and `create_group` take an optional `board` (name, case-insensitive, or id) to use another one. A node created `near` another goes on that node's board. Pass `inbox: true` to `create_note`, `add_link`, `add_image` or `add_file` to leave the node in the user's inbox instead, for them to place later; it ignores `near` and `board`, and its board is named "Inbox". Node output includes the board's name.
 
 - `search` finds nodes on every board by title, body, url, path, or the text of a saved page, tweet or PDF. Each word matches the start of a word, accents ignored, titles first. Matches in the snippet are in `**bold**`.
 - `get_node` reads one node in full with its neighbors. A link or PDF file also returns `content`, the readable text of what it points at, cut at 20000 characters with `"content_truncated": true`. Edges made by a `[[Title]]` mention are marked `"via": "mention"`.
