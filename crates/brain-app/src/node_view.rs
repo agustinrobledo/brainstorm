@@ -433,7 +433,7 @@ pub fn checkbox(id: impl Into<ElementId>, checked: bool, c: &Colors) -> gpui::St
         .map(|el| {
             if checked {
                 el.bg(c.color_1).child(
-                    svg().path(ICON_CHECK).size(len(CHECKBOX * 0.7)).text_color(c.neutral_1),
+                    svg().path(ICON_CHECK).size(len(CHECKBOX * 0.7)).text_color(c.on_color_1),
                 )
             } else {
                 el.bg(c.neutral_3).hover(move |el| el.bg(hover))

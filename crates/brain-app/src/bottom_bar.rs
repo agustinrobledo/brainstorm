@@ -457,7 +457,7 @@ fn backdrops(c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let mode = cx.theme().mode;
     let mut tiles = Backdrop::ALL.into_iter().map(|material| {
         // Each preview as the canvas would look with it, whichever is chosen now.
-        let look = style::colors_for(mode, material);
+        let look = style::colors_for(mode, material, style::accent(cx));
         let preview = canvas(|_, _, _| {}, move |bounds, _, window, _| {
             let camera = Camera { offset: gpui::point(px(-7.), px(-5.)), zoom: 0.5 };
             backdrop::paint(material, &camera, bounds, &look, window);
