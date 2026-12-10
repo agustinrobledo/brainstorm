@@ -8,12 +8,14 @@ mod card_text;
 mod camera;
 mod canvas;
 mod capture;
+mod edge_fade;
 mod edges;
 mod editor;
 mod history;
 mod inbox;
 mod interaction;
 mod kind;
+mod menus;
 mod minimap;
 mod arrange;
 mod ask_field;
@@ -40,13 +42,11 @@ use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
 };
 use gpui::{
-    App, AppContext as _, Bounds, Global, KeyBinding, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, actions, px, size,
+    App, AppContext as _, Bounds, Global, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, px,
+    size,
 };
 use gpui_component::{Root, Theme, ThemeMode};
 use std::time::Duration;
-
-actions!(app, [Quit]);
 
 /// The canvas window, so a click on the Dock icon can find or remake it.
 struct MainWindow(WindowHandle<Root>);
@@ -74,8 +74,7 @@ fn main() {
         style::install(cx);
         canvas::bind_keys(cx);
         block_editor::bind_keys(cx);
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        menus::install(cx);
 
         updater::start(cx);
         open_main_window(cx);

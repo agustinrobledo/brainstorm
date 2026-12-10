@@ -97,19 +97,90 @@ impl Camera {
     }
 }
 
-/// The camera `s` of the way from `from` to `to` (0 to 1), found by moving the
-/// world rect the viewport shows, so the view slides and scales together
-/// instead of swooping the way lerping offset and zoom apart does.
-pub fn glide(from: Camera, to: Camera, s: f32, viewport: Size<Pixels>) -> Camera {
-    let shown = |c: Camera| {
-        let origin = c.to_world(point(px(0.), px(0.)));
-        (origin.x, origin.y, f32::from(viewport.width) / c.zoom)
-    };
-    let (a, b) = (shown(from), shown(to));
-    let mix = |a: f32, b: f32| a + (b - a) * s;
-    let (x, y, width) = (mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2));
-    let zoom = f32::from(viewport.width) / width;
-    Camera { offset: point(px(-x * zoom), px(-y * zoom)), zoom }
+/// How long a glide takes to mostly arrive: the period of its spring.
+const GLIDE_RESPONSE: f32 = 0.45;
+/// A glide has landed once it is this close to its target and this slow, as
+/// a share of the target's shown width: half a pixel on a 1000px window.
+const GLIDE_REST: f32 = 0.0005;
+
+/// A critically damped spring: it closes on `target` as fast as it can
+/// without passing it, and moving `target` keeps its velocity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    pub value: f32,
+    pub velocity: f32,
+    pub target: f32,
+}
+
+impl Spring {
+    /// The spring `dt` seconds on. It is the exact solution, not an
+    /// integration, so where it lands does not depend on the frame rate.
+    pub fn step(self, dt: f32) -> Self {
+        let w = std::f32::consts::TAU / GLIDE_RESPONSE;
+        let off = self.value - self.target;
+        let c = self.velocity + w * off;
+        let decay = (-w * dt).exp();
+        Self { value: self.target + (off + c * dt) * decay, velocity: (self.velocity - w * c * dt) * decay, ..self }
+    }
+
+    pub fn is_at_rest(self, epsilon: f32) -> bool {
+        (self.value - self.target).abs() < epsilon && self.velocity.abs() < epsilon
+    }
+}
+
+/// A camera on its way to `to`. It springs the world rect the viewport shows
+/// (left, top and width), so the view slides and scales together instead of
+/// swooping the way springing offset and zoom apart does. From rest the three
+/// share one curve, so the shown rect moves in a straight line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flight {
+    left: Spring,
+    top: Spring,
+    width: Spring,
+    to: Camera,
+}
+
+impl Flight {
+    pub fn new(from: Camera, to: Camera, viewport: Size<Pixels>) -> Self {
+        let rest = |value| Spring { value, velocity: 0., target: value };
+        let (left, top, width) = shown(from, viewport);
+        let mut flight = Self { left: rest(left), top: rest(top), width: rest(width), to: from };
+        flight.aim(to, viewport);
+        flight
+    }
+
+    /// Sends the flight to `to` from where it is, at the speed it has.
+    pub fn aim(&mut self, to: Camera, viewport: Size<Pixels>) {
+        let (left, top, width) = shown(to, viewport);
+        self.left.target = left;
+        self.top.target = top;
+        self.width.target = width;
+        self.to = to;
+    }
+
+    pub fn step(self, dt: f32) -> Self {
+        Self { left: self.left.step(dt), top: self.top.step(dt), width: self.width.step(dt), to: self.to }
+    }
+
+    pub fn has_landed(self) -> bool {
+        let epsilon = GLIDE_REST * self.width.target;
+        [self.left, self.top, self.width].iter().all(|s| s.is_at_rest(epsilon))
+    }
+
+    /// Where the camera is: exactly `to` once landed.
+    pub fn camera(self, viewport: Size<Pixels>) -> Camera {
+        if self.has_landed() {
+            return self.to;
+        }
+        let zoom = f32::from(viewport.width) / self.width.value;
+        Camera { offset: point(px(-self.left.value * zoom), px(-self.top.value * zoom)), zoom }
+    }
+}
+
+/// The world rect `c` shows: its left, top and width.
+fn shown(c: Camera, viewport: Size<Pixels>) -> (f32, f32, f32) {
+    let origin = c.to_world(point(px(0.), px(0.)));
+    (origin.x, origin.y, f32::from(viewport.width) / c.zoom)
 }
 
 pub fn union(a: Rect, b: Rect) -> Rect {
@@ -133,20 +204,97 @@ mod tests {
         assert_eq!(cam.to_screen(before), anchor);
     }
 
+    fn spring_at(dt: f32, until: f32) -> Spring {
+        let mut s = Spring { value: 0., velocity: 0., target: 1. };
+        for _ in 0..(until / dt).round() as usize {
+            s = s.step(dt);
+        }
+        s
+    }
+
     #[test]
-    fn glide_starts_and_ends_on_its_cameras_and_keeps_the_view_between_them() {
+    fn a_spring_lands_on_its_target() {
+        let s = spring_at(0.016, 1.0);
+        assert!((s.value - 1.0).abs() < 1e-3, "{s:?}");
+        assert!(s.is_at_rest(1e-2), "{s:?}");
+    }
+
+    #[test]
+    fn a_spring_from_rest_never_passes_its_target() {
+        let mut s = Spring { value: 0., velocity: 0., target: 1. };
+        for _ in 0..200 {
+            s = s.step(0.008);
+            assert!(s.value <= 1.0 + 1e-6, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_spring_is_in_the_same_place_at_any_frame_rate() {
+        let fast = spring_at(0.008, 0.304);
+        let slow = spring_at(0.016, 0.304);
+        let once = spring_at(0.304, 0.304);
+        assert!((slow.value - 0.9248).abs() < 1e-3, "{slow:?}");
+        assert!((fast.value - slow.value).abs() < 1e-4, "{fast:?} {slow:?}");
+        assert!((once.value - slow.value).abs() < 1e-4, "{once:?} {slow:?}");
+    }
+
+    #[test]
+    fn retargeting_a_spring_keeps_its_velocity() {
+        let mut s = spring_at(0.016, 0.096);
+        let before = s.velocity;
+        assert!((before - 4.899).abs() < 1e-2, "{s:?}");
+        s.target = -2.0;
+        assert_eq!(s.velocity, before);
+        let next = s.step(0.002);
+        assert!(next.value > s.value, "it keeps going the old way at first: {next:?}");
+        assert!((next.velocity - 3.725).abs() < 1e-2, "and slows from where it was: {next:?}");
+    }
+
+    fn near(a: Camera, b: Camera) -> bool {
+        (f32::from(a.offset.x) - f32::from(b.offset.x)).abs() < 0.01
+            && (f32::from(a.offset.y) - f32::from(b.offset.y)).abs() < 0.01
+            && (a.zoom - b.zoom).abs() < 1e-4
+    }
+
+    #[test]
+    fn a_flight_starts_on_its_camera_and_lands_exactly_on_its_target() {
         let viewport = size(px(1000.), px(800.));
         let from = Camera { offset: point(px(-1500.), px(60.)), zoom: 1.0 };
         let to = Camera { offset: point(px(200.), px(100.)), zoom: 0.5 };
-        let near = |a: Camera, b: Camera| {
-            (f32::from(a.offset.x) - f32::from(b.offset.x)).abs() < 0.01
-                && (f32::from(a.offset.y) - f32::from(b.offset.y)).abs() < 0.01
-                && (a.zoom - b.zoom).abs() < 1e-4
-        };
-        assert!(near(glide(from, to, 0.0, viewport), from));
-        assert!(near(glide(from, to, 1.0, viewport), to));
-        let half = glide(from, to, 0.5, viewport);
-        assert!((half.zoom - 1.0 / 1.5).abs() < 1e-4, "the shown width is halfway: {}", half.zoom);
+        let flight = Flight::new(from, to, viewport);
+        assert!(near(flight.camera(viewport), from));
+        assert!(!flight.has_landed());
+        assert!(!flight.step(0.4).has_landed());
+        let landed = flight.step(1.5);
+        assert!(landed.has_landed());
+        assert_eq!(landed.camera(viewport), to);
+    }
+
+    #[test]
+    fn a_flight_slides_and_scales_the_shown_rect_together() {
+        let viewport = size(px(1000.), px(800.));
+        let from = Camera { offset: point(px(-1500.), px(60.)), zoom: 1.0 };
+        let to = Camera { offset: point(px(200.), px(100.)), zoom: 0.5 };
+        let mid = Flight::new(from, to, viewport).step(0.2);
+        let (a, b, now) = (shown(from, viewport), shown(to, viewport), shown(mid.camera(viewport), viewport));
+        let progress = |a: f32, b: f32, now: f32| (now - a) / (b - a);
+        let s = progress(a.2, b.2, now.2);
+        assert!((s - 0.7676).abs() < 1e-3, "{s}");
+        assert!((progress(a.0, b.0, now.0) - s).abs() < 1e-4);
+        assert!((progress(a.1, b.1, now.1) - s).abs() < 1e-4);
+    }
+
+    #[test]
+    fn aiming_a_flight_mid_air_keeps_it_moving() {
+        let viewport = size(px(1000.), px(800.));
+        let to = Camera { offset: point(px(-2000.), px(0.)), zoom: 1.0 };
+        let mut flight = Flight::new(Camera::default(), to, viewport).step(0.1);
+        let x = |f: Flight| f32::from(f.camera(viewport).offset.x);
+        let before = x(flight.step(0.002)) - x(flight);
+        flight.aim(Camera { offset: point(px(-3000.), px(0.)), zoom: 1.0 }, viewport);
+        let after = x(flight.step(0.002)) - x(flight);
+        assert!(before < -10., "it was moving left: {before}");
+        assert!((after - before).abs() < before.abs() * 0.05, "{before} then {after}");
     }
 
     #[test]

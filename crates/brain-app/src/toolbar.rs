@@ -1,11 +1,12 @@
 //! Pieces of the theme's Toolbar shared by the top and bottom bars, plus the
-//! keycap used wherever a shortcut is shown.
+//! way a shortcut is shown everywhere.
 
 use crate::canvas::Canvas;
 use crate::style::{self, Colors, Typography as _, len, space, text, weight};
 use gpui::{
-    AnyView, App, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, svg,
+    AnyView, App, ClickEvent, Context, Div, ElementId, Hsla, InteractiveElement, MouseButton,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Svg, Window, div,
+    prelude::FluentBuilder as _, svg,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -21,7 +22,7 @@ pub fn group(c: &Colors) -> Div {
         .items_stretch()
         .gap(len(space::XXS))
         .p(len(space::XXS))
-        .rounded(len(c.radius.s))
+        .rounded(len(style::RADII.s))
         .bg(c.neutral_1)
 }
 
@@ -53,7 +54,7 @@ pub fn pressable(
         .gap(len(space::XS))
         .px(len(space::XS))
         .py(len(space::XXS))
-        .rounded(len(c.radius.s))
+        .rounded(len(style::RADII.s))
         .text_style(text::S)
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_10)
@@ -68,8 +69,13 @@ pub fn pressable(
 }
 
 /// A 1em Phosphor icon in `color`.
-pub fn icon(path: &'static str, color: gpui::Hsla) -> impl IntoElement {
+pub fn icon(path: &'static str, color: Hsla) -> Svg {
     svg().path(path).flex_none().size(len(text::S.size)).text_color(color)
+}
+
+/// An icon in a menu row: `color` until the row is highlighted.
+pub fn row_icon(path: &'static str, color: Hsla, c: &Colors) -> Svg {
+    on_row(icon(path, color), color, Highlight::Pointer, c)
 }
 
 /// The theme's vertical Separator: XXS wide, painting a 1px leading edge.
@@ -77,25 +83,20 @@ pub fn vertical_separator(c: &Colors) -> Div {
     div().flex_none().w(len(space::XXS)).my(len(space::XS)).border_l_1().border_color(c.neutral_4)
 }
 
-/// A key or gesture. The theme has no keyboard-key component; this composes
-/// its foundations: neutral-3 fill, radius XS, Body XS medium.
-pub fn keycap(key: impl Into<SharedString>, fill: gpui::Hsla, c: &Colors) -> Div {
-    div()
-        .min_w(len(text::XS.line + space::XXS * 2.))
-        .flex()
-        .justify_center()
-        .px(len(space::XXS))
-        .rounded(len(c.radius.xs))
-        .bg(fill)
-        .text_style(text::XS)
-        .font_weight(weight::MEDIUM)
-        .text_color(c.neutral_10)
-        .child(key.into())
+/// A shortcut as macOS menus show one: a single run of key symbols in the
+/// secondary text color, such as ⌘1 or ⇧⌘J, at the size of the text beside it.
+pub fn shortcut(keys: impl Into<SharedString>, c: &Colors) -> Div {
+    on_row(div().flex_none().whitespace_nowrap().font_weight(weight::REGULAR), c.neutral_7, Highlight::Pointer, c).child(keys.into())
 }
 
-/// A tooltip for a control: `label`, then `keys` as keycaps. gpui-component's
+/// A menu row's trailing note, such as when it happened: Body XS, secondary.
+pub fn row_note(note: impl Into<SharedString>, c: &Colors) -> Div {
+    on_row(div().flex_none().ml(len(space::S)).text_style(text::XS), c.neutral_7, Highlight::Pointer, c).child(note.into())
+}
+
+/// A tooltip for a control: `label`, then its shortcut. gpui-component's
 /// tooltip supplies the placement and motion; the surface is the theme's Popover.
-pub fn tooltip(label: &'static str, keys: &'static [&'static str], c: &Colors) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub fn tooltip(label: &'static str, keys: Option<&'static str>, c: &Colors) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let c = *c;
     move |window, cx| {
         Tooltip::element(move |_, _| {
@@ -106,13 +107,11 @@ pub fn tooltip(label: &'static str, keys: &'static [&'static str], c: &Colors) -
                 .text_style(text::S)
                 .text_color(c.neutral_10)
                 .child(label)
-                .when(!keys.is_empty(), |el| {
-                    el.child(div().flex().gap(len(space::XXS)).children(keys.iter().map(|key| keycap(*key, c.neutral_3, &c))))
-                })
+                .children(keys.map(|keys| shortcut(keys, &c)))
         })
         .bg(c.popup)
         .border_0()
-        .rounded(len(c.radius.s))
+        .rounded(len(style::RADII.s))
         .shadow(style::shadow_m(&c))
         .px(len(space::XS))
         .py(len(space::XXS))
@@ -139,4 +138,53 @@ pub fn menu_heading(label: &'static str, first: bool, c: &Colors) -> Div {
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_6)
         .child(label)
+}
+
+/// The group a menu row's children follow: highlighted, the row turns them
+/// to the accent's text color with it.
+pub const MENU_ROW_GROUP: &str = "menu-row";
+
+/// Room between a menu's edge and its rows, so a highlighted first or last
+/// row does not crowd the edge.
+pub const MENU_PADDING: f32 = space::XS;
+
+/// A menu or popover surface: the popup fill, a hairline edge, radius M and
+/// elevation M.
+pub fn menu_surface<E: Styled>(el: E, c: &Colors) -> E {
+    el.rounded(len(style::RADII.m))
+        .bg(c.popup)
+        .border_1()
+        .border_color(c.neutral_10.opacity(style::HAIRLINE))
+        .shadow(style::shadow_m(c))
+}
+
+/// Which row of a menu is highlighted. A menu the keyboard walks keeps one
+/// highlighted row that the pointer moves too, as in a macOS menu, so two
+/// rows are never lit at once; a menu only the pointer uses lights the row
+/// under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Highlight {
+    Pointer,
+    Tracked(bool),
+}
+
+/// A menu row. Highlighted, it is a pill of the accent with its text in the
+/// accent's text color; the menu's XXS padding insets it.
+pub fn menu_row(id: impl Into<ElementId>, highlight: Highlight, c: &Colors) -> Stateful<Div> {
+    let (accent, on) = (c.color_1, c.on_color_1);
+    let row = div().id(id).group(MENU_ROW_GROUP).rounded(len(style::MENU_ROW_RADIUS)).cursor_pointer();
+    match highlight {
+        Highlight::Tracked(lit) => row.when(lit, |el| el.bg(accent).text_color(on)),
+        Highlight::Pointer => row.hover(move |el| el.bg(accent).text_color(on)),
+    }
+}
+
+/// Colors `el` itself, which an icon or a secondary text in a menu row must:
+/// `color`, or the accent's text color while the row is highlighted.
+pub fn on_row<E: InteractiveElement + Styled>(el: E, color: Hsla, highlight: Highlight, c: &Colors) -> E {
+    let on = c.on_color_1;
+    match highlight {
+        Highlight::Tracked(lit) => el.text_color(if lit { on } else { color }),
+        Highlight::Pointer => el.text_color(color).group_hover(MENU_ROW_GROUP, move |s| s.text_color(on)),
+    }
 }

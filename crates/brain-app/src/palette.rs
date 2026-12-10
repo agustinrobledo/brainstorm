@@ -1,7 +1,7 @@
 use crate::canvas::Canvas;
 use crate::toolbar::{self, CONTROL_HEIGHT};
 use crate::top_bar;
-use crate::style::{self, ICON_MAGNIFYING_GLASS, Typography as _, len, space, text, weight};
+use crate::style::{self, Typography as _, len, space, text, weight};
 use brain_core::{Board, Graph, Hit, MATCH_END, MATCH_START, Node, NodeKind, Store};
 use gpui::{
     AppContext as _, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement,
@@ -101,49 +101,40 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
         .inset_0()
         .occlude()
         .flex()
-        .items_start()
-        .justify_center()
-        // The popover's XXS padding above the input, taken from the field's top.
-        .pt(len((top_bar::HEIGHT - CONTROL_HEIGHT) / 2. - space::XXS))
-        .bg(c.backdrop)
+        .flex_col()
+        .items_center()
+        .gap(len(space::XXS))
+        .pt(len((top_bar::HEIGHT - CONTROL_HEIGHT) / 2.))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|canvas, _, window, cx| canvas.close_palette(window, cx)),
         )
         .child(
+            top_bar::search_field(&c)
+                .text_color(c.neutral_10)
+                .shadow(vec![style::ring(c.color_1.opacity(0.5))])
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&palette.input)
+                            .appearance(false)
+                            .text_style(text::S)
+                            .p_0()
+                            .h(len(text::S.line)),
+                    ),
+                ),
+        )
+        .child(
             div()
-                .w(px(toolbar::FIELD_WIDTH))
+                .w(px(top_bar::SEARCH_WIDTH))
                 .flex()
                 .flex_col()
-                .gap(len(space::XXS))
-                .p(len(space::XXS))
+                .p(len(toolbar::MENU_PADDING))
                 .overflow_hidden()
-                .rounded(len(c.radius.s))
-                .bg(c.popup)
-                .shadow(style::shadow_m(&c))
+                .map(|el| toolbar::menu_surface(el, &c))
                 .text_style(text::S)
                 .text_color(c.neutral_10)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(len(space::XS))
-                        .px(len(space::XS))
-                        .h(len(CONTROL_HEIGHT))
-                        .rounded(len(c.radius.s))
-                        .bg(c.neutral_3)
-                        .child(toolbar::icon(ICON_MAGNIFYING_GLASS, c.neutral_7))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&palette.input)
-                                    .appearance(false)
-                                    .text_style(text::S)
-                                    .p_0()
-                                    .h(len(text::S.line)),
-                            ),
-                        ),
-                )
                 .when(nothing, |el| {
                     el.child(
                         div()
@@ -155,23 +146,22 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                 })
                 .children(rows.iter().enumerate().map(|(ix, row)| {
                     let id = row.node.id.clone();
-                    let fill = c.neutral_3;
+                    let lit = ix == highlighted;
+                    let row_highlight = toolbar::Highlight::Tracked(lit);
                     let (detail, matches) = if row.snippet.is_empty() {
                         (subtitle(&row.node), Vec::new())
                     } else {
                         marked(&row.snippet)
                     };
-                    let strong = HighlightStyle { color: Some(c.neutral_10), font_weight: Some(weight::MEDIUM), ..Default::default() };
+                    // On the accent the matches stand out by weight alone.
+                    let strong = HighlightStyle { color: (!lit).then_some(c.neutral_10), font_weight: Some(weight::MEDIUM), ..Default::default() };
                     let detail = StyledText::new(detail).with_highlights(matches.into_iter().map(|r| (r, strong)));
-                    div()
-                        .id(("palette-row", ix))
+                    toolbar::menu_row(("palette-row", ix), row_highlight, &c)
+                        .debug_selector(move || format!("palette-row {ix}"))
+                        .on_mouse_move(cx.listener(move |canvas, _, _, cx| canvas.highlight_palette_row(ix, cx)))
                         .p(len(space::XS))
-                        .rounded(len(c.radius.s))
                         .flex()
                         .flex_col()
-                        .cursor_pointer()
-                        .when(ix == highlighted, |el| el.bg(fill))
-                        .hover(move |el| el.bg(fill))
                         .on_click(cx.listener(move |canvas, _, window, cx| {
                             canvas.jump_to(&id, window, cx)
                         }))
@@ -181,16 +171,10 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                                 .gap(len(space::S))
                                 .child(div().flex_1().min_w_0().truncate().child(display_title(&row.node)))
                                 .children(row.elsewhere.as_ref().map(|board| {
-                                    div().flex_none().max_w(px(160.)).truncate().text_style(text::XS).text_color(c.neutral_6).child(board.clone())
+                                    toolbar::on_row(div().flex_none().max_w(px(160.)).truncate().text_style(text::XS), c.neutral_6, row_highlight, &c).child(board.clone())
                                 })),
                         )
-                        .child(
-                            div()
-                                .text_style(text::XS)
-                                .truncate()
-                                .text_color(c.neutral_7)
-                                .child(detail),
-                        )
+                        .child(toolbar::on_row(div().text_style(text::XS).truncate(), c.neutral_7, row_highlight, &c).child(detail))
                 })),
         )
 }
