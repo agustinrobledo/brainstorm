@@ -90,6 +90,9 @@ fn main() {
 fn open_main_window(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(820.)), cx))),
+        // Narrower, the bottom bar's groups no longer fit side by side even
+        // with the left one compacted to icons.
+        window_min_size: Some(size(px(750.), px(480.))),
         // The app draws its own title bar (top_bar.rs) and moves the window itself.
         titlebar: Some(TitlebarOptions {
             title: Some("Brainstorm".into()),

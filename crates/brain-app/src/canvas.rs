@@ -246,6 +246,8 @@ pub struct Canvas {
     /// Not `Closed` only while `editing` is a note's editor.
     zen: Zen,
     palette: Option<Palette>,
+    /// Where the title bar laid out its search field: the palette opens there.
+    pub search_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub settings: Option<crate::settings::Settings>,
     thinking: Thinking,
     thinker: Thinker,
@@ -362,6 +364,7 @@ impl Canvas {
             editing: None,
             zen: Zen::Closed,
             palette: None,
+            search_bounds: Rc::default(),
             settings: None,
             thinking: Thinking::Idle,
             ask_shown: false,
@@ -3053,7 +3056,7 @@ impl Render for Canvas {
                             ask,
                             camera.zoom,
                             minimap::is_shown(cx),
-                            viewport.size.height,
+                            viewport.size,
                             cx,
                         ))
                         .child(top_bar::render(self, cx)),
@@ -3079,7 +3082,7 @@ impl Render for Canvas {
                     .child(label)
             }))
             .children(label_field)
-            .children(self.palette.as_ref().map(|p| palette::render(p, cx)))
+            .children(self.palette.as_ref().map(|p| palette::render(p, self.search_bounds.get(), cx)))
             .children(self.settings.as_ref().map(|s| crate::settings::render(s, cx)))
             .children(crate::boards::overlay(self, cx))
             .children(match &self.thinking {

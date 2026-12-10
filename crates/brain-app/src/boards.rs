@@ -47,7 +47,7 @@ pub fn shown(name: &str) -> String {
 
 pub fn switcher(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
-    let at = div().absolute().left(px(LEFT)).top(len(space::XXS)).h(len(CONTROL_HEIGHT)).max_w(px(MAX_WIDTH));
+    let at = div().flex().h(len(CONTROL_HEIGHT)).max_w(px(MAX_WIDTH));
     if let Menu::Renaming { input, .. } = &canvas.board_menu {
         // Same box as the trigger, so the name stays where it was: the input
         // drops its own padding and height and takes the trigger's line.
