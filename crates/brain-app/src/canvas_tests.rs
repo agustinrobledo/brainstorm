@@ -3228,7 +3228,7 @@ fn pressing_the_minimap_glides_there_and_dragging_on_it_steers(cx: &mut TestAppC
     let world = map.to_world(target);
 
     b.press(target, NONE, 1);
-    b.wait(400);
+    b.wait(1000);
     let landed = on_screen(&mut b, world);
     assert!((landed.x - middle.x).abs() < px(0.5) && (landed.y - middle.y).abs() < px(0.5), "{landed:?}");
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera.zoom), 1.0, "the zoom is kept");
@@ -3274,19 +3274,19 @@ fn control_option_digit_saves_the_view_and_option_digit_glides_back(cx: &mut Tes
 
     pan_to(&mut b, Camera::default());
     b.cx.simulate_keystrokes("alt-2");
-    b.wait(400);
+    b.wait(1000);
     let back = camera(&mut b);
     assert_eq!(back.zoom, 0.5);
     assert!((back.offset.x - saved.offset.x).abs() < px(0.5) && (back.offset.y - saved.offset.y).abs() < px(0.5), "{back:?}");
 
     pan_to(&mut b, Camera::default());
     b.cx.simulate_keystrokes("alt-5");
-    b.wait(400);
+    b.wait(1000);
     assert_eq!(camera(&mut b), Camera::default(), "an empty slot goes nowhere");
 
     // What macOS sends for ⌥⇧2 on a US layout: the symbol, with shift taken off.
     b.cx.simulate_keystrokes("alt-@");
-    b.wait(400);
+    b.wait(1000);
     assert_eq!(camera(&mut b), Camera::default(), "a shifted digit is not a slot");
 }
 
@@ -3299,15 +3299,15 @@ fn option_arrows_step_through_the_views_in_order(cx: &mut TestAppContext) {
         b.cx.simulate_keystrokes(&format!("ctrl-alt-{slot}"));
     }
     b.cx.simulate_keystrokes("alt-1");
-    b.wait(400);
+    b.wait(1000);
     b.cx.simulate_keystrokes("alt-right");
-    b.wait(400);
+    b.wait(1000);
     assert_eq!(camera(&mut b), spots[1].1);
     b.cx.simulate_keystrokes("alt-right");
-    b.wait(400);
+    b.wait(1000);
     assert_eq!(camera(&mut b), spots[0].1, "it wraps around to the first");
     b.cx.simulate_keystrokes("alt-left");
-    b.wait(400);
+    b.wait(1000);
     assert_eq!(camera(&mut b), spots[1].1);
 }
 

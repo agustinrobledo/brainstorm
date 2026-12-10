@@ -1,7 +1,7 @@
 use crate::activity;
 use crate::block_editor::ImageSource;
 use crate::blocks::BlockId;
-use crate::camera::{Camera, World};
+use crate::camera::{Camera, Flight, World};
 use crate::card_text::{self, CardKind, CardLayout, LayoutKey, Prominence};
 use crate::edges::{self, Curve};
 use crate::history::{History, Step};
@@ -1863,11 +1863,18 @@ impl Canvas {
         }
     }
 
-    /// Moves the camera to `to`, gliding there, or jumping when the user wants less motion.
+    /// Moves the camera to `to`, gliding there, or jumping when the user wants
+    /// less motion. A glide already under way turns toward `to` at its speed.
     fn glide_to(&mut self, to: Camera, window: &mut Window, cx: &mut Context<Self>) {
-        let from = self.camera;
         if cx.reduce_motion() {
+            self.glide = None;
             self.camera = to;
+            return;
+        }
+        if let Some(glide) = &mut self.glide
+            && glide.applied == self.camera
+        {
+            glide.flight.aim(to, window.viewport_size());
             return;
         }
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -1879,7 +1886,12 @@ impl Canvas {
                 }
             }
         });
-        self.glide = Some(Glide { from, to, started: cx.background_executor().now(), applied: from, _task: task });
+        self.glide = Some(Glide {
+            flight: Flight::new(self.camera, to, window.viewport_size()),
+            stepped: cx.background_executor().now(),
+            applied: self.camera,
+            _task: task,
+        });
     }
 
     /// One frame of the glide. Returns whether another is due: not once it has
@@ -1890,21 +1902,17 @@ impl Canvas {
             self.glide = None;
             return false;
         }
-        let t = (cx.background_executor().now().saturating_duration_since(glide.started).as_secs_f32()
-            / style::motion::LARGE.as_secs_f32())
-        .min(1.0);
-        let camera = if t >= 1.0 {
-            glide.to
-        } else {
-            crate::camera::glide(glide.from, glide.to, style::motion::large(t), window.viewport_size())
-        };
-        glide.applied = camera;
-        self.camera = camera;
-        if t >= 1.0 {
+        let now = cx.background_executor().now();
+        glide.flight = glide.flight.step(now.saturating_duration_since(glide.stepped).as_secs_f32());
+        glide.stepped = now;
+        let landed = glide.flight.has_landed();
+        self.camera = glide.flight.camera(window.viewport_size());
+        glide.applied = self.camera;
+        if landed {
             self.glide = None;
         }
         cx.notify();
-        t < 1.0
+        !landed
     }
 
     /// The Ask Claude button is on the bar while something is selected, and
@@ -2279,8 +2287,12 @@ impl Canvas {
                 *last = event.position;
             }
             Interaction::Steering { map } => {
-                self.glide = None;
-                self.camera = minimap::centered(self.camera, map.to_world(event.position), window.viewport_size());
+                let to = minimap::centered(self.camera, map.to_world(event.position), window.viewport_size());
+                if self.glide.is_some() {
+                    self.glide_to(to, window, cx);
+                } else {
+                    self.camera = to;
+                }
             }
             Interaction::DraggingNodes { start, origins, moved, guides, .. } => {
                 let (mut dx, mut dy) = (p.x - start.x, p.y - start.y);
@@ -2673,13 +2685,13 @@ fn is_url(text: &str) -> bool {
         && !text.contains(char::is_whitespace)
 }
 
-/// How often a glide steps: about 60 frames a second.
+/// How often a glide steps: about 60 frames a second. Each step moves it by
+/// the time that really passed, so a late frame does not slow it down.
 const GLIDE_FRAME: Duration = Duration::from_millis(16);
 
 struct Glide {
-    from: Camera,
-    to: Camera,
-    started: std::time::Instant,
+    flight: Flight,
+    stepped: std::time::Instant,
     /// The camera the last step set; a different one means the user moved it.
     applied: Camera,
     _task: Task<()>,
