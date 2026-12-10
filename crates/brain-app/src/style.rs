@@ -26,7 +26,6 @@ pub mod space {
     pub const S: f32 = 16.0;
     pub const M: f32 = 21.0;
     pub const L: f32 = 31.0;
-    pub const XL: f32 = 41.0;
 }
 
 /// Corner radii: XS for tags and chips, S for controls, M for cards and
