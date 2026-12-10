@@ -8,7 +8,7 @@ use crate::boards;
 use crate::camera::{Camera, World};
 use crate::canvas::Canvas;
 use crate::style::{Colors, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
-use crate::toolbar::{control, icon, keycap, menu_heading};
+use crate::toolbar::{control, icon, menu_heading, shortcut};
 use brain_core::{VIEW_SLOTS, View};
 use gpui::{
     AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
@@ -87,7 +87,7 @@ pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Co
     }
     for view in views {
         let slot = view.slot;
-        let key = div().flex_none().flex().gap(len(space::XXS)).child(keycap("⌥", c.neutral_3, c)).child(keycap(slot.to_string(), c.neutral_3, c));
+        let key = shortcut(format!("⌥{slot}"), c);
         if let Some(field) = renaming.filter(|r| r.slot == slot) {
             list = list.child(
                 div()
@@ -98,12 +98,12 @@ pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Co
                     .rounded(len(c.radius.s))
                     .bg(c.neutral_3)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(key)
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&field.input).appearance(false).text_style(text::S).p_0().h(len(text::S.line)),
                         ),
-                    ),
+                    )
+                    .child(key),
             );
             continue;
         }
@@ -120,8 +120,8 @@ pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Co
         list = list.child(
             boards::item(("view", slot as usize), c, cx, move |canvas, window, cx| canvas.go_to_view(slot, window, cx))
                 .py(len(space::XXS))
-                .child(key)
                 .child(div().flex_1().min_w_0().truncate().child(shown(&view.name, slot)))
+                .child(key)
                 .child(div().flex_none().flex().child(rename).child(delete)),
         );
     }
@@ -146,19 +146,13 @@ pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Co
     list.child(separator).child(save).when(views.len() > 1, |el| {
         el.child(
             div()
-                .flex()
-                .items_center()
-                .gap(len(space::XXS))
                 .px(len(space::XS))
                 .pt(len(space::XXS))
                 .pb(len(space::XS))
                 .text_style(text::XS)
                 .font_weight(weight::REGULAR)
                 .text_color(c.neutral_7)
-                .child(keycap("⌥", c.neutral_3, c))
-                .child(keycap("←", c.neutral_3, c))
-                .child(keycap("→", c.neutral_3, c))
-                .child(div().ml(len(space::XXS)).child("steps through them in order")),
+                .child("⌥← and ⌥→ step through them in order"),
         )
     })
 }

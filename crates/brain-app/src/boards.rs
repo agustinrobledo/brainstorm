@@ -1,6 +1,6 @@
 use crate::canvas::{Canvas, Export};
 use crate::style::{self, Colors, ICON_ARROW_UP_RIGHT, ICON_CARET_DOWN, ICON_CHECK, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
-use crate::toolbar::{CONTROL_HEIGHT, MENU_WIDTH, control, icon, keycap, menu_heading, pressable};
+use crate::toolbar::{CONTROL_HEIGHT, MENU_WIDTH, control, icon, menu_heading, pressable, shortcut};
 use crate::top_bar;
 use brain_core::{BoardId, TRASH_DAYS};
 use gpui::{
@@ -123,17 +123,7 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
             })
             .child(div().flex_none().size(len(text::S.size)).when(chosen, |el| el.child(icon(ICON_CHECK, c.neutral_10))))
             .child(div().flex_1().min_w_0().truncate().child(name))
-            .when(ix < 9, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .ml(len(space::S))
-                        .flex()
-                        .gap(len(space::XXS))
-                        .child(keycap("⌘", c.neutral_3, &c))
-                        .child(keycap((ix + 1).to_string(), c.neutral_3, &c)),
-                )
-            })
+            .when(ix < 9, |el| el.child(shortcut(format!("⌘{}", ix + 1), &c).ml(len(space::S))))
             .into_any_element(),
         );
     }

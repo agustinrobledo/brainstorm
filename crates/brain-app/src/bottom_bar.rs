@@ -21,7 +21,7 @@ use crate::style::{
     ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, ICON_TRASH, ICON_TRAY, Typography as _, len, motion, space, text, weight,
 };
 use crate::top_bar;
-use crate::toolbar::{self, MENU_WIDTH, control, group, icon, keycap, menu_heading, pressable, vertical_separator};
+use crate::toolbar::{self, MENU_WIDTH, control, group, icon, menu_heading, pressable, shortcut, vertical_separator};
 use gpui::{
     Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, ease_out_quint,
@@ -36,74 +36,70 @@ pub const HEIGHT: f32 = space::S * 2. + toolbar::GROUP_HEIGHT;
 /// Each press of + or − changes the zoom by this factor.
 pub const ZOOM_STEP: f32 = 1.25;
 
-/// What the user does for a shortcut: press a key, or make a gesture.
-#[derive(Clone, Copy)]
-enum Input {
-    Key(&'static str),
-    Gesture(&'static str),
-}
-use Input::{Gesture, Key};
-
-type Shortcut = (&'static str, &'static [Input]);
+/// An action and the keys or gesture that do it, written as macOS writes shortcuts.
+type Shortcut = (&'static str, &'static str);
 
 const GROUPS: &[(&str, &[Shortcut])] = &[
     (
         "Create",
         &[
-            ("New note", &[Gesture("Double-click")]),
-            ("Paste a link or image", &[Key("⌘"), Key("V")]),
-            ("Add files", &[Gesture("Drop")]),
-            ("Quick capture from anywhere", &[Key("⌃"), Key("⌥"), Key("Space")]),
+            ("New note", "⌘N"),
+            ("New note right here", "Double-click"),
+            ("Paste a link or image", "⌘V"),
+            ("Add files", "Drop"),
+            ("Quick capture from anywhere", "⌃⌥Space"),
         ],
     ),
     (
         "Edit",
         &[
-            ("Edit selected", &[Key("↩")]),
-            ("Title to body", &[Key("Tab")]),
-            ("Change a block's kind", &[Key("/")]),
-            ("Move a block", &[Key("⌘"), Key("⇧"), Key("↑↓")]),
-            ("Stop editing", &[Key("Esc")]),
-            ("Delete selection", &[Key("⌫")]),
-            ("Undo", &[Key("⌘"), Key("Z")]),
-            ("Redo", &[Key("⌘"), Key("⇧"), Key("Z")]),
+            ("Edit selected", "↩"),
+            ("Title to body", "⇥"),
+            ("Change a block's kind", "/"),
+            ("Move a block", "⇧⌘↑↓"),
+            ("Stop editing", "⎋"),
+            ("Delete selection", "⌫"),
+            ("Undo", "⌘Z"),
+            ("Redo", "⇧⌘Z"),
         ],
     ),
     (
         "Select and connect",
         &[
-            ("Add to selection", &[Key("⇧"), Gesture("Click")]),
-            ("Select an area", &[Gesture("Drag empty space")]),
-            ("Select all", &[Key("⌘"), Key("A")]),
-            ("Connect two nodes", &[Key("⌘"), Key("L")]),
-            ("Link from a note", &[Key("[[Title]]")]),
-            ("Label a connection", &[Gesture("Double-click line")]),
-            ("Group the selection", &[Key("⌘"), Key("G")]),
-            ("Align the selection's edges", &[Key("⌥"), Key("⌘"), Key("←↑↓→")]),
-            ("Move without snapping", &[Key("⌃"), Gesture("Drag")]),
+            ("Add to selection", "⇧-click"),
+            ("Select an area", "Drag empty space"),
+            ("Select all", "⌘A"),
+            ("Connect two nodes", "⌘L"),
+            ("Link from a note", "[[Title]]"),
+            ("Label a connection", "Double-click line"),
+            ("Group the selection", "⌘G"),
+            ("Align the selection's edges", "⌥⌘←↑↓→"),
+            ("Move without snapping", "⌃-drag"),
         ],
     ),
     (
         "Navigate",
         &[
-            ("Search every board", &[Key("⌘"), Key("K")]),
-            ("Open the inbox", &[Key("⌘"), Key("I")]),
-            ("Show shortcuts", &[Key("⌘"), Key("/")]),
-            ("Display settings", &[Key("⌘"), Key(",")]),
-            ("Switch board", &[Key("⌘"), Key("1–9")]),
-            ("Pan", &[Key("Space"), Gesture("Drag")]),
-            ("Zoom", &[Key("⌘"), Gesture("Scroll")]),
-            ("Fit everything", &[Key("⌘"), Key("0")]),
-            ("Go to a saved view", &[Key("⌥"), Key("1–9")]),
-            ("Save the view in a slot", &[Key("⌃"), Key("⌥"), Key("1–9")]),
-            ("Step through saved views", &[Key("⌥"), Key("←→")]),
+            ("Search every board", "⌘K"),
+            ("Open the inbox", "⌘I"),
+            ("Show shortcuts", "⌘/"),
+            ("Display settings", "⌘,"),
+            ("Switch board", "⌘1–9"),
+            ("Pan", "Space-drag"),
+            ("Zoom", "⌘-scroll"),
+            ("Zoom in", "⌘="),
+            ("Zoom out", "⌘-"),
+            ("Fit everything", "⌘0"),
+            ("Go to a saved view", "⌥1–9"),
+            ("Save the view in a slot", "⌃⌥1–9"),
+            ("Step through saved views", "⌥←→"),
         ],
     ),
     (
         "Claude",
         &[
-            ("Ask Claude about the selection", &[Key("⌘"), Key("J")]),
-            ("Organize loose notes by topic", &[Key("⌘"), Key("⇧"), Key("J")]),
+            ("Ask Claude about the selection", "⌘J"),
+            ("Organize loose notes by topic", "⇧⌘J"),
         ],
     ),
 ];
@@ -169,7 +165,7 @@ pub fn render(
         .when(count > 0, |el| {
             el.child(div().text_style(text::XS).text_color(c.neutral_7).font_features(style::tabular()).child(count.to_string()))
         })
-        .tooltip(toolbar::tooltip("Inbox", &["⌘", "I"], &c));
+        .tooltip(toolbar::tooltip("Inbox", Some("⌘I"), &c));
 
     let trash_button = control("trash", &c, cx, |canvas, _, cx| canvas.toggle_trash(cx))
         .when(shown(Popover::Trash), |el| el.bg(c.neutral_3))
@@ -197,15 +193,7 @@ pub fn render(
             Thinking::Organizing { .. } => "Organizing…",
             _ => "Ask Claude",
         })
-        .when(!running, |el| {
-            el.child(
-                div()
-                    .flex()
-                    .gap(len(space::XXS))
-                    .child(keycap("⌘", c.neutral_4, &c))
-                    .child(keycap("J", c.neutral_4, &c)),
-            )
-        });
+        .when(!running, |el| el.child(shortcut("⌘J", &c)));
     let arrange_button = arrange.map(|arrange| {
         let button = control("arrange", &c, cx, |canvas, _, cx| canvas.toggle_arrange(cx))
             .when(arrange.open, |el| el.bg(c.neutral_3))
@@ -250,28 +238,28 @@ pub fn render(
         canvas.zoom_by(1.0 / ZOOM_STEP, window, cx)
     })
     .child(icon(ICON_MINUS, c.neutral_10))
-    .tooltip(toolbar::tooltip("Zoom out", &[], &c));
+    .tooltip(toolbar::tooltip("Zoom out", Some("⌘-"), &c));
     // Fixed width so the group does not shift as the digits change.
     let level = control("zoom-reset", &c, cx, |canvas, window, cx| canvas.reset_zoom(window, cx))
         .w(len(64.))
         .justify_center()
         .child(format!("{:.0}%", zoom * 100.0))
-        .tooltip(toolbar::tooltip("Reset zoom", &[], &c));
+        .tooltip(toolbar::tooltip("Reset zoom", None, &c));
     let zoom_in =
         control("zoom-in", &c, cx, |canvas, window, cx| canvas.zoom_by(ZOOM_STEP, window, cx))
             .child(icon(ICON_PLUS, c.neutral_10))
-            .tooltip(toolbar::tooltip("Zoom in", &[], &c));
+            .tooltip(toolbar::tooltip("Zoom in", Some("⌘="), &c));
     let map = control("minimap", &c, cx, |canvas, _, cx| canvas.toggle_minimap(cx))
         .when(minimap, |el| el.bg(c.neutral_3))
         .child(icon(ICON_MAP_TRIFOLD, c.neutral_10))
-        .tooltip(toolbar::tooltip("Minimap", &[], &c));
+        .tooltip(toolbar::tooltip("Minimap", None, &c));
     let fit = control("fit", &c, cx, |canvas, window, cx| canvas.fit(window, cx))
         .child(icon(ICON_CORNERS_OUT, c.neutral_10))
-        .tooltip(toolbar::tooltip("Fit everything", &["⌘", "0"], &c));
+        .tooltip(toolbar::tooltip("Fit everything", Some("⌘0"), &c));
     let display = control("display", &c, cx, |canvas, _, cx| canvas.toggle_display(cx))
         .when(shown(Popover::Display), |el| el.bg(c.neutral_3))
         .child(icon(ICON_CIRCLE_HALF, c.neutral_10))
-        .tooltip(toolbar::tooltip("Display", &["⌘", ","], &c));
+        .tooltip(toolbar::tooltip("Display", Some("⌘,"), &c));
     let display_menu = shown(Popover::Display).then(|| {
         let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
         surface(&c, room, Side::Right).child(scroll_body("display-popover").child(appearance(&c, cx)).child(backdrops(&c, cx)))
@@ -361,10 +349,10 @@ const SCROLLBAR_REACH: f32 = 12.;
 /// needs three or more.
 fn arrange_menu(count: usize, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let keys = |how: Align| match how {
-        Align::Left => Some("←"),
-        Align::Right => Some("→"),
-        Align::Top => Some("↑"),
-        Align::Bottom => Some("↓"),
+        Align::Left => Some("⌥⌘←"),
+        Align::Right => Some("⌥⌘→"),
+        Align::Top => Some("⌥⌘↑"),
+        Align::Bottom => Some("⌥⌘↓"),
         Align::CenterX | Align::Middle => None,
     };
     let mut menu = div().flex().flex_col().p(len(space::XXS)).child(menu_heading("Align", true, c));
@@ -372,16 +360,7 @@ fn arrange_menu(count: usize, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         menu = menu.child(
             boards::item(("align", ix), c, cx, move |canvas, window, cx| canvas.align_selection(how, window, cx))
                 .child(div().flex_1().min_w_0().truncate().child(how.label()))
-                .children(keys(how).map(|arrow| {
-                    div()
-                        .flex_none()
-                        .ml(len(space::S))
-                        .flex()
-                        .gap(len(space::XXS))
-                        .child(keycap("⌥", c.neutral_3, c))
-                        .child(keycap("⌘", c.neutral_3, c))
-                        .child(keycap(arrow, c.neutral_3, c))
-                })),
+                .children(keys(how).map(|keys| shortcut(keys, c).ml(len(space::S)))),
         );
     }
     menu = menu.child(menu_heading("Distribute", false, c));
@@ -562,9 +541,6 @@ fn shortcut_group(name: &'static str, rows: &[Shortcut], c: &Colors) -> Div {
                 .justify_between()
                 .gap(len(space::S))
                 .child(div().flex_1().min_w_0().child(*action))
-                .child(div().flex_none().flex().items_center().gap(len(space::XXS)).children(keys.iter().map(|input| match input {
-                    Input::Key(key) => keycap(*key, c.neutral_3, c),
-                    Input::Gesture(gesture) => div().text_style(text::XS).text_color(c.neutral_7).child(*gesture),
-                })))
+                .child(shortcut(*keys, c))
         }))
 }

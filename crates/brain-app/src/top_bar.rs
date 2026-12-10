@@ -6,7 +6,7 @@
 
 use crate::canvas::Canvas;
 use crate::style::{self, ICON_MAGNIFYING_GLASS, Typography as _, len, space, text, weight};
-use crate::toolbar::{CONTROL_HEIGHT, icon, keycap};
+use crate::toolbar::{CONTROL_HEIGHT, icon};
 use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
     Styled as _, div, point, px, transparent_black,
@@ -67,14 +67,7 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
             }),
         )
         .child(icon(ICON_MAGNIFYING_GLASS, c.neutral_7))
-        .child(div().flex_1().truncate().child("Search every board…"))
-        .child(
-            div()
-                .flex()
-                .gap(len(space::XXS))
-                .child(keycap("⌘", c.neutral_4, &c))
-                .child(keycap("K", c.neutral_4, &c)),
-        );
+        .child(div().flex_1().truncate().child("Search every board…"));
 
     div()
         .absolute()
