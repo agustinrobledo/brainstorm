@@ -212,6 +212,8 @@ pub struct Canvas {
     pub boards: Vec<Board>,
     cameras: HashMap<BoardId, Camera>,
     pub board_menu: Menu,
+    /// Off macOS, the app menu: which of its menus shows its commands, while open.
+    pub app_menu: Option<usize>,
     history: History,
     /// The newest activity row already in `history`.
     seen_activity: i64,
@@ -267,12 +269,12 @@ pub struct Canvas {
     capture_running: Arc<AtomicBool>,
     /// File nodes on this board whose file is no longer where they point.
     missing: BTreeSet<NodeId>,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     /// Menu bar actions dispatch along the focus path, so the canvas takes
     /// the focus back whenever nothing holds it.
     _refocus: gpui::Subscription,
     /// What the menu bar was last built from.
-    menu_bar: Option<menus::Live>,
+    pub menu_bar: Option<menus::Live>,
 }
 
 /// What the board menu exports to.
@@ -346,6 +348,7 @@ impl Canvas {
             boards,
             cameras: HashMap::new(),
             board_menu: Menu::Closed,
+            app_menu: None,
             history: History::default(),
             fresh: HashMap::new(),
             fresh_timer: None,
@@ -1456,6 +1459,8 @@ impl Canvas {
             cx.notify();
         } else if !matches!(self.board_menu, Menu::Closed) {
             self.set_board_menu(Menu::Closed, window, cx);
+        } else if self.app_menu.take().is_some() {
+            cx.notify();
         } else if matches!(self.thinking, Thinking::Choosing(_)) {
             self.close_ask_field(window, cx);
         } else if self.palette.is_some() {
@@ -3095,6 +3100,7 @@ impl Render for Canvas {
             .children(self.palette.as_ref().map(|p| palette::render(p, self.search_bounds.get(), cx)))
             .children(self.settings.as_ref().map(|s| crate::settings::render(s, cx)))
             .children(crate::boards::overlay(self, cx))
+            .children(crate::app_menu::overlay(self, viewport.size, window, cx))
             .children(match &self.thinking {
                 Thinking::Choosing(field) => Some(crate::ask_field::render(field, self.can_organize(), cx)),
                 _ => None,

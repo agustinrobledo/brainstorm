@@ -130,7 +130,7 @@ pub const FIELD_WIDTH: f32 = 520.;
 
 /// The heading over a group of rows in a menu: Body XS medium, muted, lined
 /// up with the rows' text. `first` sits closer to the menu's top edge.
-pub fn menu_heading(label: &'static str, first: bool, c: &Colors) -> Div {
+pub fn menu_heading(label: impl Into<SharedString>, first: bool, c: &Colors) -> Div {
     div()
         .px(len(space::XS))
         .pt(len(if first { space::XXS } else { space::XS }))
@@ -138,7 +138,7 @@ pub fn menu_heading(label: &'static str, first: bool, c: &Colors) -> Div {
         .text_style(text::XS)
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_6)
-        .child(label)
+        .child(label.into())
 }
 
 /// The group a menu row's children follow: highlighted, the row turns them

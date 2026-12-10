@@ -575,6 +575,8 @@ pub fn tabular() -> gpui::FontFeatures {
 
 pub const ICON_TRAY: &str = "icons/tray.svg";
 pub const ICON_MAP_TRIFOLD: &str = "icons/map-trifold.svg";
+pub const ICON_LIST: &str = "icons/list.svg";
+pub const ICON_CARET_RIGHT: &str = "icons/caret-right.svg";
 
 const ICONS: &[(&str, &[u8])] = &[
     (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
@@ -609,6 +611,8 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_PLAY, include_bytes!("../assets/icons/play.svg")),
     (ICON_TRAY, include_bytes!("../assets/icons/tray.svg")),
     (ICON_MAP_TRIFOLD, include_bytes!("../assets/icons/map-trifold.svg")),
+    (ICON_LIST, include_bytes!("../assets/icons/list.svg")),
+    (ICON_CARET_RIGHT, include_bytes!("../assets/icons/caret-right.svg")),
 ];
 
 impl AssetSource for Assets {

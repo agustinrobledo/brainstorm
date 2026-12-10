@@ -1,7 +1,8 @@
 //! The menu bar. Every command it lists is an action the canvas or the app
 //! already handles; the shortcut beside each comes from that action's key
 //! binding. Board and view items depend on the open board, so the canvas
-//! rebuilds the bar whenever `Live` changes.
+//! rebuilds the bar whenever `Live` changes. GPUI draws no menu bar off
+//! macOS; there `app_menu` shows this same bar from a button in the top bar.
 
 use crate::align::{Align, Axis};
 use crate::canvas::{
@@ -71,18 +72,22 @@ pub fn bar(live: &Live) -> Vec<Menu> {
     });
     let align = Align::ALL.into_iter().map(|how| MenuItem::action(format!("Align {}", how.label()), AlignSelection(how)));
 
-    vec![
-        Menu::new("Brainstorm").items([
-            MenuItem::action("Settings…", ToggleSettings),
-            MenuItem::separator(),
+    let mut app = vec![MenuItem::action("Settings…", ToggleSettings), MenuItem::separator()];
+    // Hiding apps and the Services menu are macOS's own.
+    if cfg!(target_os = "macos") {
+        app.extend([
             MenuItem::action("Hide Brainstorm", Hide),
             MenuItem::action("Hide Others", HideOthers),
             MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Quit Brainstorm", Quit),
-        ]),
+        ]);
+    }
+    app.push(MenuItem::action("Quit Brainstorm", Quit));
+
+    vec![
+        Menu::new("Brainstorm").items(app),
         Menu::new("File").items([
             MenuItem::action("New Note", NewNote),
             MenuItem::action("Quick Capture", QuickCapture),
@@ -145,7 +150,10 @@ pub fn bar(live: &Live) -> Vec<Menu> {
             MenuItem::action("Ask Claude…", ThinkAboutSelection),
             MenuItem::action("Organize by Topic", OrganizeByTopic),
         ]),
-        Menu::new("Window").items([MenuItem::action("Minimize", MinimizeWindow), MenuItem::action("Zoom", ZoomWindow)]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", MinimizeWindow),
+            MenuItem::action(if cfg!(target_os = "macos") { "Zoom" } else { "Maximize" }, ZoomWindow),
+        ]),
         Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", ToggleShortcuts)]),
     ]
 }

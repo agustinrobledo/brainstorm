@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod activity;
+mod app_menu;
 mod align;
 mod block_editor;
 mod blocks;

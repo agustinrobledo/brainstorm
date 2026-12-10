@@ -1,10 +1,11 @@
 //! The window's title bar, drawn by the app in place of the native one: the
 //! traffic lights, a separator and the board switcher on the left and,
 //! centered, a field-like trigger for the jump palette. Everything in it
-//! shares the traffic lights' center line. On Windows the switcher starts the
-//! bar and gpui-component's window buttons end it. It overlays the canvas so
-//! canvas coordinates stay window coordinates.
+//! shares the traffic lights' center line. On Windows the app menu's button
+//! and the switcher start the bar and gpui-component's window buttons end it.
+//! It overlays the canvas so canvas coordinates stay window coordinates.
 
+use crate::app_menu;
 use crate::canvas::Canvas;
 use crate::style::{self, Colors, ICON_MAGNIFYING_GLASS, Typography as _, len, space, text, weight};
 use crate::toolbar::{CONTROL_HEIGHT, icon};
@@ -41,9 +42,13 @@ const SEARCH_MIN_WIDTH: f32 = 200.;
 pub const SEPARATOR_LEFT: f32 = LIGHTS_END + space::XS;
 
 /// Where the board switcher starts: XXS after the separator on macOS.
-/// Elsewhere the window has no traffic lights and no separator, so S in from
-/// the edge, as the bottom bar's groups are.
-pub const SWITCHER_LEFT: f32 = if cfg!(target_os = "macos") { SEPARATOR_LEFT + 1. + space::XXS } else { space::S };
+/// Elsewhere the window has no traffic lights and no separator, and the app
+/// menu's button starts the bar, so XXS after that button.
+pub const SWITCHER_LEFT: f32 = if cfg!(target_os = "macos") {
+    SEPARATOR_LEFT + 1. + space::XXS
+} else {
+    app_menu::BUTTON_LEFT + app_menu::BUTTON_WIDTH + space::XXS
+};
 
 /// What gpui-component draws at the bar's right end off macOS: minimize,
 /// maximize and close, each as wide as its own title bar is tall.
@@ -102,7 +107,7 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
         title_bar.pl(px(SEPARATOR_LEFT)).pr(px(SEPARATOR_LEFT))
     } else {
         // The window buttons sit flush with the right edge.
-        title_bar.pl(px(SWITCHER_LEFT)).pr_0()
+        title_bar.pl(px(app_menu::BUTTON_LEFT)).pr_0()
     };
     let left = side()
         .gap(len(space::XXS))
@@ -111,7 +116,8 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
         })
         // As wide as the window buttons, counted from the window's edge, keeps
         // the field centered in the window.
-        .when(!cfg!(target_os = "macos"), |el| el.flex_basis(px(window_buttons_width() - SWITCHER_LEFT)))
+        .when(!cfg!(target_os = "macos"), |el| el.flex_basis(px(window_buttons_width() - app_menu::BUTTON_LEFT)))
+        .when(app_menu::SHOWN, |el| el.child(app_menu::button(canvas, cx)))
         .child(crate::boards::switcher(canvas, cx));
 
     bar.absolute().top_0().left_0().right_0().child(
