@@ -71,8 +71,9 @@ const NAV_WIDTH: f32 = 168.;
 /// How far the dialog rises into place as it opens.
 const ENTER_RISE: f32 = 8.;
 
-/// The Switch's track height: the theme's controlSize XL, spacing XL.
-const SWITCH: f32 = space::XL;
+/// The Switch's track height, about a line of Body S: the theme's
+/// controlSize XL (41) dwarfs the rows' text.
+const SWITCH: f32 = space::M;
 
 const INSTALL_GUIDE: &str = "https://docs.claude.com/en/docs/claude-code/setup";
 
