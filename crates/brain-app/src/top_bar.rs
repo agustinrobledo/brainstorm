@@ -1,15 +1,16 @@
 //! The window's title bar, drawn by the app in place of the native one: the
 //! traffic lights, a separator and the board switcher on the left and,
 //! centered, a field-like trigger for the jump palette. Everything in it
-//! shares the traffic lights' center line. It overlays the canvas so canvas
-//! coordinates stay window coordinates.
+//! shares the traffic lights' center line. On Windows the switcher starts the
+//! bar and gpui-component's window buttons end it. It overlays the canvas so
+//! canvas coordinates stay window coordinates.
 
 use crate::canvas::Canvas;
 use crate::style::{self, Colors, ICON_MAGNIFYING_GLASS, Typography as _, len, space, text, weight};
 use crate::toolbar::{CONTROL_HEIGHT, icon};
 use gpui::{
     Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-    Styled as _, div, point, px, transparent_black,
+    Styled as _, div, point, prelude::FluentBuilder as _, px, transparent_black,
 };
 use gpui_component::TitleBar;
 
@@ -38,6 +39,17 @@ const SEARCH_MIN_WIDTH: f32 = 200.;
 /// The separator after the traffic lights, XS from them: a 1px line as tall
 /// as Body S type, on the bar's center line.
 pub const SEPARATOR_LEFT: f32 = LIGHTS_END + space::XS;
+
+/// Where the board switcher starts: XXS after the separator on macOS.
+/// Elsewhere the window has no traffic lights and no separator, so S in from
+/// the edge, as the bottom bar's groups are.
+pub const SWITCHER_LEFT: f32 = if cfg!(target_os = "macos") { SEPARATOR_LEFT + 1. + space::XXS } else { space::S };
+
+/// What gpui-component draws at the bar's right end off macOS: minimize,
+/// maximize and close, each as wide as its own title bar is tall.
+fn window_buttons_width() -> f32 {
+    3. * f32::from(gpui_component::TITLE_BAR_HEIGHT)
+}
 
 pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
@@ -73,40 +85,38 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
                 .inset_0(),
         );
 
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        // The bar's own listeners run first (window moves, double-click zoom);
-        // the canvas below must not also treat the press as a click on it.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            // No edge or fill of its own: `edge_fade` draws the background.
-            // The padding replaces the room gpui-component keeps for the
-            // traffic lights, mirrored on the right.
-            TitleBar::new()
-                .h(len(HEIGHT))
-                .pl(px(SEPARATOR_LEFT))
-                .pr(px(SEPARATOR_LEFT))
-                .border_b_0()
-                .bg(transparent_black())
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .gap(len(space::XS))
-                        .child(
-                            side()
-                                .gap(len(space::XXS))
-                                .child(div().flex_none().h(len(text::S.size)).border_l_1().border_color(c.neutral_4))
-                                .child(crate::boards::switcher(canvas, cx)),
-                        )
-                        .child(trigger)
-                        .child(side()),
-                ),
-        )
+    // The bar's own listeners run first (window moves, double-click zoom);
+    // the canvas below must not also treat the press as a click on it.
+    #[cfg(not(target_os = "windows"))]
+    let bar = div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    // Windows moves and zooms the window itself, but only for a press nothing
+    // handled, so the canvas is told to let this one go by instead.
+    #[cfg(target_os = "windows")]
+    let bar = div().on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, _, _| canvas.press_on_title_bar = true));
+
+    // No edge or fill of its own: `edge_fade` draws the background.
+    let title_bar = TitleBar::new().h(len(HEIGHT)).border_b_0().bg(transparent_black());
+    let title_bar = if cfg!(target_os = "macos") {
+        // The padding replaces the room gpui-component keeps for the traffic
+        // lights, mirrored on the right.
+        title_bar.pl(px(SEPARATOR_LEFT)).pr(px(SEPARATOR_LEFT))
+    } else {
+        // The window buttons sit flush with the right edge.
+        title_bar.pl(px(SWITCHER_LEFT)).pr_0()
+    };
+    let left = side()
+        .gap(len(space::XXS))
+        .when(cfg!(target_os = "macos"), |el| {
+            el.child(div().flex_none().h(len(text::S.size)).border_l_1().border_color(c.neutral_4))
+        })
+        // As wide as the window buttons, counted from the window's edge, keeps
+        // the field centered in the window.
+        .when(!cfg!(target_os = "macos"), |el| el.flex_basis(px(window_buttons_width() - SWITCHER_LEFT)))
+        .child(crate::boards::switcher(canvas, cx));
+
+    bar.absolute().top_0().left_0().right_0().child(
+        title_bar.child(div().flex_1().flex().items_center().gap(len(space::XS)).child(left).child(trigger).child(side())),
+    )
 }
 
 /// The search field, at rest in the bar and open in the palette: one shell,

@@ -25,8 +25,8 @@ pub enum Update {
 
 pub struct Updater {
     pub state: Update,
-    /// The `.app` this process runs from. A bare `cargo run` binary has none,
-    /// and so nothing to replace.
+    /// The `.app` this process runs from, or on Windows the folder it was
+    /// installed into. A bare `cargo run` binary has none, and so nothing to replace.
     pub bundle: Option<PathBuf>,
 }
 impl Global for Updater {}
@@ -42,6 +42,11 @@ pub fn state(cx: &App) -> (&Update, bool) {
 pub fn start(cx: &mut App) {
     let bundle = std::env::current_exe().ok().and_then(|exe| update::bundle_of(&exe));
     let installed = bundle.is_some();
+    if cfg!(windows)
+        && let Some(dir) = &bundle
+    {
+        update::remove_old(dir);
+    }
     cx.set_global(Updater { state: Update::Idle, bundle });
     if !installed {
         return;

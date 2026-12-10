@@ -27,7 +27,11 @@ fn at(x: f32, y: f32) -> Point<Pixels> {
 
 const NONE: Modifiers = Modifiers { control: false, alt: false, shift: false, platform: false, function: false };
 const SHIFT: Modifiers = Modifiers { shift: true, ..NONE };
-const CMD: Modifiers = Modifiers { platform: true, ..NONE };
+/// ⌘ on macOS and Ctrl elsewhere: the test platform reports the host's OS.
+#[cfg(target_os = "macos")]
+const SECONDARY: Modifiers = Modifiers { platform: true, ..NONE };
+#[cfg(not(target_os = "macos"))]
+const SECONDARY: Modifiers = Modifiers { control: true, ..NONE };
 
 /// Opens the app on a fresh store holding whatever `seed` wrote, with the
 /// camera at identity so screen and world coordinates coincide.
@@ -225,7 +229,7 @@ fn a_deleted_note_waits_in_the_trash_and_a_press_brings_it_back_selected(cx: &mu
     b.assert_selected(&[&bb]);
     assert_eq!(trashed(&mut b), ["Deleted before"]);
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(b.titles(), ["A"], "bringing it back is a step of its own");
     assert_eq!(trashed(&mut b), ["B", "Deleted before"]);
 }
@@ -267,7 +271,7 @@ fn clicking_a_covered_node_brings_it_to_the_front_and_reloads_keep_it_there(cx: 
 #[gpui::test]
 fn dragging_moves_every_selected_node_and_persists_on_release(cx: &mut TestAppContext) {
     let mut b = open(cx, two_notes_only);
-    b.cx.simulate_keystrokes("cmd-a");
+    b.cx.simulate_keystrokes("secondary-a");
     b.cx.simulate_mouse_move(at(150., 150.), None, NONE);
     b.press(at(150., 150.), NONE, 1);
     b.cx.simulate_mouse_move(at(190., 120.), MouseButton::Left, NONE);
@@ -313,9 +317,9 @@ fn dragging_from_the_edge_handle_connects_and_cmd_l_toggles(cx: &mut TestAppCont
     b.drag(at(380., 138.), at(900., 700.));
     assert_eq!(edges(&b).len(), 1, "releasing over empty space connects nothing");
 
-    b.cx.simulate_keystrokes("cmd-a cmd-l");
+    b.cx.simulate_keystrokes("secondary-a secondary-l");
     assert_eq!(edges(&b), []);
-    b.cx.simulate_keystrokes("cmd-l");
+    b.cx.simulate_keystrokes("secondary-l");
     assert_eq!(edges(&b), [(a, bb)]);
 }
 
@@ -350,12 +354,12 @@ fn scroll_pans_cmd_scroll_zooms_around_the_cursor_and_space_drag_pans(cx: &mut T
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera { offset: at(10., 25.), zoom: 1.0 });
 
     let anchor = b.canvas.read_with(b.cx, |c, _| c.camera.to_world(at(400., 300.)));
-    scroll(&mut b, 100_000., CMD);
+    scroll(&mut b, 100_000., SECONDARY);
     let camera = b.canvas.read_with(b.cx, |c, _| c.camera);
     assert_eq!(camera.zoom, MAX_ZOOM);
     assert_eq!(camera.to_screen(anchor), at(400., 300.));
 
-    b.cx.simulate_keystrokes("cmd-0");
+    b.cx.simulate_keystrokes("secondary-0");
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera::default());
 
     b.cx.simulate_event(KeyDownEvent {
@@ -373,7 +377,7 @@ fn cmd_v_pastes_text_as_a_note_centered_on_the_pointer(cx: &mut TestAppContext) 
     let mut b = open(cx, |_| {});
     b.cx.write_to_clipboard(ClipboardItem::new_string("remember this".into()));
     b.cx.simulate_mouse_move(at(400., 300.), None, NONE);
-    b.cx.simulate_keystrokes("cmd-v");
+    b.cx.simulate_keystrokes("secondary-v");
     let node = b.other.graph().unwrap().nodes.remove(0);
     assert_eq!((node.title.as_str(), node.body.as_str()), ("", "remember this"));
     assert_eq!((node.rect.x, node.rect.y), (400. - NOTE_SIZE.0 / 2.0, 300. - NOTE_SIZE.1 / 2.0));
@@ -427,7 +431,7 @@ fn cmd_k_filters_and_enter_centers_and_selects_the_match(cx: &mut TestAppContext
         two_notes(s);
         s.create_note("Zebra", "", Some((5000., 4000.))).unwrap();
     });
-    b.cx.simulate_keystrokes("cmd-k");
+    b.cx.simulate_keystrokes("secondary-k");
     b.cx.simulate_input("zeb");
     b.cx.simulate_keystrokes("enter");
 
@@ -441,11 +445,11 @@ fn cmd_k_filters_and_enter_centers_and_selects_the_match(cx: &mut TestAppContext
     let zebra = b.other.graph().unwrap().nodes.remove(2).id;
     b.assert_selected(&[&zebra]);
 
-    b.cx.simulate_keystrokes("cmd-k down down up enter");
+    b.cx.simulate_keystrokes("secondary-k down down up enter");
     let second = b.other.graph().unwrap().nodes.remove(1).id;
     b.assert_selected(&[&second]);
 
-    b.cx.simulate_keystrokes("cmd-k escape");
+    b.cx.simulate_keystrokes("secondary-k escape");
     assert!(b.canvas.read_with(b.cx, |c, _| c.palette.is_none()));
     b.cx.simulate_keystrokes("backspace");
     assert_eq!(b.titles(), ["A", "Zebra"], "focus returned to the canvas after the palette");
@@ -456,7 +460,7 @@ fn the_pointer_moves_the_palettes_one_highlighted_row(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
     });
-    b.cx.simulate_keystrokes("cmd-k");
+    b.cx.simulate_keystrokes("secondary-k");
     let highlighted = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.palette.as_ref().unwrap().highlighted);
     assert_eq!(highlighted(&mut b), 0);
 
@@ -598,7 +602,7 @@ fn clicking_a_task_s_box_in_the_editor_checks_it(cx: &mut TestAppContext) {
 fn the_slash_menu_opens_beside_the_block_without_covering_it(cx: &mut TestAppContext) {
     // Enough paragraphs to fill the page, so the last one sits at its bottom.
     let mut b = edit_note(cx, &vec!["p"; 40].join("\n\n"));
-    b.cx.simulate_keystrokes(&format!("{}cmd-right enter", "down ".repeat(40)));
+    b.cx.simulate_keystrokes(&format!("{}end enter", "down ".repeat(40)));
     b.cx.simulate_input("/");
     b.wait(50);
     let (row, menu) = b.canvas.read_with(b.cx, |c, cx| {
@@ -707,13 +711,13 @@ fn a_grip_dragged_out_of_the_page_moves_neither_the_block_nor_the_card(cx: &mut 
 #[gpui::test]
 fn cmd_shift_arrows_move_the_block_being_typed_in(cx: &mut TestAppContext) {
     let mut b = edit_note(cx, "one\n\ntwo\n\nthree");
-    b.cx.simulate_keystrokes("down down cmd-shift-up cmd-shift-up");
+    b.cx.simulate_keystrokes("down down secondary-shift-up secondary-shift-up");
     b.wait(350);
     assert_eq!(stored_text(&b), ("Hello".into(), "three\n\none\n\ntwo".into()));
 
-    b.cx.simulate_keystrokes("cmd-shift-up");
+    b.cx.simulate_keystrokes("secondary-shift-up");
     b.cx.simulate_input("!");
-    b.cx.simulate_keystrokes("cmd-shift-down escape");
+    b.cx.simulate_keystrokes("secondary-shift-down escape");
     assert_eq!(
         stored_text(&b),
         ("Hello".into(), "one\n\n!three\n\ntwo".into()),
@@ -742,7 +746,7 @@ fn backspace_at_the_start_of_the_first_paragraph_joins_it_to_the_title(cx: &mut 
     assert_eq!(stored_text(&b), ("Hello-World".into(), "# rest".into()));
 
     // The heading is first now: Backspace makes it a paragraph before it joins the title.
-    b.cx.simulate_keystrokes("down cmd-left backspace");
+    b.cx.simulate_keystrokes("down home backspace");
     b.wait(350);
     assert_eq!(stored_text(&b), ("Hello-World".into(), "rest".into()));
     b.cx.simulate_keystrokes("backspace escape");
@@ -788,14 +792,14 @@ fn escape_closes_the_shortcuts_before_clearing_the_selection(cx: &mut TestAppCon
 fn cmd_slash_and_cmd_comma_toggle_shortcuts_and_settings(cx: &mut TestAppContext) {
     let mut b = open(cx, two_notes_only);
     let open_now = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.popover);
-    b.cx.simulate_keystrokes("cmd-/");
+    b.cx.simulate_keystrokes("secondary-/");
     assert_eq!(open_now(&mut b), Some(Popover::Shortcuts));
-    b.cx.simulate_keystrokes("cmd-/");
+    b.cx.simulate_keystrokes("secondary-/");
     assert_eq!(open_now(&mut b), None);
     let settings_open = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.settings.is_some());
-    b.cx.simulate_keystrokes("cmd-,");
+    b.cx.simulate_keystrokes("secondary-,");
     assert!(settings_open(&mut b));
-    b.cx.simulate_keystrokes("cmd-,");
+    b.cx.simulate_keystrokes("secondary-,");
     assert!(!settings_open(&mut b));
 }
 
@@ -816,7 +820,7 @@ fn settings_keep_keys_off_the_canvas_and_escape_closes_them(cx: &mut TestAppCont
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, _) = ids.unwrap();
     b.click(at(150., 150.), NONE);
-    b.cx.simulate_keystrokes("cmd-, backspace");
+    b.cx.simulate_keystrokes("secondary-, backspace");
     assert_eq!(b.titles(), ["A", "B"], "nothing is deleted behind the dialog");
 
     b.cx.simulate_keystrokes("escape");
@@ -1184,7 +1188,7 @@ fn a_file_moved_on_disk_shows_as_missing_and_cmd_click_finds_it_again(cx: &mut T
     b.wait(450);
     assert!(missing(&mut b), "noticed without the database changing");
 
-    b.click(at(150., 150.), CMD);
+    b.click(at(150., 150.), SECONDARY);
     assert!(b.cx.did_prompt_for_paths(), "cmd-click asks where the file went");
     b.cx.simulate_path_prompt_response(|_| Some(vec![new.clone()]));
     b.cx.run_until_parked();
@@ -1192,7 +1196,7 @@ fn a_file_moved_on_disk_shows_as_missing_and_cmd_click_finds_it_again(cx: &mut T
     assert_eq!((node.title.as_str(), &node.kind), ("moved.txt", &NodeKind::File { path: new.clone(), shot: Shot::Pending }));
     assert!(!missing(&mut b));
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(b.other.node(&id).unwrap().unwrap().title, "notes.txt", "undo points it back");
     assert!(missing(&mut b));
 }
@@ -1207,7 +1211,7 @@ fn cmd_v_with_image_bytes_creates_a_ready_image_at_its_own_shape(cx: &mut TestAp
     let image = Image { format: ImageFormat::Png, bytes: png(200, 100), id: 1 };
     b.cx.write_to_clipboard(ClipboardItem::new_image(&image));
     b.cx.simulate_mouse_move(at(400., 300.), None, NONE);
-    b.cx.simulate_keystrokes("cmd-v");
+    b.cx.simulate_keystrokes("secondary-v");
 
     let node = b.other.graph().unwrap().nodes.remove(0);
     let NodeKind::Image { url: None, shot: Shot::Ready { path, aspect } } = &node.kind else {
@@ -1225,7 +1229,7 @@ fn cmd_v_with_an_image_url_queues_a_download_and_any_other_url_is_a_link(cx: &mu
     let b = open(cx, |_| {});
     for url in ["https://example.com/cat.png?w=200", "https://example.com/cats"] {
         b.cx.write_to_clipboard(ClipboardItem::new_string(url.into()));
-        b.cx.simulate_keystrokes("cmd-v");
+        b.cx.simulate_keystrokes("secondary-v");
     }
     assert_eq!(
         kinds(&b),
@@ -1275,7 +1279,7 @@ fn cmd_v_with_a_picture_in_a_note_puts_it_in_the_body_not_on_the_canvas(cx: &mut
     let note = b.other.graph().unwrap().nodes[0].id.clone();
     let image = Image { format: ImageFormat::Png, bytes: png(200, 100), id: 1 };
     b.cx.write_to_clipboard(ClipboardItem::new_image(&image));
-    b.cx.simulate_keystrokes("cmd-v");
+    b.cx.simulate_keystrokes("secondary-v");
     b.cx.simulate_input("after");
     b.cx.simulate_keystrokes("escape");
 
@@ -1341,7 +1345,7 @@ fn cmd_g_frames_the_selection_and_typing_names_the_group(cx: &mut TestAppContext
     let mut ids = None;
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, bb) = ids.unwrap();
-    b.cx.simulate_keystrokes("cmd-a cmd-g");
+    b.cx.simulate_keystrokes("secondary-a secondary-g");
     b.cx.simulate_input("Plans");
     b.cx.simulate_keystrokes("enter");
 
@@ -1587,14 +1591,14 @@ fn a_note_deleted_elsewhere_while_its_page_is_open_closes_the_page(cx: &mut Test
 fn cmd_k_and_cmd_g_close_the_page_at_once_and_save(cx: &mut TestAppContext) {
     let mut b = edit_note(cx, "");
     b.cx.simulate_input("typed");
-    b.cx.simulate_keystrokes("cmd-k");
+    b.cx.simulate_keystrokes("secondary-k");
     assert_eq!(zen(&mut b), "closed");
     assert!(b.canvas.read_with(b.cx, |c, _| c.palette.is_some() && c.editing.is_none()));
     assert_eq!(stored_text(&b), ("Hello".into(), "typed".into()));
 
     b.cx.simulate_keystrokes("escape enter");
     b.cx.simulate_input("re");
-    b.cx.simulate_keystrokes("cmd-g");
+    b.cx.simulate_keystrokes("secondary-g");
     assert_eq!(zen(&mut b), "closed", "the group's name is edited in its frame");
     let nodes = b.other.graph().unwrap().nodes;
     assert_eq!(nodes[0].body, "retyped");
@@ -1653,17 +1657,17 @@ fn stored_edges(b: &Bench) -> Vec<(String, String, Option<String>)> {
 #[gpui::test]
 fn cmd_z_brings_back_deleted_nodes_with_their_edges_and_cmd_shift_z_deletes_them_again(cx: &mut TestAppContext) {
     let mut b = open(cx, connected_notes);
-    b.cx.simulate_keystrokes("cmd-a backspace");
+    b.cx.simulate_keystrokes("secondary-a backspace");
     assert_eq!(b.titles(), Vec::<String>::new());
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(b.titles(), ["A", "B"]);
     assert_eq!(stored_edges(&b), [("A".into(), "B".into(), None)]);
     assert_eq!(b.selected().len(), 2, "what came back is selected");
 
-    b.cx.simulate_keystrokes("cmd-shift-z");
+    b.cx.simulate_keystrokes("secondary-shift-z");
     assert_eq!(b.titles(), Vec::<String>::new());
-    b.cx.simulate_keystrokes("cmd-z cmd-z");
+    b.cx.simulate_keystrokes("secondary-z secondary-z");
     assert_eq!(b.titles(), ["A", "B"], "an undo with nothing left does nothing");
 }
 
@@ -1673,7 +1677,7 @@ fn cmd_z_puts_a_dragged_node_back_where_it_was_picked_up(cx: &mut TestAppContext
     b.drag(at(150., 150.), at(250., 350.));
     let rect = |b: &Bench| b.other.graph().unwrap().nodes[0].rect;
     assert_eq!((rect(&b).x, rect(&b).y), (200., 300.));
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!((rect(&b).x, rect(&b).y), (100., 100.));
 }
 
@@ -1692,9 +1696,9 @@ fn one_undo_takes_back_a_whole_editing_session_and_a_new_blank_note_leaves_no_st
     b.settle(CLOSE);
     assert_eq!(b.titles(), ["Hello"]);
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(stored_text(&b).1, "first");
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!((b.titles(), stored_text(&b).1), (vec!["Hello".to_owned()], "first".to_owned()), "nothing older to undo");
 }
 
@@ -1708,7 +1712,7 @@ fn a_click_on_a_line_picks_the_connection_and_backspace_removes_it_undoably(cx: 
     b.cx.simulate_keystrokes("backspace");
     assert_eq!(stored_edges(&b), []);
     assert_eq!(b.titles(), ["A", "B"], "the nodes stay");
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(stored_edges(&b).len(), 1);
 
     b.click(at(440., 400.), NONE);
@@ -1730,7 +1734,7 @@ fn double_clicking_a_line_labels_it_and_enter_saves_the_label(cx: &mut TestAppCo
     b.cx.simulate_keystrokes("escape");
     assert_eq!(stored_edges(&b)[0].2.as_deref(), Some("depends on"));
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(stored_edges(&b)[0].2, None);
 }
 
@@ -1742,7 +1746,7 @@ fn boards_switch_with_cmd_digits_and_keep_their_own_nodes(cx: &mut TestAppContex
         second = Some(s.create_board("Trips").unwrap().id);
     });
     let second = second.unwrap();
-    b.cx.simulate_keystrokes("cmd-2");
+    b.cx.simulate_keystrokes("secondary-2");
     let on = |b: &Bench| b.canvas.read_with(b.cx, |c, _| (c.board_id().clone(), c.graph.nodes.len()));
     assert_eq!(on(&b), (second.clone(), 0));
 
@@ -1754,12 +1758,12 @@ fn boards_switch_with_cmd_digits_and_keep_their_own_nodes(cx: &mut TestAppContex
     assert_eq!(b.titles(), ["Lisbon"]);
     assert_eq!(Store::open(b._dir.path()).unwrap().board(), &second, "Claude would write here too");
 
-    b.cx.simulate_keystrokes("cmd-1");
+    b.cx.simulate_keystrokes("secondary-1");
     assert_eq!(on(&b).1, 2);
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(on(&b), (second.clone(), 1));
     assert_eq!(b.titles(), [""]);
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(on(&b), (second, 0));
 }
 
@@ -1772,7 +1776,7 @@ fn cmd_k_finds_a_node_on_another_board_and_jumps_there(cx: &mut TestAppContext) 
         s2.use_board(&trips.id).unwrap();
         s2.create_note("Café in Lisbon", "", Some((3000., 3000.))).unwrap();
     });
-    b.cx.simulate_keystrokes("cmd-k");
+    b.cx.simulate_keystrokes("secondary-k");
     b.cx.simulate_input("cafe");
     let rows = b.canvas.read_with(b.cx, |c, _| {
         c.palette.as_ref().unwrap().rows.iter().map(|r| (r.node.title.clone(), r.elsewhere.clone())).collect::<Vec<_>>()
@@ -1845,7 +1849,7 @@ fn edit_note_among_others(cx: &mut TestAppContext) -> Bench<'_> {
     b.click(at(150., 150.), NONE);
     b.cx.simulate_keystrokes("enter");
     b.settle(OPEN);
-    b.cx.simulate_keystrokes("cmd-right");
+    b.cx.simulate_keystrokes("end");
     b
 }
 
@@ -2105,7 +2109,7 @@ fn thoughts(titles: &[&str]) -> Vec<Thought> {
 }
 
 fn ask_about_everything(b: &mut Bench, question: &str) {
-    b.cx.simulate_keystrokes("cmd-a cmd-j");
+    b.cx.simulate_keystrokes("secondary-a secondary-j");
     b.cx.simulate_input(question);
     b.cx.simulate_keystrokes("enter");
 }
@@ -2149,7 +2153,7 @@ fn thinking_about_two_notes_adds_linked_selected_notes_as_one_undo_step(cx: &mut
     assert_eq!(selected, expected);
     assert!(is_idle(&mut b));
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(b.titles(), ["A", "B"]);
     assert_eq!(b.other.graph().unwrap().edges.len(), 0);
 }
@@ -2275,7 +2279,7 @@ fn cmd_j_with_nothing_selected_does_nothing(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
     });
-    b.cx.simulate_keystrokes("cmd-j");
+    b.cx.simulate_keystrokes("secondary-j");
     assert!(is_idle(&mut b));
 }
 
@@ -2329,7 +2333,7 @@ fn the_button_enters_once_per_appearance(cx: &mut TestAppContext) {
     b.click(at(150., 150.), NONE);
     assert_eq!(appearance(&mut b), 1);
     b.wait(300);
-    b.cx.simulate_keystrokes("cmd-a");
+    b.cx.simulate_keystrokes("secondary-a");
     b.canvas.update(b.cx, |_, cx| cx.notify());
     b.wait(300);
     assert_eq!(appearance(&mut b), 1, "re-rendering or changing the selection does not replay it");
@@ -2392,7 +2396,7 @@ fn escape_closes_the_ask_field_and_keeps_the_selection(cx: &mut TestAppContext) 
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, _) = ids.unwrap();
     b.click(at(150., 150.), NONE);
-    b.cx.simulate_keystrokes("cmd-j");
+    b.cx.simulate_keystrokes("secondary-j");
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Choosing(_))));
 
     b.cx.simulate_keystrokes("escape");
@@ -2415,7 +2419,7 @@ fn cmd_j_while_a_request_runs_does_nothing(cx: &mut TestAppContext) {
             label: String::new(),
         };
     });
-    b.cx.simulate_keystrokes("cmd-a cmd-j");
+    b.cx.simulate_keystrokes("secondary-a secondary-j");
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Running { .. })));
 }
 
@@ -2469,7 +2473,7 @@ fn a_typed_question_is_asked_and_its_answer_is_labelled_with_it(cx: &mut TestApp
     let (a, _) = ids.unwrap();
     let seen = asked_questions(&mut b);
     b.click(at(150., 150.), NONE);
-    b.cx.simulate_keystrokes("cmd-j");
+    b.cx.simulate_keystrokes("secondary-j");
     b.cx.simulate_input("What is missing?");
     b.cx.simulate_keystrokes("enter");
     b.wait(50);
@@ -2495,9 +2499,9 @@ fn ask_claude_notes_are_claudes_and_survive_undo_while_the_users_stay_the_users(
     use brain_core::Origin::{Claude, User};
     assert_eq!(origins(&b), [("A".into(), User), ("B".into(), User), ("Answer".into(), Claude)]);
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(b.titles(), ["A", "B"]);
-    b.cx.simulate_keystrokes("cmd-shift-z");
+    b.cx.simulate_keystrokes("secondary-shift-z");
     assert_eq!(origins(&b), [("A".into(), User), ("B".into(), User), ("Answer".into(), Claude)]);
 }
 
@@ -2520,7 +2524,7 @@ fn enter_in_an_empty_question_field_summarizes_the_selected_notes(cx: &mut TestA
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, bb) = ids.unwrap();
     let seen = asked_questions(&mut b);
-    b.cx.simulate_keystrokes("cmd-a cmd-j");
+    b.cx.simulate_keystrokes("secondary-a secondary-j");
     b.cx.simulate_input("   ");
     b.cx.simulate_keystrokes("enter");
     b.wait(50);
@@ -2554,7 +2558,7 @@ fn enter_in_an_empty_field_summarizes_a_selected_group_from_the_group(cx: &mut T
         record.lock().unwrap().push((ask.question.clone(), titles, think::prompt(ask)));
         Ok(thoughts(&["Synthesis"]))
     });
-    b.cx.simulate_keystrokes("cmd-j enter");
+    b.cx.simulate_keystrokes("secondary-j enter");
     b.wait(50);
 
     let prompts = prompts.lock().unwrap();
@@ -2572,7 +2576,7 @@ fn enter_in_an_empty_field_summarizes_a_selected_group_from_the_group(cx: &mut T
     assert_eq!((&graph.edges[0].from, &graph.edges[0].to), (&frame, &note.id));
     assert_eq!(graph.edges[0].label.as_deref(), Some("Summary"));
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(b.titles(), ["A", "B", "Pair"]);
     assert_eq!(b.other.graph().unwrap().edges.len(), 0);
 }
@@ -2581,7 +2585,7 @@ fn enter_in_an_empty_field_summarizes_a_selected_group_from_the_group(cx: &mut T
 fn a_free_question_on_a_group_links_from_the_group_with_the_question(cx: &mut TestAppContext) {
     let (mut b, frame) = select_framed_group(cx);
     let seen = asked_questions(&mut b);
-    b.cx.simulate_keystrokes("cmd-j");
+    b.cx.simulate_keystrokes("secondary-j");
     b.cx.simulate_input("What is missing?");
     b.cx.simulate_keystrokes("enter");
     b.wait(50);
@@ -2601,7 +2605,7 @@ fn summarizing_an_empty_group_says_so_and_asks_nothing(cx: &mut TestAppContext) 
     let seen = asked_questions(&mut b);
     b.click(at(300., 260.), NONE);
     b.assert_selected(&[&id.unwrap()]);
-    b.cx.simulate_keystrokes("cmd-j enter");
+    b.cx.simulate_keystrokes("secondary-j enter");
     b.wait(50);
     assert!(seen.lock().unwrap().is_empty());
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Failed(m) if m == "This group is empty")));
@@ -2614,7 +2618,7 @@ fn digits_are_typed_into_the_field_and_ask_nothing(cx: &mut TestAppContext) {
         two_notes(s);
     });
     let seen = asked_questions(&mut b);
-    b.cx.simulate_keystrokes("cmd-a cmd-j 2");
+    b.cx.simulate_keystrokes("secondary-a secondary-j 2");
     b.wait(50);
     assert!(seen.lock().unwrap().is_empty());
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Choosing(_))));
@@ -2629,7 +2633,7 @@ fn typing_in_the_question_field_does_not_delete_the_selection(cx: &mut TestAppCo
         two_notes(s);
     });
     b.click(at(150., 150.), NONE);
-    b.cx.simulate_keystrokes("cmd-j");
+    b.cx.simulate_keystrokes("secondary-j");
     b.cx.simulate_input("ab");
     b.cx.simulate_keystrokes("backspace backspace backspace");
     assert_eq!(b.titles(), ["A", "B"]);
@@ -2642,7 +2646,7 @@ fn closing_the_question_menu_returns_the_keyboard_to_the_canvas(cx: &mut TestApp
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, _) = ids.unwrap();
     b.click(at(150., 150.), NONE);
-    b.cx.simulate_keystrokes("cmd-j escape");
+    b.cx.simulate_keystrokes("secondary-j escape");
     b.assert_selected(&[&a]);
     b.cx.simulate_keystrokes("backspace");
     assert_eq!(b.titles(), ["B"], "the canvas has the keyboard again");
@@ -2658,7 +2662,7 @@ fn asking_about_an_answer_sends_the_notes_linked_to_it_as_context(cx: &mut TestA
     });
     let seen = asked_questions(&mut b);
     b.click(at(550., 150.), NONE);
-    b.cx.simulate_keystrokes("cmd-j");
+    b.cx.simulate_keystrokes("secondary-j");
     b.cx.simulate_input("Why?");
     b.cx.simulate_keystrokes("enter");
     b.wait(50);
@@ -2716,7 +2720,7 @@ fn organizing_groups_the_loose_notes_by_topic_in_one_undo_step(cx: &mut TestAppC
     let seen = organizing_with(&mut b, &[("Money", &["N1", "N3", "N5"]), ("People", &["N2", "N4"])]);
     let before = stored_rects(&b);
 
-    b.cx.simulate_keystrokes("cmd-shift-j");
+    b.cx.simulate_keystrokes("secondary-shift-j");
     b.wait(50);
 
     assert_eq!(*seen.lock().unwrap(), [["N1", "N2", "N3", "N4", "N5"]], "the framed note is not asked about");
@@ -2750,7 +2754,7 @@ fn organizing_groups_the_loose_notes_by_topic_in_one_undo_step(cx: &mut TestAppC
     let logged: Vec<String> = b.other.recent_activity(5).unwrap().into_iter().map(|a| a.summary).collect();
     assert_eq!(logged, ["Organized 5 notes into 2 topics"]);
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(stored_rects(&b), before);
     assert_eq!(b.titles().len(), 7);
     assert!(loose.iter().chain([&kept, &fixed]).all(|id| b.other.node(id).unwrap().is_some()));
@@ -2763,7 +2767,7 @@ fn a_reply_with_unknown_ids_and_a_one_note_topic_is_cleaned(cx: &mut TestAppCont
     });
     organizing_with(&mut b, &[("Money", &["N1", "N2", "N9"]), ("Alone", &["N3"])]);
     let before = stored_rects(&b);
-    b.cx.simulate_keystrokes("cmd-shift-j");
+    b.cx.simulate_keystrokes("secondary-shift-j");
     b.wait(50);
 
     let graph = b.other.graph().unwrap();
@@ -2783,7 +2787,7 @@ fn only_the_selected_loose_notes_are_organized(cx: &mut TestAppContext) {
     let seen = organizing_with(&mut b, &[("Some", &["N1", "N2"])]);
     let chosen = [loose[0].clone(), loose[1].clone(), loose[2].clone(), kept];
     b.canvas.update(b.cx, |c, _| c.selection = chosen.into_iter().collect());
-    b.cx.simulate_keystrokes("cmd-shift-j");
+    b.cx.simulate_keystrokes("secondary-shift-j");
     b.wait(50);
     assert_eq!(*seen.lock().unwrap(), [["N1", "N2", "N3"]]);
 }
@@ -2797,7 +2801,7 @@ fn fewer_than_three_loose_notes_say_so_and_ask_nothing(cx: &mut TestAppContext) 
         }
     });
     let seen = organizing_with(&mut b, &[("Never", &["N1", "N2"])]);
-    b.cx.simulate_keystrokes("cmd-shift-j");
+    b.cx.simulate_keystrokes("secondary-shift-j");
     b.wait(50);
     assert!(seen.lock().unwrap().is_empty());
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Failed(m) if m == "Nothing loose to organize")));
@@ -2810,7 +2814,7 @@ fn a_failed_organize_shows_claudes_error(cx: &mut TestAppContext) {
         loose_and_framed(s);
     });
     b.canvas.update(b.cx, |c, _| c.organizer = Arc::new(|_| Err(anyhow::anyhow!("Claude found no topics"))));
-    b.cx.simulate_keystrokes("cmd-shift-j");
+    b.cx.simulate_keystrokes("secondary-shift-j");
     b.wait(50);
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(&c.thinking, Thinking::Failed(m) if m == "Claude found no topics")));
     assert_eq!(b.titles().len(), 7);
@@ -2832,7 +2836,7 @@ fn the_ask_field_offers_organizing_only_with_three_loose_notes_in_scope(cx: &mut
         b.canvas.update(b.cx, |c, _| c.selection = chosen.into_iter().collect());
     };
     select(&mut b, vec![loose[0].clone(), loose[1].clone(), kept.clone()]);
-    b.cx.simulate_keystrokes("cmd-j");
+    b.cx.simulate_keystrokes("secondary-j");
     assert!(!b.canvas.read_with(b.cx, |c, _| c.can_organize()), "two loose notes and a framed one");
     b.click(organize_row(), NONE);
     b.wait(50);
@@ -2841,7 +2845,7 @@ fn the_ask_field_offers_organizing_only_with_three_loose_notes_in_scope(cx: &mut
     b.cx.simulate_keystrokes("escape");
 
     select(&mut b, loose[..3].to_vec());
-    b.cx.simulate_keystrokes("cmd-j");
+    b.cx.simulate_keystrokes("secondary-j");
     assert!(b.canvas.read_with(b.cx, |c, _| c.can_organize()));
     b.click(organize_row(), NONE);
     b.wait(50);
@@ -2855,7 +2859,7 @@ fn cmd_shift_j_inside_the_ask_field_organizes_and_closes_it(cx: &mut TestAppCont
         loose_and_framed(s);
     });
     let seen = organizing_with(&mut b, &[("Money", &["N1", "N2"])]);
-    b.cx.simulate_keystrokes("cmd-a cmd-j cmd-shift-j");
+    b.cx.simulate_keystrokes("secondary-a secondary-j secondary-shift-j");
     b.wait(50);
     assert_eq!(seen.lock().unwrap().len(), 1);
     assert!(is_idle(&mut b));
@@ -2913,12 +2917,12 @@ fn a_note_claude_adds_appears_fresh_and_undoes_after_the_users_own_change(cx: &m
     assert_eq!(freshness(&mut b, &made), 1.0);
     assert!(b.canvas.read_with(b.cx, |c, _| c.activity_unseen));
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(b.titles(), ["B"], "the first undo takes back what Claude did");
-    b.cx.simulate_keystrokes("cmd-shift-z");
+    b.cx.simulate_keystrokes("secondary-shift-z");
     assert_eq!(b.titles(), ["B", "From Claude"]);
     assert_eq!(b.other.node(&made).unwrap().unwrap().origin, Origin::Claude);
-    b.cx.simulate_keystrokes("cmd-z cmd-z");
+    b.cx.simulate_keystrokes("secondary-z secondary-z");
     assert_eq!(b.titles(), ["A", "B"], "the second takes back the user's delete");
 }
 
@@ -2932,7 +2936,7 @@ fn what_claude_did_before_the_app_opened_is_listed_but_not_undone(cx: &mut TestA
     b.other.set_rect(&old.clone().unwrap(), Rect { x: 100., y: 500., w: 280., h: 180. }).unwrap();
     b.wait(450);
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(b.titles(), ["A", "B", "Old"]);
     assert_eq!(freshness(&mut b, &old.unwrap()), 0.0);
     assert!(!b.canvas.read_with(b.cx, |c, _| c.activity_unseen));
@@ -2965,9 +2969,9 @@ fn an_answer_is_logged_once_and_is_still_one_undo_step(cx: &mut TestAppContext) 
     assert_eq!(freshness(&mut b, &answer), 0.0, "the user watched it arrive");
     assert!(!b.canvas.read_with(b.cx, |c, _| c.activity_unseen));
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(b.titles(), ["A", "B"]);
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(b.other.node(&a).unwrap().unwrap().rect.x, 100., "the next undo is the drag, not the answer again");
 }
 
@@ -3174,12 +3178,12 @@ fn undoing_a_placement_puts_the_item_back_in_the_inbox(cx: &mut TestAppContext) 
     b.canvas.update_in(b.cx, |c, window, cx| c.place_inbox_item(&item, None, window, cx));
     assert_eq!(shown_titles(&mut b), ["A", "B", "Later"]);
 
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(shown_titles(&mut b), ["A", "B"]);
     assert_eq!(inbox_titles(&mut b), ["Later"]);
     assert!(b.other.node(&item).unwrap().unwrap().board.is_inbox());
 
-    b.cx.simulate_keystrokes("cmd-shift-z");
+    b.cx.simulate_keystrokes("secondary-shift-z");
     assert_eq!(shown_titles(&mut b), ["A", "B", "Later"]);
     assert!(inbox_titles(&mut b).is_empty());
 }
@@ -3206,14 +3210,14 @@ fn cmd_i_toggles_the_inbox_and_it_shares_the_popover_slot(cx: &mut TestAppContex
     let mut b = open(cx, two_notes_only);
     let is_open = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Inbox));
 
-    b.cx.simulate_keystrokes("cmd-i");
+    b.cx.simulate_keystrokes("secondary-i");
     assert!(is_open(&mut b));
     b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
     assert!(!is_open(&mut b), "one popover at a time");
-    b.cx.simulate_keystrokes("cmd-i");
+    b.cx.simulate_keystrokes("secondary-i");
     b.cx.simulate_keystrokes("escape");
     assert!(!is_open(&mut b));
-    b.cx.simulate_keystrokes("cmd-i");
+    b.cx.simulate_keystrokes("secondary-i");
     b.click(at(900., 600.), NONE);
     assert!(!is_open(&mut b), "a press on the canvas closes it");
 }
@@ -3225,7 +3229,7 @@ fn a_search_hit_in_the_inbox_opens_the_inbox_instead_of_switching_board(cx: &mut
     let item = to_inbox(&b, "Zebra later");
     b.wait(450);
 
-    b.cx.simulate_keystrokes("cmd-k");
+    b.cx.simulate_keystrokes("secondary-k");
     b.cx.simulate_input("zebra");
     let elsewhere = b.canvas.read_with(b.cx, |c, _| c.palette.as_ref().unwrap().rows[0].elsewhere.clone());
     assert_eq!(elsewhere.as_deref(), Some("Inbox"));
@@ -3464,9 +3468,9 @@ fn option_command_left_lines_up_left_edges_as_one_undo_step(cx: &mut TestAppCont
     });
     let (a, c) = ids.unwrap();
     b.canvas.update(b.cx, |canvas, _| canvas.selection = BTreeSet::from([a.clone(), c.clone()]));
-    b.cx.simulate_keystrokes("alt-cmd-left");
+    b.cx.simulate_keystrokes("alt-secondary-left");
     assert_eq!(rect_of(&b, &c).x, rect_of(&b, &a).x);
-    b.cx.simulate_keystrokes("cmd-z");
+    b.cx.simulate_keystrokes("secondary-z");
     assert_eq!(rect_of(&b, &c).x, 500.);
 }
 
@@ -3482,7 +3486,7 @@ fn aligning_a_group_takes_its_cards_with_it(cx: &mut TestAppContext) {
     let (inside, group, lone) = ids.unwrap();
     b.canvas.update(b.cx, |canvas, _| canvas.selection = BTreeSet::from([group.clone(), lone.clone(), inside.clone()]));
     assert_eq!(b.canvas.read_with(b.cx, |canvas, _| canvas.arrange_count()), 2, "the card in the selected group is not a unit of its own");
-    b.cx.simulate_keystrokes("alt-cmd-up");
+    b.cx.simulate_keystrokes("alt-secondary-up");
     assert_eq!(rect_of(&b, &group).y, 0.);
     assert_eq!(rect_of(&b, &inside).y, 40., "it kept its place in the frame");
 }

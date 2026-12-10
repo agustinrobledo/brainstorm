@@ -236,9 +236,32 @@ fn system_accent() -> Option<i64> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The accent color chosen in Windows' Personalization settings, as the
+/// accent above that stands in for it.
+#[cfg(target_os = "windows")]
+fn system_accent() -> Option<i64> {
+    let dwm = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\DWM").ok()?;
+    Some(nearest_accent(dwm.get_u32("AccentColor").ok()?))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn system_accent() -> Option<i64> {
     None
+}
+
+/// The preference value of the accent whose light color is nearest to
+/// `abgr`, a Windows color (0xAABBGGRR), so its designed light, dark and on
+/// colors stand in for it. "Redmean" weighs the channels as the eye does.
+#[cfg(any(target_os = "windows", test))]
+fn nearest_accent(abgr: u32) -> i64 {
+    let [r, g, b] = [abgr, abgr >> 8, abgr >> 16].map(|c| (c & 0xff) as f32);
+    let distance = |rgb: u32| {
+        let [r2, g2, b2] = [rgb >> 16, rgb >> 8, rgb].map(|c| (c & 0xff) as f32);
+        let mean = (r + r2) / 2.;
+        (2. + mean / 256.) * (r - r2).powi(2) + 4. * (g - g2).powi(2) + (2. + (255. - mean) / 256.) * (b - b2).powi(2)
+    };
+    let (value, _) = ACCENTS.iter().min_by(|(_, a), (_, b)| distance(a.light).total_cmp(&distance(b.light))).unwrap();
+    *value
 }
 
 fn dark(accent: Accent) -> Colors {
@@ -478,14 +501,15 @@ fn apply(cx: &mut App) {
 }
 
 /// Loads every .otf/.ttf in the first font folder found: the app bundle's
-/// `Resources/fonts`, then this crate's `assets/fonts` for dev builds.
+/// `Resources/fonts`, then the `fonts` folder beside the exe that the Windows
+/// install has, then this crate's `assets/fonts` for dev builds.
 /// Returns whether Timeless Grotesk is now available.
 fn load_fonts(cx: &mut App) -> bool {
-    let bundled = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/fonts")));
+    let exe_dir = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
+    let bundled = exe_dir.as_ref().and_then(|dir| Some(dir.parent()?.join("Resources/fonts")));
+    let installed = exe_dir.map(|dir| dir.join("fonts"));
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
-    let Some(dir) = bundled.into_iter().chain([dev]).find(|d| d.is_dir()) else {
+    let Some(dir) = bundled.into_iter().chain(installed).chain([dev]).find(|d| d.is_dir()) else {
         return false;
     };
     let fonts: Vec<Cow<'static, [u8]>> = std::fs::read_dir(&dir)
@@ -615,5 +639,21 @@ mod tests {
         assert_eq!(light(Some(42)), (hex(0x007aff), hex(0xffffff)), "unknown values fall back to blue");
         let dark = colors_for(ThemeMode::Dark, Backdrop::DEFAULT, Accent::from_preference(Some(6)));
         assert_eq!(dark.color_1, hex(0xff375f));
+    }
+
+    #[test]
+    fn a_windows_accent_takes_the_nearest_designed_accent() {
+        // Windows' own swatches, as the registry stores them: 0xAABBGGRR.
+        let swatches = [
+            0xffd47800, // blue, the default
+            0xff2311e8, // red
+            0xff008cff, // orange
+            0xff00b9ff, // gold
+            0xff107c10, // green
+            0xff981788, // purple
+            0xff8c00e3, // pink
+            0xff767676, // gray
+        ];
+        assert_eq!(swatches.map(nearest_accent), [4, 0, 1, 2, 3, 5, 6, -1]);
     }
 }

@@ -22,6 +22,7 @@ use crate::bottom_bar::{self, Popovers};
 use crate::align::{self, Align, Axis};
 use crate::arrange;
 use crate::think::{self, Ask, Organize, Organizer, Question, Source, Thinker, Thought, Topic};
+use crate::keys::binding;
 use crate::top_bar;
 use crate::zen::{self, Exit, Zen};
 use crate::style::{self, Typography as _, len, space, text};
@@ -33,7 +34,7 @@ use brain_core::{
 };
 use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, PathPromptOptions, PinchEvent, Pixels, PlatformInput, Point, Render, ScrollEvent, Styled as _,
     Task, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
@@ -154,42 +155,44 @@ pub enum Popover {
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("backspace", DeleteSelected, Some(CONTEXT)),
-        KeyBinding::new("delete", DeleteSelected, Some(CONTEXT)),
-        KeyBinding::new("enter", EditSelected, Some(CONTEXT)),
-        KeyBinding::new("escape", Escape, Some(CONTEXT)),
-        KeyBinding::new("cmd-l", ConnectSelected, Some(CONTEXT)),
-        KeyBinding::new("cmd-g", GroupSelected, Some(CONTEXT)),
-        KeyBinding::new("cmd-j", ThinkAboutSelection, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-j", OrganizeByTopic, Some(CONTEXT)),
-        KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
-        KeyBinding::new("cmd-n", NewNote, Some(CONTEXT)),
-        KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
-        KeyBinding::new("cmd-=", ZoomIn, Some(CONTEXT)),
-        KeyBinding::new("cmd--", ZoomOut, Some(CONTEXT)),
-        KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
-        KeyBinding::new("cmd-i", ToggleInbox, Some(CONTEXT)),
-        KeyBinding::new("cmd-/", ToggleShortcuts, Some(CONTEXT)),
-        KeyBinding::new("cmd-,", ToggleSettings, Some(CONTEXT)),
-        KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
-        KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
-        KeyBinding::new("alt-cmd-left", AlignSelection(Align::Left), Some(CONTEXT)),
-        KeyBinding::new("alt-cmd-right", AlignSelection(Align::Right), Some(CONTEXT)),
-        KeyBinding::new("alt-cmd-up", AlignSelection(Align::Top), Some(CONTEXT)),
-        KeyBinding::new("alt-cmd-down", AlignSelection(Align::Bottom), Some(CONTEXT)),
-        KeyBinding::new("alt-left", PreviousView, Some(CONTEXT)),
-        KeyBinding::new("alt-right", NextView, Some(CONTEXT)),
+        binding("backspace", DeleteSelected, Some(CONTEXT), cx),
+        binding("delete", DeleteSelected, Some(CONTEXT), cx),
+        binding("enter", EditSelected, Some(CONTEXT), cx),
+        binding("escape", Escape, Some(CONTEXT), cx),
+        binding("secondary-l", ConnectSelected, Some(CONTEXT), cx),
+        binding("secondary-g", GroupSelected, Some(CONTEXT), cx),
+        binding("secondary-j", ThinkAboutSelection, Some(CONTEXT), cx),
+        binding("secondary-shift-j", OrganizeByTopic, Some(CONTEXT), cx),
+        binding("secondary-v", Paste, Some(CONTEXT), cx),
+        binding("secondary-n", NewNote, Some(CONTEXT), cx),
+        binding("secondary-0", FitAll, Some(CONTEXT), cx),
+        binding("secondary-=", ZoomIn, Some(CONTEXT), cx),
+        binding("secondary--", ZoomOut, Some(CONTEXT), cx),
+        binding("secondary-k", TogglePalette, Some(CONTEXT), cx),
+        binding("secondary-i", ToggleInbox, Some(CONTEXT), cx),
+        binding("secondary-/", ToggleShortcuts, Some(CONTEXT), cx),
+        binding("secondary-,", ToggleSettings, Some(CONTEXT), cx),
+        binding("secondary-a", SelectAll, Some(CONTEXT), cx),
+        binding("secondary-z", Undo, Some(CONTEXT), cx),
+        binding("secondary-shift-z", Redo, Some(CONTEXT), cx),
+        binding("alt-secondary-left", AlignSelection(Align::Left), Some(CONTEXT), cx),
+        binding("alt-secondary-right", AlignSelection(Align::Right), Some(CONTEXT), cx),
+        binding("alt-secondary-up", AlignSelection(Align::Top), Some(CONTEXT), cx),
+        binding("alt-secondary-down", AlignSelection(Align::Bottom), Some(CONTEXT), cx),
+        binding("alt-left", PreviousView, Some(CONTEXT), cx),
+        binding("alt-right", NextView, Some(CONTEXT), cx),
     ]);
-    let boards = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
-    cx.bind_keys(boards.into_iter().enumerate().map(|(ix, keys)| KeyBinding::new(keys, SwitchBoard(ix), Some(CONTEXT))));
+    let boards = ["secondary-1", "secondary-2", "secondary-3", "secondary-4", "secondary-5", "secondary-6", "secondary-7", "secondary-8", "secondary-9"];
+    let boards: Vec<_> = boards.into_iter().enumerate().map(|(ix, keys)| binding(keys, SwitchBoard(ix), Some(CONTEXT), cx)).collect();
+    cx.bind_keys(boards);
     let go = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
     // ⌃⌥ and not ⌥⇧ saves: see views.rs.
     let save = ["ctrl-alt-1", "ctrl-alt-2", "ctrl-alt-3", "ctrl-alt-4", "ctrl-alt-5", "ctrl-alt-6", "ctrl-alt-7", "ctrl-alt-8", "ctrl-alt-9"];
     let slots = (1..=VIEW_SLOTS).zip(go).zip(save);
-    cx.bind_keys(slots.flat_map(|((slot, go), save)| {
-        [KeyBinding::new(go, GoToView(slot), Some(CONTEXT)), KeyBinding::new(save, SaveView(slot), Some(CONTEXT))]
-    }));
+    let slots: Vec<_> = slots
+        .flat_map(|((slot, go), save)| [binding(go, GoToView(slot), Some(CONTEXT), cx), binding(save, SaveView(slot), Some(CONTEXT), cx)])
+        .collect();
+    cx.bind_keys(slots);
 }
 
 pub struct Canvas {
@@ -242,6 +245,9 @@ pub struct Canvas {
     interaction: Interaction,
     hovered: Option<NodeId>,
     space_held: bool,
+    /// Set by a press on the title bar's own surface on Windows, which must
+    /// reach the system unhandled to move the window: the canvas skips it.
+    pub press_on_title_bar: bool,
     editing: Option<Editor>,
     /// Not `Closed` only while `editing` is a note's editor.
     zen: Zen,
@@ -361,6 +367,7 @@ impl Canvas {
             interaction: Interaction::Idle,
             hovered: None,
             space_held: false,
+            press_on_title_bar: false,
             editing: None,
             zen: Zen::Closed,
             palette: None,
@@ -2158,6 +2165,9 @@ impl Canvas {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.press_on_title_bar) {
+            return;
+        }
         self.popover = None;
         self.arrange_open = false;
         self.finish_renaming_view(window, cx);
@@ -2242,7 +2252,7 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.modifiers.platform {
+        if event.modifiers.secondary(cx) {
             if self.missing.contains(&id) {
                 return self.locate_file(&id, window, cx);
             }
@@ -2408,7 +2418,7 @@ impl Canvas {
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.end_trip(cx);
         let delta = event.delta.pixel_delta(window.line_height());
-        if event.modifiers.platform {
+        if event.modifiers.secondary(cx) {
             self.camera.zoom_around(event.position, (f32::from(delta.y) * 0.005).exp());
         } else {
             self.camera.pan(delta);
@@ -3027,7 +3037,7 @@ impl Render for Canvas {
                         .justify_center()
                         .text_style(text::S)
                         .text_color(c.ink)
-                        .child("Double-click anywhere to write a note, or paste a link with ⌘V"),
+                        .child(format!("Double-click anywhere to write a note, or paste a link with {}", crate::keys::label("⌘V"))),
                 )
             })
             .children(page)

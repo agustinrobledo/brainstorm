@@ -4,10 +4,11 @@
 //! touches GPUI.
 
 use anyhow::{Context, Result, bail};
+use brain_core::process::command;
 use serde::Deserialize;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 
 pub const MAX_THOUGHTS: usize = 3;
@@ -255,7 +256,8 @@ pub fn binary() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("BRAIN_CLAUDE") {
         return Some(p.into());
     }
-    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/claude"));
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(|h| PathBuf::from(h).join(format!(".local/bin/claude{}", std::env::consts::EXE_SUFFIX)));
     home.into_iter()
         .chain(CANDIDATES.iter().map(PathBuf::from))
         .find(|p| p.exists())
@@ -263,9 +265,21 @@ pub fn binary() -> Option<PathBuf> {
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
-    let output = Command::new("which").arg(name).output().ok()?;
+    let output = command(if cfg!(windows) { "where" } else { "which" }).arg(name).output().ok()?;
     let found = String::from_utf8(output.stdout).ok()?;
-    output.status.success().then(|| PathBuf::from(found.trim()))
+    if !output.status.success() {
+        return None;
+    }
+    if cfg!(windows) { startable(&found) } else { Some(PathBuf::from(found.trim())) }
+}
+
+/// The first path in `where`'s listing that Windows can start. An npm install
+/// lists an extensionless shell script before its `claude.cmd`.
+fn startable(listing: &str) -> Option<PathBuf> {
+    listing
+        .lines()
+        .map(|line| PathBuf::from(line.trim()))
+        .find(|path| path.extension().is_some_and(|ext| ["exe", "cmd", "bat"].iter().any(|e| ext.eq_ignore_ascii_case(e))))
 }
 
 pub fn claude(ask: &Ask) -> Result<Vec<Thought>> {
@@ -290,7 +304,7 @@ fn run(binary: &Path, ask: &Ask) -> Result<Vec<Thought>> {
 
 /// Runs `claude -p` over `input` and hands its stdout to `parse`.
 fn exec<T>(binary: &Path, schema: &str, input: String, parse: impl Fn(&str) -> Result<T>) -> Result<T> {
-    let mut child = Command::new(binary)
+    let mut child = command(binary)
         .args(["-p", "--tools", "", "--strict-mcp-config", "--no-session-persistence"])
         .args(["--output-format", "json", "--json-schema", schema])
         .current_dir(std::env::temp_dir())
@@ -321,7 +335,6 @@ fn exec<T>(binary: &Path, schema: &str, input: String, parse: impl Fn(&str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
 
     fn ask() -> Ask {
         Ask {
@@ -425,7 +438,9 @@ mod tests {
         assert_eq!(edge_label(&unbroken), format!("{}…", "a".repeat(32)));
     }
 
+    #[cfg(unix)]
     fn script(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("claude");
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -433,6 +448,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn run_sends_the_prompt_on_stdin_and_reads_the_notes_from_stdout() {
         let dir = tempfile::tempdir().unwrap();
         let fake = script(
@@ -444,10 +460,19 @@ echo '{"is_error":false,"structured_output":{"notes":[{"title":"T","body":"B"}]}
     }
 
     #[test]
+    #[cfg(unix)]
     fn run_reports_the_first_line_of_stderr_when_claude_exits_badly() {
         let dir = tempfile::tempdir().unwrap();
         let fake = script(dir.path(), "cat >/dev/null; printf '\\nnot logged in\\nmore\\n' >&2; exit 1");
         assert_eq!(run(&fake, &ask()).unwrap_err().to_string(), "Claude failed: not logged in");
+    }
+
+    #[test]
+    fn where_listings_give_the_first_path_windows_can_start() {
+        let npm = "C:\\Users\\me\\AppData\\Roaming\\npm\\claude\r\nC:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd\r\n";
+        assert_eq!(startable(npm), Some(PathBuf::from(r"C:\Users\me\AppData\Roaming\npm\claude.cmd")));
+        assert_eq!(startable("C:\\Users\\me\\.local\\bin\\claude.EXE\r\n"), Some(PathBuf::from(r"C:\Users\me\.local\bin\claude.EXE")));
+        assert_eq!(startable("C:\\npm\\claude\r\n"), None);
     }
 
     #[test]
@@ -509,6 +534,7 @@ echo '{"is_error":false,"structured_output":{"notes":[{"title":"T","body":"B"}]}
     }
 
     #[test]
+    #[cfg(unix)]
     fn exec_sends_the_organize_prompt_and_reads_the_topics() {
         let dir = tempfile::tempdir().unwrap();
         let fake = script(

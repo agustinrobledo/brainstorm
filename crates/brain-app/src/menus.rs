@@ -10,8 +10,9 @@ use crate::canvas::{
     ThinkAboutSelection, ToggleActivity, ToggleInbox, ToggleMinimap, TogglePalette, ToggleSettings, ToggleShortcuts, ToggleTrash,
     ToggleViews, ZoomIn, ZoomOut,
 };
+use crate::keys::binding;
 use brain_core::VIEW_SLOTS;
-use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use gpui::{App, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 actions!(app, [Quit, Hide, HideOthers, ShowAll, QuickCapture, MinimizeWindow, ZoomWindow]);
@@ -31,13 +32,15 @@ pub struct Live {
 /// Binds the app-wide keys and handles the app-wide actions.
 pub fn install(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("alt-cmd-h", HideOthers, None),
-        KeyBinding::new("cmd-m", MinimizeWindow, None),
+        binding("secondary-q", Quit, None, cx),
+        binding("secondary-m", MinimizeWindow, None, cx),
         // Taken system-wide by the global hotkey, so this one only labels the menu item.
-        KeyBinding::new("ctrl-alt-space", QuickCapture, None),
+        binding("ctrl-alt-space", QuickCapture, None, cx),
     ]);
+    // Hiding is macOS's: Windows has no app to hide, and GPUI there panics on
+    // hiding the others.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([binding("secondary-h", Hide, None, cx), binding("alt-secondary-h", HideOthers, None, cx)]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());

@@ -3,13 +3,13 @@
 //! drawn by headless Chrome from an HTML page of the cards.
 
 use crate::capture::chrome;
+use crate::process::command;
 use crate::{Edge, Graph, Node, NodeId, NodeKind, Rect, Shot, wiki_links};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The part of `graph` that `chosen` names, with everything a chosen group
 /// frames and the edges between what is in. Nothing chosen is all of it.
@@ -305,9 +305,14 @@ fn escape(text: &str) -> String {
 
 fn file_url(path: &Path) -> String {
     let mut url = String::from("file://");
-    for b in path.to_string_lossy().bytes() {
+    let path = path.to_string_lossy();
+    // `C:\Users\me` is `file:///C:/Users/me`.
+    #[cfg(windows)]
+    let path = format!("/{}", path.replace('\\', "/"));
+    for b in path.bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => url.push(b as char),
+            b':' if cfg!(windows) => url.push(':'),
             _ => {
                 let _ = write!(url, "%{b:02X}");
             }
@@ -460,7 +465,7 @@ pub fn to_picture(graph: &Graph, out: &Path, kind: Picture) -> Result<()> {
         Picture::Png => "board.png",
         Picture::Pdf => "board.pdf",
     });
-    let mut chrome = Command::new(chrome()?);
+    let mut chrome = command(chrome()?);
     chrome
         .args(["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check", "--allow-file-access-from-files"])
         .arg(format!("--user-data-dir={}", work.join("profile").display()))

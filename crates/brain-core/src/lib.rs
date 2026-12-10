@@ -1,5 +1,6 @@
 mod capture;
 pub mod export;
+pub mod process;
 mod store;
 #[cfg(test)]
 mod test_support;

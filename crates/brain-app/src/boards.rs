@@ -33,8 +33,8 @@ impl Menu {
     }
 }
 
-/// XXS after the separator that follows the traffic lights.
-const LEFT: f32 = top_bar::SEPARATOR_LEFT + 1. + space::XXS;
+/// Under the switcher.
+const LEFT: f32 = top_bar::SWITCHER_LEFT;
 const MAX_WIDTH: f32 = 220.;
 
 fn board_name(canvas: &Canvas) -> String {

@@ -180,9 +180,56 @@ fn display_under_pointer(cx: &App) -> Option<std::rc::Rc<dyn gpui::PlatformDispl
     cx.displays().into_iter().find(|d| u64::from(d.id()) == u64::from(id))
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The display the pointer is on. gpui-pre-windows names a display by its
+/// monitor handle, so the pointer's monitor is matched by that.
+#[cfg(target_os = "windows")]
+fn display_under_pointer(cx: &App) -> Option<std::rc::Rc<dyn gpui::PlatformDisplay>> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut at = POINT::default();
+    // SAFETY: GetCursorPos writes the pointer's position into `at`, and
+    // MonitorFromPoint only reads it.
+    let monitor = unsafe {
+        GetCursorPos(&mut at).ok()?;
+        MonitorFromPoint(at, MONITOR_DEFAULTTONULL)
+    };
+    if monitor.is_invalid() {
+        return None;
+    }
+    cx.displays().into_iter().find(|d| u64::from(d.id()) == monitor.0 as u64)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn display_under_pointer(_: &App) -> Option<std::rc::Rc<dyn gpui::PlatformDisplay>> {
     None
+}
+
+/// Asks Windows 11 to round the window's corners, as macOS rounds the
+/// panel's. Earlier Windows refuses, and the corners stay square.
+#[cfg(target_os = "windows")]
+fn round_corners(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let preference = DWMWCP_ROUND;
+    // SAFETY: the window is open, and the attribute is passed by pointer
+    // with its own size.
+    let rounded = unsafe {
+        DwmSetWindowAttribute(
+            HWND(handle.hwnd.get() as _),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const preference).cast(),
+            size_of_val(&preference) as u32,
+        )
+    };
+    rounded.ok();
 }
 
 /// The field and what follows a save.
@@ -200,6 +247,8 @@ impl CaptureView {
         // `Root` would paint the window opaque, and the surface's corners and
         // shadow need it clear; so the token lengths get their rem here instead.
         window.set_rem_size(px(style::BASE_REM));
+        #[cfg(target_os = "windows")]
+        round_corners(window);
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, MAX_LINES)
@@ -306,7 +355,7 @@ impl Render for CaptureView {
                 .child(icon(ICON_CHECK, c.neutral_10))
                 .child("Saved to inbox")
         } else {
-            let hint = |keys: &'static str, label: &'static str| format!("{keys} {label}");
+            let hint = |keys: &'static str, label: &'static str| format!("{} {label}", crate::keys::label(keys));
             div()
                 .flex()
                 .flex_col()

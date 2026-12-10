@@ -14,7 +14,7 @@ use crate::style::{
 use crate::zoomed::zoomed;
 use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
-    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     ObjectFit, PathPromptOptions, Pixels, Point, Render, StyledImage as _, Anchor, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, actions, anchored, deferred, div, img, point, prelude::FluentBuilder as _, px,
     svg,
@@ -83,8 +83,8 @@ const MENU_HEIGHT: f32 = MENU_ROWS * MENU_ROW + (MENU_ROWS - 1.0) * space::XXS +
 pub fn bind_keys(cx: &mut App) {
     let inside = Some("Blocks > Input");
     cx.bind_keys([
-        KeyBinding::new("cmd-shift-up", MoveBlockUp, inside),
-        KeyBinding::new("cmd-shift-down", MoveBlockDown, inside),
+        crate::keys::binding("secondary-shift-up", MoveBlockUp, inside, cx),
+        crate::keys::binding("secondary-shift-down", MoveBlockDown, inside, cx),
     ]);
 }
 

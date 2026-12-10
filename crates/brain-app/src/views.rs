@@ -7,6 +7,7 @@
 use crate::boards;
 use crate::camera::{Camera, World};
 use crate::canvas::Canvas;
+use crate::keys::label;
 use crate::style::{self, Colors, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
 use crate::toolbar::{MENU_PADDING, control, icon, menu_heading, row_icon, shortcut};
 use brain_core::{VIEW_SLOTS, View};
@@ -82,7 +83,7 @@ pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Co
                 .px(len(space::XS))
                 .pb(len(space::XS))
                 .text_color(c.neutral_7)
-                .child("Save where you're looking, then come back to it with ⌥ and its number."),
+                .child(format!("Save where you're looking, then come back to it with {} and its number.", label("⌥"))),
         );
     }
     for view in views {
@@ -152,7 +153,7 @@ pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Co
                 .text_style(text::XS)
                 .font_weight(weight::REGULAR)
                 .text_color(c.neutral_7)
-                .child("⌥← and ⌥→ step through them in order"),
+                .child(format!("{} and {} step through them in order", label("⌥←"), label("⌥→"))),
         )
     })
 }
