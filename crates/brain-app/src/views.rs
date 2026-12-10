@@ -8,7 +8,7 @@ use crate::boards;
 use crate::camera::{Camera, World};
 use crate::canvas::Canvas;
 use crate::style::{Colors, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
-use crate::toolbar::{control, icon, menu_heading, shortcut};
+use crate::toolbar::{control, icon, menu_heading, row_icon, shortcut};
 use brain_core::{VIEW_SLOTS, View};
 use gpui::{
     AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
@@ -111,12 +111,12 @@ pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Co
             canvas.start_renaming_view(slot, window, cx)
         })
         .p(len(space::XXS))
-        .child(icon(ICON_PENCIL_SIMPLE, c.neutral_7));
+        .child(row_icon(ICON_PENCIL_SIMPLE, c.neutral_7, c));
         let delete = control(("view-delete", slot as usize), c, cx, move |canvas, window, cx| {
             canvas.delete_view(slot, window, cx)
         })
         .p(len(space::XXS))
-        .child(icon(ICON_TRASH, c.neutral_7));
+        .child(row_icon(ICON_TRASH, c.neutral_7, c));
         list = list.child(
             boards::item(("view", slot as usize), c, cx, move |canvas, window, cx| canvas.go_to_view(slot, window, cx))
                 .py(len(space::XXS))
@@ -129,7 +129,7 @@ pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Co
     let save = match free_slot(views) {
         Some(_) => boards::item("view-save", c, cx, |canvas, window, cx| canvas.save_new_view(window, cx))
             .debug_selector(|| "view-save".into())
-            .child(icon(ICON_PLUS, c.neutral_10))
+            .child(row_icon(ICON_PLUS, c.neutral_10, c))
             .child(div().flex_1().child("Save this view"))
             .into_any_element(),
         None => div()

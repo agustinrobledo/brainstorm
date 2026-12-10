@@ -5,8 +5,8 @@ use crate::activity;
 use crate::boards;
 use crate::canvas::Canvas;
 use crate::inbox::{icon_of, title};
-use crate::style::{Colors, Typography as _, len, space, text};
-use crate::toolbar::{icon, menu_heading};
+use crate::style::{Colors, len, space};
+use crate::toolbar::{menu_heading, row_icon, row_note};
 use brain_core::{BACKUP_DAYS, TRASH_DAYS, Trashed};
 use gpui::{Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,16 +22,16 @@ pub fn list(items: &[Trashed], c: &Colors, cx: &mut Context<Canvas>) -> Div {
         list.children(items.iter().enumerate().map(|(ix, item)| {
             let id = item.node.id.clone();
             boards::item(("trash", ix), c, cx, move |canvas, window, cx| canvas.untrash(&id, window, cx))
-                .child(icon(icon_of(&item.node.kind), c.neutral_10))
+                .child(row_icon(icon_of(&item.node.kind), c.neutral_10, c))
                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(title(&item.node))))
                 // Deletion times are in seconds, the clock of `ago` in milliseconds.
-                .child(div().flex_none().ml(len(space::S)).text_style(text::XS).text_color(c.neutral_7).child(activity::ago(item.deleted_at * 1000, now)))
+                .child(row_note(activity::ago(item.deleted_at * 1000, now), c))
                 .into_any_element()
         }))
     };
     list.child(menu_heading("Backups", false, c)).child(
         boards::item("backups", c, cx, |canvas, _, cx| canvas.show_backups(cx))
             .child(div().flex_1().min_w_0().child(format!("A copy a day, the last {BACKUP_DAYS}")))
-            .child(div().flex_none().text_style(text::XS).text_color(c.neutral_7).child("Show in Finder")),
+            .child(row_note("Show in Finder", c)),
     )
 }

@@ -7,7 +7,7 @@
 use crate::blocks::{Block, BlockId, Caret, Command, Doc, Kind, Place, Row, SlashItem, Turn, link_matches, link_start, slash_matches};
 use crate::card_text::{self, CHECKBOX, CODE_PAD, Marker};
 use crate::node_view;
-use crate::toolbar::{MENU_WIDTH, menu_heading};
+use crate::toolbar::{MENU_ROW_GROUP, MENU_WIDTH, menu_heading, menu_row, menu_surface, on_row};
 use crate::style::{
     self, Colors, DRAG_OPACITY, DROP_LINE, ICON_DOTS_SIX_VERTICAL, ICON_X, TextStyle, Typography as _, len, space, text, weight,
 };
@@ -1197,13 +1197,14 @@ impl BlockEditor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let fill = c.neutral_3;
         let (block, trigger, highlighted) = (menu.block, menu.trigger, menu.highlighted);
         let groups: Vec<Option<&'static str>> = menu.choices.iter().map(Choice::group).collect();
         let rows = menu.choices.iter().cloned().enumerate().map(|(ix, choice)| {
             // A group's heading rides on its first row, so the scroll
             // container's children stay one per choice.
             let heading = groups[ix].filter(|g| ix == 0 || groups[ix - 1] != Some(*g));
+            let lit = ix == highlighted;
+            let edge = |on_accent: bool| if on_accent { style::transparent(c.on_color_1) } else { c.neutral_4 };
             let tile = div()
                 .flex_none()
                 .size(len(text::S.line))
@@ -1212,22 +1213,17 @@ impl BlockEditor {
                 .justify_center()
                 .rounded(len(c.radius.xs))
                 .border_1()
-                .border_color(c.neutral_4)
-                .bg(c.popup)
-                .child(svg().path(choice.icon()).size(len(text::XS.size)).text_color(c.neutral_8));
-            let row = div()
-                .id(("slash-row", ix))
+                .border_color(edge(lit))
+                .group_hover(MENU_ROW_GROUP, move |s| s.border_color(edge(true)))
+                .child(on_row(svg().path(choice.icon()).size(len(text::XS.size)), c.neutral_8, lit, c));
+            let row = menu_row(("slash-row", ix), lit, c)
                 .p(len(space::XS))
-                .rounded(len(c.radius.s))
                 .flex()
                 .items_center()
                 .gap(len(space::XS))
-                .cursor_pointer()
-                .when(ix == highlighted, |el| el.bg(fill))
-                .hover(move |el| el.bg(fill))
                 .child(tile)
                 .child(div().flex_1().min_w_0().truncate().child(choice.label()))
-                .child(div().flex_none().ml(len(space::S)).text_style(text::XS).text_color(c.neutral_7).child(choice.hint()))
+                .child(on_row(div().flex_none().ml(len(space::S)).text_style(text::XS), c.neutral_7, lit, c).child(choice.hint()))
                 .on_click(cx.listener(move |this, _, window, cx| this.pick(block, trigger, choice.clone(), window, cx)));
             div().flex_none().flex().flex_col().children(heading.map(|g| menu_heading(g, ix == 0, c))).child(row)
         });
@@ -1242,9 +1238,7 @@ impl BlockEditor {
             .flex_col()
             .gap(len(space::XXS))
             .p(len(space::XXS))
-            .rounded(len(c.radius.s))
-            .bg(c.popup)
-            .shadow(style::shadow_m(c))
+            .map(|el| menu_surface(el, c))
             .text_style(text::S)
             .text_color(c.neutral_10)
             // A press on the menu must not reach the canvas or take the keyboard from the block.

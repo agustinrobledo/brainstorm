@@ -118,9 +118,7 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .gap(len(space::XXS))
                 .p(len(space::XXS))
                 .overflow_hidden()
-                .rounded(len(c.radius.s))
-                .bg(c.popup)
-                .shadow(style::shadow_m(&c))
+                .map(|el| toolbar::menu_surface(el, &c))
                 .text_style(text::S)
                 .text_color(c.neutral_10)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -155,23 +153,19 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                 })
                 .children(rows.iter().enumerate().map(|(ix, row)| {
                     let id = row.node.id.clone();
-                    let fill = c.neutral_3;
+                    let lit = ix == highlighted;
                     let (detail, matches) = if row.snippet.is_empty() {
                         (subtitle(&row.node), Vec::new())
                     } else {
                         marked(&row.snippet)
                     };
-                    let strong = HighlightStyle { color: Some(c.neutral_10), font_weight: Some(weight::MEDIUM), ..Default::default() };
+                    // On the accent the matches stand out by weight alone.
+                    let strong = HighlightStyle { color: (!lit).then_some(c.neutral_10), font_weight: Some(weight::MEDIUM), ..Default::default() };
                     let detail = StyledText::new(detail).with_highlights(matches.into_iter().map(|r| (r, strong)));
-                    div()
-                        .id(("palette-row", ix))
+                    toolbar::menu_row(("palette-row", ix), lit, &c)
                         .p(len(space::XS))
-                        .rounded(len(c.radius.s))
                         .flex()
                         .flex_col()
-                        .cursor_pointer()
-                        .when(ix == highlighted, |el| el.bg(fill))
-                        .hover(move |el| el.bg(fill))
                         .on_click(cx.listener(move |canvas, _, window, cx| {
                             canvas.jump_to(&id, window, cx)
                         }))
@@ -181,16 +175,10 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                                 .gap(len(space::S))
                                 .child(div().flex_1().min_w_0().truncate().child(display_title(&row.node)))
                                 .children(row.elsewhere.as_ref().map(|board| {
-                                    div().flex_none().max_w(px(160.)).truncate().text_style(text::XS).text_color(c.neutral_6).child(board.clone())
+                                    toolbar::on_row(div().flex_none().max_w(px(160.)).truncate().text_style(text::XS), c.neutral_6, lit, &c).child(board.clone())
                                 })),
                         )
-                        .child(
-                            div()
-                                .text_style(text::XS)
-                                .truncate()
-                                .text_color(c.neutral_7)
-                                .child(detail),
-                        )
+                        .child(toolbar::on_row(div().text_style(text::XS).truncate(), c.neutral_7, lit, &c).child(detail))
                 })),
         )
 }
