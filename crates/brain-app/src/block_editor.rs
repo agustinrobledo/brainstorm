@@ -7,7 +7,7 @@
 use crate::blocks::{Block, BlockId, Caret, Command, Doc, Kind, Place, Row, SlashItem, Turn, link_matches, link_start, slash_matches};
 use crate::card_text::{self, CHECKBOX, CODE_PAD, Marker};
 use crate::node_view;
-use crate::toolbar::{Highlight, MENU_WIDTH, menu_heading, menu_row, menu_surface, on_row};
+use crate::toolbar::{Highlight, MENU_PADDING, MENU_WIDTH, menu_heading, menu_row, menu_surface, on_row};
 use crate::style::{
     self, Colors, DRAG_OPACITY, DROP_LINE, ICON_DOTS_SIX_VERTICAL, ICON_X, TextStyle, Typography as _, len, space, text, weight,
 };
@@ -1245,7 +1245,7 @@ impl BlockEditor {
             .flex()
             .flex_col()
             .gap(len(space::XXS))
-            .p(len(space::XXS))
+            .p(len(MENU_PADDING))
             .map(|el| menu_surface(el, c))
             .text_style(text::S)
             .text_color(c.neutral_10)

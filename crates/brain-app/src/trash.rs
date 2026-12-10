@@ -6,7 +6,7 @@ use crate::boards;
 use crate::canvas::Canvas;
 use crate::inbox::{icon_of, title};
 use crate::style::{Colors, len, space};
-use crate::toolbar::{menu_heading, row_icon, row_note};
+use crate::toolbar::{MENU_PADDING, menu_heading, row_icon, row_note};
 use brain_core::{BACKUP_DAYS, TRASH_DAYS, Trashed};
 use gpui::{Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The list inside its popover: one row per deleted node, newest first,
 /// which comes back where it was when pressed. Under it, the backups.
 pub fn list(items: &[Trashed], c: &Colors, cx: &mut Context<Canvas>) -> Div {
-    let list = div().flex().flex_col().p(len(space::XXS)).child(menu_heading("Trash", true, c));
+    let list = div().flex().flex_col().p(len(MENU_PADDING)).child(menu_heading("Trash", true, c));
     let list = if items.is_empty() {
         list.child(div().p(len(space::XS)).text_color(c.neutral_7).child(format!("Nothing deleted. Deleted things wait here {TRASH_DAYS} days.")))
     } else {

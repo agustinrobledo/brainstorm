@@ -355,7 +355,7 @@ fn arrange_menu(count: usize, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         Align::Bottom => Some("⌥⌘↓"),
         Align::CenterX | Align::Middle => None,
     };
-    let mut menu = div().flex().flex_col().p(len(space::XXS)).child(menu_heading("Align", true, c));
+    let mut menu = div().flex().flex_col().p(len(toolbar::MENU_PADDING)).child(menu_heading("Align", true, c));
     for (ix, how) in Align::ALL.into_iter().enumerate() {
         menu = menu.child(
             boards::item(("align", ix), c, cx, move |canvas, window, cx| canvas.align_selection(how, window, cx))

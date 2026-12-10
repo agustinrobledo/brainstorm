@@ -1,6 +1,6 @@
 use crate::canvas::{Canvas, Export};
 use crate::style::{self, Colors, ICON_ARROW_UP_RIGHT, ICON_CARET_DOWN, ICON_CHECK, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
-use crate::toolbar::{CONTROL_HEIGHT, Highlight, MENU_WIDTH, control, icon, menu_heading, menu_row, menu_surface, pressable, row_icon, shortcut};
+use crate::toolbar::{CONTROL_HEIGHT, Highlight, MENU_PADDING, MENU_WIDTH, control, icon, menu_heading, menu_row, menu_surface, pressable, row_icon, shortcut};
 use crate::top_bar;
 use brain_core::{BoardId, TRASH_DAYS};
 use gpui::{
@@ -178,7 +178,7 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .w(px(MENU_WIDTH))
                 .flex()
                 .flex_col()
-                .p(len(space::XXS))
+                .p(len(MENU_PADDING))
                 .map(|el| menu_surface(el, &c))
                 .text_style(text::S)
                 .text_color(c.neutral_10)
