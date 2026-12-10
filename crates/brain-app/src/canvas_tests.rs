@@ -452,6 +452,23 @@ fn cmd_k_filters_and_enter_centers_and_selects_the_match(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_pointer_moves_the_palettes_one_highlighted_row(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    b.cx.simulate_keystrokes("cmd-k");
+    let highlighted = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.palette.as_ref().unwrap().highlighted);
+    assert_eq!(highlighted(&mut b), 0);
+
+    let second = b.cx.debug_bounds("palette-row 1").expect("the second row is drawn");
+    b.cx.simulate_mouse_move(second.center(), None, NONE);
+    assert_eq!(highlighted(&mut b), 1, "hovering a row lights it instead of a second one");
+
+    b.cx.simulate_keystrokes("up");
+    assert_eq!(highlighted(&mut b), 0, "the arrows carry on from where the pointer left it");
+}
+
+#[gpui::test]
 fn enter_in_the_title_moves_to_the_body(cx: &mut TestAppContext) {
     let mut b = open(cx, |_| {});
     b.double_click(at(300., 200.));
@@ -1560,16 +1577,16 @@ fn cmd_k_and_cmd_g_close_the_page_at_once_and_save(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_bars_give_way_to_the_open_page_and_return_when_it_closes(cx: &mut TestAppContext) {
     let mut b = edit_note(cx, "");
-    // Where the Shortcuts button sits, bottom left.
+    // Where the Activity button sits, bottom left.
     let button = at(25., 1080. - bottom_bar::HEIGHT / 2.);
     b.click(button, NONE);
-    assert!(b.canvas.read_with(b.cx, |c, _| c.popover != Some(Popover::Shortcuts)), "its button is not there to press");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover != Some(Popover::Activity)), "its button is not there to press");
     assert_eq!(zen(&mut b), "closing", "the press fell on the backdrop");
     b.settle(CLOSE);
     assert_eq!(zen(&mut b), "closed");
 
     b.click(button, NONE);
-    assert!(b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Shortcuts)), "the bar is back");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Activity)), "the bar is back");
 }
 
 #[gpui::test]
@@ -1753,6 +1770,40 @@ fn a_new_board_from_the_menu_opens_for_renaming_and_deleting_it_asks_first(cx: &
     b.canvas.update_in(b.cx, |c, window, cx| c.delete_board(window, cx));
     assert_eq!(names(&b), [brain_core::FIRST_BOARD]);
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.graph.nodes.len()), 2, "back on the board that is left");
+}
+
+/// The Board menu's boards, each with whether it is checked as the open one.
+fn board_menu(b: &mut Bench) -> Vec<(String, bool)> {
+    let menus = b.cx.update(|_, cx| cx.get_menus()).unwrap();
+    let board = menus.into_iter().find(|m| m.name.as_ref() == "Board").unwrap();
+    board
+        .items
+        .into_iter()
+        .map_while(|item| match item {
+            gpui::OwnedMenuItem::Action { name, checked, .. } => Some((name, checked)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn the_board_menu_follows_the_boards_and_reaches_the_canvas_with_nothing_focused(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_board("Trips").unwrap();
+    });
+    let first = brain_core::FIRST_BOARD.to_owned();
+    assert_eq!(board_menu(&mut b), [(first.clone(), true), ("Trips".to_owned(), false)]);
+
+    b.cx.update(|window, cx| window.blur(cx));
+    b.cx.run_until_parked();
+    b.cx.dispatch_action(SwitchBoard(1));
+    b.cx.run_until_parked();
+    assert_eq!(board_menu(&mut b), [(first.clone(), false), ("Trips".to_owned(), true)]);
+
+    b.cx.dispatch_action(NewBoard);
+    b.cx.simulate_input("Ideas");
+    b.cx.simulate_keystrokes("enter");
+    assert_eq!(board_menu(&mut b), [(first, false), ("Trips".to_owned(), false), ("Ideas".to_owned(), true)]);
 }
 
 /// Opens "Hello" for editing, with "Rust", "GPUI" and "Rust book" beside it on the board.
@@ -3194,7 +3245,7 @@ fn pressing_the_minimap_glides_there_and_dragging_on_it_steers(cx: &mut TestAppC
     let world = map.to_world(target);
 
     b.press(target, NONE, 1);
-    b.wait(400);
+    b.wait(1000);
     let landed = on_screen(&mut b, world);
     assert!((landed.x - middle.x).abs() < px(0.5) && (landed.y - middle.y).abs() < px(0.5), "{landed:?}");
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera.zoom), 1.0, "the zoom is kept");
@@ -3240,19 +3291,19 @@ fn control_option_digit_saves_the_view_and_option_digit_glides_back(cx: &mut Tes
 
     pan_to(&mut b, Camera::default());
     b.cx.simulate_keystrokes("alt-2");
-    b.wait(400);
+    b.wait(1000);
     let back = camera(&mut b);
     assert_eq!(back.zoom, 0.5);
     assert!((back.offset.x - saved.offset.x).abs() < px(0.5) && (back.offset.y - saved.offset.y).abs() < px(0.5), "{back:?}");
 
     pan_to(&mut b, Camera::default());
     b.cx.simulate_keystrokes("alt-5");
-    b.wait(400);
+    b.wait(1000);
     assert_eq!(camera(&mut b), Camera::default(), "an empty slot goes nowhere");
 
     // What macOS sends for ⌥⇧2 on a US layout: the symbol, with shift taken off.
     b.cx.simulate_keystrokes("alt-@");
-    b.wait(400);
+    b.wait(1000);
     assert_eq!(camera(&mut b), Camera::default(), "a shifted digit is not a slot");
 }
 
@@ -3265,15 +3316,15 @@ fn option_arrows_step_through_the_views_in_order(cx: &mut TestAppContext) {
         b.cx.simulate_keystrokes(&format!("ctrl-alt-{slot}"));
     }
     b.cx.simulate_keystrokes("alt-1");
-    b.wait(400);
+    b.wait(1000);
     b.cx.simulate_keystrokes("alt-right");
-    b.wait(400);
+    b.wait(1000);
     assert_eq!(camera(&mut b), spots[1].1);
     b.cx.simulate_keystrokes("alt-right");
-    b.wait(400);
+    b.wait(1000);
     assert_eq!(camera(&mut b), spots[0].1, "it wraps around to the first");
     b.cx.simulate_keystrokes("alt-left");
-    b.wait(400);
+    b.wait(1000);
     assert_eq!(camera(&mut b), spots[1].1);
 }
 

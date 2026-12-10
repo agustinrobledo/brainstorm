@@ -6,7 +6,7 @@ use crate::boards;
 use crate::canvas::Canvas;
 use crate::node_view::host_of;
 use crate::style::{self, Colors, ICON_FILE, ICON_IMAGE, ICON_LINK, ICON_TEXT_T, Typography as _, len, space, text};
-use crate::toolbar::{icon, menu_heading};
+use crate::toolbar::{MENU_PADDING, menu_heading, row_icon, row_note};
 use brain_core::{Node, NodeId, NodeKind};
 use gpui::{
     AppContext as _, Context, Div, IntoElement, ParentElement as _, Render, SharedString,
@@ -29,7 +29,7 @@ impl Render for Ghost {
             .max_w(len(MAX_GHOST))
             .px(len(space::XS))
             .py(len(space::XXS))
-            .rounded(len(c.radius.s))
+            .rounded(len(style::RADII.s))
             .bg(c.popup)
             .shadow(style::shadow_m(&c))
             .font_family(cx.theme().font_family.clone())
@@ -73,7 +73,7 @@ pub fn icon_of(kind: &NodeKind) -> &'static str {
 /// The list inside its popover: one row per item, which lands on the open
 /// board when pressed and wherever it is dropped when dragged.
 pub fn list(items: &[Node], c: &Colors, cx: &mut Context<Canvas>) -> Div {
-    let list = div().flex().flex_col().p(len(space::XXS)).child(menu_heading("Inbox", true, c));
+    let list = div().flex().flex_col().p(len(MENU_PADDING)).child(menu_heading("Inbox", true, c));
     if items.is_empty() {
         return list.child(
             div().p(len(space::XS)).text_color(c.neutral_7).child("Nothing waiting. Quick capture and Claude can drop things here."),
@@ -85,10 +85,10 @@ pub fn list(items: &[Node], c: &Colors, cx: &mut Context<Canvas>) -> Div {
         let (press, drag) = (id.clone(), label.clone());
         boards::item(("inbox", ix), c, cx, move |canvas, window, cx| canvas.place_inbox_item(&press, None, window, cx))
             .on_drag(InboxDrag(id), move |_, _, _, cx| cx.new(|_| Ghost(drag.clone())))
-            .child(icon(icon_of(&node.kind), c.neutral_10))
+            .child(row_icon(icon_of(&node.kind), c.neutral_10, c))
             .child(div().flex_1().min_w_0().truncate().child(label))
             // Node times are in seconds, the clock of `ago` in milliseconds.
-            .child(div().flex_none().ml(len(space::S)).text_style(text::XS).text_color(c.neutral_7).child(activity::ago(node.created_at * 1000, now)))
+            .child(row_note(activity::ago(node.created_at * 1000, now), c))
             .into_any_element()
     }))
 }
