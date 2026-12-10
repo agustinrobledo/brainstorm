@@ -22,7 +22,7 @@ use crate::top_bar;
 use crate::toolbar::{self, MENU_WIDTH, control, group, icon, menu_heading, pressable, shortcut, vertical_separator};
 use gpui::{
     Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, ease_out_quint,
+    ParentElement as _, Pixels, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, ease_out_quint,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::scroll::{Scrollable, ScrollableElement as _};
@@ -130,7 +130,12 @@ pub struct Popovers<'a> {
     pub trash: &'a [Trashed],
 }
 
-/// `viewport_height` bounds the shortcuts popover to the room between the bars.
+/// The narrowest window whose bar fits every group with its labels, the
+/// center group included: narrower, the left group drops its labels.
+const COMPACT_BELOW: f32 = 960.;
+
+/// `viewport`'s height bounds the popovers to the room between the bars; its
+/// width below `COMPACT_BELOW` leaves the left group's buttons icons only.
 /// `ask` is the appearance of the Ask Claude button, or `None` while it is
 /// not on the bar: it plays its entrance once per appearance. `thinking`
 /// pairs the button with its open ask field, shows it running, and floats a failure above it.
@@ -140,10 +145,12 @@ pub fn render(
     ask: Option<usize>,
     zoom: f32,
     minimap: bool,
-    viewport_height: Pixels,
+    viewport: Size<Pixels>,
     cx: &mut Context<Canvas>,
 ) -> impl IntoElement {
     let c = style::colors(cx);
+    let viewport_height = viewport.height;
+    let compact = viewport.width < px(COMPACT_BELOW);
     let Popovers { open, activity: rows, activity_unseen, inbox: waiting, views: saved, renaming, arrange, trash: deleted } = popovers;
     let shown = |which: Popover| open == Some(which);
     let mark = div().relative().flex_none().child(icon(ICON_CLOCK_COUNTER_CLOCKWISE, c.neutral_10)).when(activity_unseen, |el| {
@@ -152,13 +159,14 @@ pub fn render(
     let activity = control("activity", &c, cx, |canvas, _, cx| canvas.toggle_activity(cx))
         .when(shown(Popover::Activity), |el| el.bg(c.neutral_3))
         .child(mark)
-        .child("Activity");
+        .when(!compact, |el| el.child("Activity"))
+        .when(compact, |el| el.tooltip(toolbar::tooltip("Activity", None, &c)));
 
     let count = waiting.len();
     let inbox_button = control("inbox", &c, cx, |canvas, _, cx| canvas.toggle_inbox(cx))
         .when(shown(Popover::Inbox), |el| el.bg(c.neutral_3))
         .child(icon(ICON_TRAY, c.neutral_10))
-        .child("Inbox")
+        .when(!compact, |el| el.child("Inbox"))
         .when(count > 0, |el| {
             el.child(div().text_style(text::XS).text_color(c.neutral_7).font_features(style::tabular()).child(count.to_string()))
         })
@@ -167,7 +175,8 @@ pub fn render(
     let trash_button = control("trash", &c, cx, |canvas, _, cx| canvas.toggle_trash(cx))
         .when(shown(Popover::Trash), |el| el.bg(c.neutral_3))
         .child(icon(ICON_TRASH, c.neutral_10))
-        .child("Trash");
+        .when(!compact, |el| el.child("Trash"))
+        .when(compact, |el| el.tooltip(toolbar::tooltip("Trash", None, &c)));
 
     let running = thinking.is_running();
     let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_ask_field(window, cx);
@@ -190,7 +199,7 @@ pub fn render(
             Thinking::Organizing { .. } => "Organizing…",
             _ => "Ask Claude",
         })
-        .when(!running, |el| el.child(shortcut("⌘J", &c)));
+        .when(!running && !compact, |el| el.child(shortcut("⌘J", &c)));
     let arrange_button = arrange.map(|arrange| {
         let button = control("arrange", &c, cx, |canvas, _, cx| canvas.toggle_arrange(cx))
             .when(arrange.open, |el| el.bg(c.neutral_3))
@@ -272,7 +281,7 @@ pub fn render(
         .flex()
         .items_end()
         .justify_between()
-        .child(div().flex_1().min_w_0().flex().justify_start().child({
+        .child(div().flex_1().flex().justify_start().child({
             // Room between the top bar and a popover's anchor, less an S margin.
             let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
             group(&c)
@@ -295,7 +304,9 @@ pub fn render(
                 })
         }))
         // The side wrappers share the leftover room equally, so this group sits
-        // at the bar's center, right under the ask field.
+        // at the bar's center, right under the ask field. Neither goes
+        // narrower than its group: short of room, the center shifts instead
+        // of sliding under a side.
         .children(center)
         // No listeners and no occlusion: presses pass through to the canvas.
         .children(failure.map(|message| {
@@ -314,7 +325,7 @@ pub fn render(
             )
         }))
         .child(
-            div().flex_1().min_w_0().flex().justify_end().child(
+            div().flex_1().flex().justify_end().child(
                 group(&c)
                     .relative()
                     .child(views_button)

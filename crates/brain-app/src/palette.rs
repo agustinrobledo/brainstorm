@@ -4,8 +4,8 @@ use crate::top_bar;
 use crate::style::{self, Typography as _, len, space, text, weight};
 use brain_core::{Board, Graph, Hit, MATCH_END, MATCH_START, Node, NodeKind, Store};
 use gpui::{
-    AppContext as _, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledText,
+    AppContext as _, Bounds, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, StyledText,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -90,8 +90,11 @@ pub fn marked(snippet: &str) -> (String, Vec<Range<usize>>) {
 /// It opens in place of the title bar's search field: the input lands on the
 /// field's center line and keeps its icon and height, so the field you
 /// pressed is the one you type in, widened, with the matches dropping below.
-pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
+/// `field` is where the title bar laid out its field, empty before its first frame.
+pub fn render(palette: &Palette, field: Bounds<Pixels>, cx: &mut Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
+    let placed = field.size.width > px(0.);
+    let width = if placed { field.size.width } else { px(top_bar::SEARCH_WIDTH) };
     let rows = &palette.rows;
     let highlighted = palette.highlighted.min(rows.len().saturating_sub(1));
     let nothing = rows.is_empty();
@@ -102,15 +105,21 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
         .occlude()
         .flex()
         .flex_col()
-        .items_center()
         .gap(len(space::XXS))
-        .pt(len((top_bar::HEIGHT - CONTROL_HEIGHT) / 2.))
+        .map(|el| {
+            if placed {
+                el.pl(field.origin.x).pt(field.origin.y)
+            } else {
+                el.items_center().pt(len((top_bar::HEIGHT - CONTROL_HEIGHT) / 2.))
+            }
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|canvas, _, window, cx| canvas.close_palette(window, cx)),
         )
         .child(
             top_bar::search_field(&c)
+                .w(width)
                 .text_color(c.neutral_10)
                 .shadow(vec![style::ring(c.color_1.opacity(0.5))])
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -126,7 +135,7 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
         )
         .child(
             div()
-                .w(px(top_bar::SEARCH_WIDTH))
+                .w(width)
                 .flex()
                 .flex_col()
                 .p(len(toolbar::MENU_PADDING))

@@ -27,12 +27,13 @@ pub fn traffic_lights() -> Point<Pixels> {
     point(px(LIGHTS_LEFT), px((HEIGHT - LIGHT) / 2.))
 }
 
-/// Room gpui-component's title bar keeps for the traffic lights, mirrored
-/// on the right so the trigger sits in the middle of the window.
-const LIGHTS_WIDTH: f32 = 80.;
-
-/// The search field's width, at rest and open, and its results' below it.
+/// The search field's width when the window has room for it, at rest and
+/// open, and its results' below it.
 pub const SEARCH_WIDTH: f32 = 400.;
+
+/// Narrower than this the field stops shrinking. The window's minimum width
+/// (`main.rs`) keeps it from getting there.
+const SEARCH_MIN_WIDTH: f32 = 200.;
 
 /// The separator after the traffic lights, XS from them: a 1px line as tall
 /// as Body S type, on the bar's center line.
@@ -55,7 +56,22 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
                 canvas.open_palette(window, cx);
             }),
         )
-        .child(div().flex_1().truncate().child("Search every board…"));
+        .child(div().flex_1().min_w_0().truncate().child("Search every board…"));
+
+    // Equal flexible sides center the field in the window. A long board name
+    // keeps its side at its own width, which pushes the field right and then
+    // narrows it, so the two never overlap.
+    let side = || div().flex_1().flex().items_center();
+    let bounds = canvas.search_bounds.clone();
+    let trigger = trigger
+        .relative()
+        .min_w(px(SEARCH_MIN_WIDTH))
+        // Where the field ends up, so the palette opens on exactly this spot.
+        .child(
+            gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        );
 
     div()
         .absolute()
@@ -67,29 +83,30 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             // No edge or fill of its own: `edge_fade` draws the background.
+            // The padding replaces the room gpui-component keeps for the
+            // traffic lights, mirrored on the right.
             TitleBar::new()
                 .h(len(HEIGHT))
+                .pl(px(SEPARATOR_LEFT))
+                .pr(px(SEPARATOR_LEFT))
                 .border_b_0()
                 .bg(transparent_black())
                 .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .pr(px(LIGHTS_WIDTH))
-                    .child(trigger),
-            ),
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap(len(space::XS))
+                        .child(
+                            side()
+                                .gap(len(space::XXS))
+                                .child(div().flex_none().h(len(text::S.size)).border_l_1().border_color(c.neutral_4))
+                                .child(crate::boards::switcher(canvas, cx)),
+                        )
+                        .child(trigger)
+                        .child(side()),
+                ),
         )
-        .child(
-            div()
-                .absolute()
-                .left(px(SEPARATOR_LEFT))
-                .top(len((HEIGHT - text::S.size) / 2.))
-                .h(len(text::S.size))
-                .border_l_1()
-                .border_color(c.neutral_4),
-        )
-        .child(crate::boards::switcher(canvas, cx))
 }
 
 /// The search field, at rest in the bar and open in the palette: one shell,
