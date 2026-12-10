@@ -9,7 +9,7 @@ gpui-component = "0.13.0"
 brain-core = { path = "../brain-core" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 markdown = "1"
 gpui_platform = { version = "=0.3.16", package = "gpui-pre-platform", features = ["font-kit"] }
 global-hotkey = "0.11.0"
