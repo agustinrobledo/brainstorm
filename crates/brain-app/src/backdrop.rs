@@ -1,8 +1,9 @@
 //! The surface under the cards: a page tint and a pattern on it, picked
-//! apart, as Apple Books picks a page and Freeform a grid. The tint colors
-//! the page and, for Sepia and Quiet (after Books' page themes), the cards,
-//! bars and text too. The pattern only marks the page. Neither changes the
-//! corners or the accent: those stay the app's and the system's.
+//! apart, as Apple Books picks a page and Freeform a grid. Sepia and Quiet,
+//! after Books' page themes, color the page, cards, bars and text in one
+//! hue. Blueprint and Mat color only the page and its lines, and bring an
+//! accent that reads on it, since the system's blue would vanish on a blue
+//! page. The pattern only marks the page. Corners stay the app's.
 //!
 //! Everything is drawn in world space, so it pans and zooms with the cards.
 
@@ -26,16 +27,20 @@ pub enum Tint {
     Original,
     Sepia,
     Quiet,
+    Blueprint,
+    Mat,
 }
 
 impl Tint {
-    pub const ALL: [Tint; 3] = [Tint::Original, Tint::Sepia, Tint::Quiet];
+    pub const ALL: [Tint; 5] = [Tint::Original, Tint::Sepia, Tint::Quiet, Tint::Blueprint, Tint::Mat];
 
     pub fn label(self) -> &'static str {
         match self {
             Tint::Original => "Original",
             Tint::Sepia => "Sepia",
             Tint::Quiet => "Quiet",
+            Tint::Blueprint => "Blueprint",
+            Tint::Mat => "Mat",
         }
     }
 
@@ -44,17 +49,45 @@ impl Tint {
             Tint::Original => "original",
             Tint::Sepia => "sepia",
             Tint::Quiet => "quiet",
+            Tint::Blueprint => "blueprint",
+            Tint::Mat => "mat",
         }
     }
 
-    /// The whole neutral ramp in the tint's hue; Original keeps the theme's.
-    fn ramp(self, dark: bool) -> Option<&'static Ramp> {
+    /// How the tint dresses the theme in a mode.
+    fn look(self, dark: bool) -> Look {
         match (self, dark) {
-            (Tint::Original, _) => None,
-            (Tint::Sepia, false) => Some(&SEPIA),
-            (Tint::Sepia, true) => Some(&ESPRESSO),
-            (Tint::Quiet, false) => Some(&PEARL),
-            (Tint::Quiet, true) => Some(&QUIET),
+            (Tint::Original, _) => Look::Theme,
+            (Tint::Sepia, false) => Look::Ramp(&SEPIA),
+            (Tint::Sepia, true) => Look::Ramp(&ESPRESSO),
+            (Tint::Quiet, false) => Look::Ramp(&PEARL),
+            (Tint::Quiet, true) => Look::Ramp(&QUIET),
+            // A diazo whiteprint: blue lines on pale paper.
+            (Tint::Blueprint, false) => Look::Sheet(Sheet {
+                page: 0xe8edfa,
+                ink: 0x1d3fcf,
+                grain: (0x1d3fcf, 0.6),
+                accent: (0x1d3fcf, 0xffffff),
+            }),
+            (Tint::Blueprint, true) => Look::Sheet(Sheet {
+                page: 0x1d3fcf,
+                ink: 0xe8edff,
+                grain: (0xffffff, 0.75),
+                accent: (0xffd23f, 0x1a2560),
+            }),
+            // A pale gray mat with dark green-gray lines.
+            (Tint::Mat, false) => Look::Sheet(Sheet {
+                page: 0xdfe4df,
+                ink: 0x3d5248,
+                grain: (0x3d5248, 0.32),
+                accent: (0x1f7a52, 0xffffff),
+            }),
+            (Tint::Mat, true) => Look::Sheet(Sheet {
+                page: 0x24664c,
+                ink: 0xedf7f0,
+                grain: (0xe2f4e6, 0.42),
+                accent: (0xf2c14e, 0x1f2a22),
+            }),
         }
     }
 }
@@ -97,8 +130,10 @@ impl Backdrop {
 
     /// Dresses the theme in this backdrop's tint for the given mode.
     pub fn dress(self, c: &mut Colors, dark: bool) {
-        if let Some(ramp) = self.tint.ramp(dark) {
-            ramp.dress(c);
+        match self.tint.look(dark) {
+            Look::Theme => {}
+            Look::Ramp(ramp) => ramp.dress(c),
+            Look::Sheet(sheet) => sheet.dress(c),
         }
     }
 
@@ -107,7 +142,8 @@ impl Backdrop {
     }
 
     /// A saved choice, including the single backdrops saved before tint and
-    /// pattern were picked apart: the drawing surfaces become a plain grid.
+    /// pattern were picked apart: a drawing surface keeps its tint, or the
+    /// plain page, with a grid.
     fn parse(saved: &str) -> Backdrop {
         let with = |tint, pattern| Backdrop { tint, pattern };
         let saved = saved.trim();
@@ -115,7 +151,9 @@ impl Backdrop {
             "dots" => Some(with(Tint::Original, Pattern::Dots)),
             "sepia" => Some(with(Tint::Sepia, Pattern::Dots)),
             "quiet" => Some(with(Tint::Quiet, Pattern::Dots)),
-            "blueprint" | "mat" | "drafting" => Some(with(Tint::Original, Pattern::Grid)),
+            "blueprint" => Some(with(Tint::Blueprint, Pattern::Grid)),
+            "mat" => Some(with(Tint::Mat, Pattern::Grid)),
+            "drafting" => Some(with(Tint::Original, Pattern::Grid)),
             _ => None,
         };
         legacy
@@ -127,6 +165,33 @@ impl Backdrop {
                 ))
             })
             .unwrap_or(Backdrop::DEFAULT)
+    }
+}
+
+enum Look {
+    /// The theme's own page and neutrals.
+    Theme,
+    Ramp(&'static Ramp),
+    Sheet(Sheet),
+}
+
+/// A drawing surface: its page, the ink and lines drawn on it, and an accent
+/// that reads on it (3:1) with the text that reads on the accent (4.5:1).
+/// The cards keep the theme's neutrals. Strokes are a color and an opacity.
+struct Sheet {
+    page: u32,
+    ink: u32,
+    grain: (u32, f32),
+    accent: (u32, u32),
+}
+
+impl Sheet {
+    fn dress(&self, c: &mut Colors) {
+        c.canvas = hex(self.page);
+        c.ink = hex(self.ink);
+        c.grain = hex(self.grain.0).opacity(self.grain.1);
+        c.color_1 = hex(self.accent.0);
+        c.on_color_1 = hex(self.accent.1);
     }
 }
 
@@ -170,7 +235,7 @@ impl Ramp {
 const SEPIA: Ramp = Ramp {
     page: 0xefe4cc,
     surface: 0xf9f2e4,
-    neutral_3: 0xece0c8,
+    neutral_3: 0xe3d5b9,
     neutral_4: 0xdfd0b2,
     neutral_5: 0xc8b693,
     neutral_6: 0xa38f72,
@@ -200,8 +265,8 @@ const ESPRESSO: Ramp = Ramp {
 const PEARL: Ramp = Ramp {
     page: 0xe4e4e2,
     surface: 0xf3f3f1,
-    neutral_3: 0xe7e7e4,
-    neutral_4: 0xd6d6d3,
+    neutral_3: 0xd8d8d5,
+    neutral_4: 0xcfcfcc,
     neutral_5: 0xbcbcb9,
     neutral_6: 0x9a9a97,
     neutral_7: 0x6c6c6a,
@@ -381,14 +446,21 @@ mod tests {
     }
 
     #[test]
-    fn every_backdrop_keeps_the_system_accent_and_readable_labels() {
+    fn every_backdrop_has_a_readable_accent_labels_and_cards() {
         let purple = Accent::from_preference(Some(5));
         for backdrop in every_backdrop() {
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
                 let c = colors_for(mode, backdrop, purple);
-                assert_eq!(c.color_1, colors_for(mode, Backdrop::DEFAULT, purple).color_1, "{backdrop:?} {mode:?}");
+                if matches!(backdrop.tint, Tint::Original | Tint::Sepia | Tint::Quiet) {
+                    assert_eq!(c.color_1, colors_for(mode, Backdrop::DEFAULT, purple).color_1, "{backdrop:?} {mode:?}");
+                } else {
+                    assert!(contrast(c.color_1, c.canvas) >= 3.0, "{backdrop:?} {mode:?} accent on its page");
+                    assert!(contrast(c.on_color_1, c.color_1) >= 4.5, "{backdrop:?} {mode:?} text on its accent");
+                }
                 assert!(contrast(c.ink, c.canvas) >= 4.5, "{backdrop:?} {mode:?} connection labels on the page");
                 assert!(contrast(c.neutral_10, c.popup) >= 4.5, "{backdrop:?} {mode:?} card text");
+                // A field fill that melts into the page reads as no field.
+                assert!(contrast(c.neutral_3, c.canvas) >= 1.05, "{backdrop:?} {mode:?} the search field on the page");
             }
         }
     }
@@ -402,7 +474,8 @@ mod tests {
         assert_eq!(Backdrop::parse("dots"), with(Tint::Original, Pattern::Dots));
         assert_eq!(Backdrop::parse("sepia\n"), with(Tint::Sepia, Pattern::Dots));
         assert_eq!(Backdrop::parse("quiet"), with(Tint::Quiet, Pattern::Dots));
-        assert_eq!(Backdrop::parse("mat"), with(Tint::Original, Pattern::Grid));
+        assert_eq!(Backdrop::parse("blueprint"), with(Tint::Blueprint, Pattern::Grid));
+        assert_eq!(Backdrop::parse("mat"), with(Tint::Mat, Pattern::Grid));
         assert_eq!(Backdrop::parse("drafting"), with(Tint::Original, Pattern::Grid));
         assert_eq!(Backdrop::parse(""), Backdrop::DEFAULT);
         assert_eq!(Backdrop::parse("sepia plaid"), Backdrop::DEFAULT);

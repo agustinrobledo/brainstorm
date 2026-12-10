@@ -407,7 +407,7 @@ fn surface(c: &Colors, max_height: Pixels, side: Side) -> Div {
     };
     at
         .bottom(len(toolbar::GROUP_HEIGHT + space::S))
-        .w(px(360.))
+        .w(px(400.))
         .max_h(max_height)
         .flex()
         .flex_col()
