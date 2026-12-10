@@ -1,3 +1,5 @@
+<img src="crates/brain-app/assets/icon/AppIcon.png" width="128" height="128" alt="">
+
 # Brainstorm
 
 An infinite canvas for notes, links, images and files, built with GPUI for macOS. Claude reads and writes the same canvas through a local MCP server, and can think about your notes from inside the app.
