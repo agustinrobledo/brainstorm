@@ -21,16 +21,18 @@ let tileRadius = 185.4
 // The tile in its own units, and the Blueprint page from crates/brain-app/src/backdrop.rs.
 let units = 56.0
 let page = rgb(0x1d3fcf)
-// A white grid line every 9 units. At 56 points it was a 1 point hairline;
-// scaled up that turns into a bar, so lines are thinner than a unit, and never
-// under a pixel.
-let gridStep = 9.0
+// A faint white grid of 7 by 7 cells. At 56 points its lines were 1 point
+// hairlines; scaled up that turns into a bar, so lines are thinner than a
+// unit, and never under a pixel.
+let cells = 7
 let gridWeight = 0.6
 let gridAlpha = 0.35
-// Two cards, 20 by 14 with a 3 unit radius: (left, top) on the tile.
-let cards = [(10.0, 12.0), (28.0, 30.0)]
-let cardSize = (20.0, 14.0)
+// Two cards of 3 by 2 cells, their edges on grid lines: (left, top, right,
+// bottom) in cells. The second overlaps the first by a cell and sits on it,
+// set off by a ring of page blue.
+let cards: [(Double, Double, Double, Double)] = [(1, 2, 4, 4), (3, 3, 6, 5)]
 let cardRadius = 3.0
+let cardRing = 1.0
 
 func rgb(_ hex: UInt32, _ alpha: Double = 1) -> CGColor {
     CGColor(
@@ -95,8 +97,11 @@ func draw(px: Int) -> CGImage {
     let origin = (size - side) / 2
     let tile = CGRect(x: origin, y: origin, width: side, height: side)
     let unit = side / units
-    // A tile coordinate in pixels, on a whole pixel.
-    func snap(_ u: Double) -> Double { (origin + u * unit).rounded() }
+    let cell = units / Double(cells)
+    let line = max(1, (gridWeight * unit).rounded())
+    // The left or top pixel of the grid line on cell boundary `i`, centered on
+    // it and on a whole pixel. Card edges use it too, so they meet the lines.
+    func lineAt(_ i: Double) -> Double { (origin + i * cell * unit - line / 2).rounded() }
 
     // The tile, and its shadow on the canvas below it.
     let outline = squircle(tile, radius: tileRadius * k)
@@ -107,30 +112,30 @@ func draw(px: Int) -> CGImage {
     ctx.fillPath()
     ctx.restoreGState()
 
-    // The grid, clipped to the tile. The lines that would hug the tile's
-    // edges are left out, so it sits evenly inside them. Below 4 pixels a cell
-    // turns to mesh, so small sizes keep every other line.
+    // The grid's inner lines, clipped to the tile. Below 4 pixels a cell turns
+    // to mesh, so small sizes keep every other line.
     ctx.saveGState()
     ctx.addPath(outline)
     ctx.clip()
-    let step = gridStep * unit < 4 ? gridStep * 2 : gridStep
-    let line = max(1, (gridWeight * unit).rounded())
     ctx.setFillColor(rgb(0xffffff, gridAlpha))
-    var at = step
-    while at <= units - gridStep {
-        let edge = snap(at)
-        ctx.fill(CGRect(x: edge, y: tile.minY, width: line, height: side))
-        ctx.fill(CGRect(x: tile.minX, y: edge, width: side, height: line))
-        at += step
+    let every = cell * unit < 4 ? 2 : 1
+    for i in stride(from: every, to: cells, by: every) {
+        let at = lineAt(Double(i))
+        ctx.fill(CGRect(x: at, y: tile.minY, width: line, height: side))
+        ctx.fill(CGRect(x: tile.minX, y: at, width: side, height: line))
     }
     ctx.restoreGState()
 
-    // The cards, edges on whole pixels.
-    ctx.setFillColor(rgb(0xffffff))
-    for (left, top) in cards {
-        let x = snap(left), y = snap(top)
-        let rect = CGRect(x: x, y: y, width: snap(left + cardSize.0) - x, height: snap(top + cardSize.1) - y)
+    // The cards, each covering the lines it sits on, the later one on top.
+    for (left, top, right, bottom) in cards {
+        let x = lineAt(left), y = lineAt(top)
+        let rect = CGRect(x: x, y: y, width: lineAt(right) + line - x, height: lineAt(bottom) + line - y)
         let r = min(cardRadius * unit, rect.height / 2)
+        let ring = max(1, (cardRing * unit).rounded())
+        ctx.setFillColor(page)
+        ctx.addPath(CGPath(roundedRect: rect.insetBy(dx: -ring, dy: -ring), cornerWidth: r + ring, cornerHeight: r + ring, transform: nil))
+        ctx.fillPath()
+        ctx.setFillColor(rgb(0xffffff))
         ctx.addPath(CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil))
         ctx.fillPath()
     }
