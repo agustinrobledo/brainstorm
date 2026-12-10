@@ -394,8 +394,8 @@ const VIEWS_WIDTH: f32 = 300.;
 /// Wide enough for the longest action beside its keys on one line.
 const SHORTCUTS_WIDTH: f32 = 400.;
 
-/// The theme's Popover: popup surface, radius M, elevation M, opening above
-/// its group with the popover gap. Its content scrolls when the window
+/// The theme's Popover in menu material, opening above its group with the
+/// popover gap. Its content scrolls when the window
 /// is too short for it.
 fn surface(c: &Colors, max_height: Pixels, side: Side) -> Div {
     // The surface is positioned; the content inside it scrolls. Wrapping the
@@ -414,9 +414,7 @@ fn surface(c: &Colors, max_height: Pixels, side: Side) -> Div {
         .overflow_hidden()
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .rounded(len(c.radius.m))
-        .bg(c.popup)
-        .shadow(style::shadow_m(c))
+        .map(|el| toolbar::menu_surface(el, c))
         .text_style(text::S)
         .text_color(c.neutral_10)
 }

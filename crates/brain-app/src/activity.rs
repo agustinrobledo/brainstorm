@@ -3,8 +3,8 @@
 
 use crate::boards;
 use crate::canvas::Canvas;
-use crate::style::{Colors, Typography as _, len, space, text};
-use crate::toolbar::menu_heading;
+use crate::style::{Colors, len, space};
+use crate::toolbar::{menu_heading, row_note};
 use brain_core::Activity;
 use gpui::{Context, Div, IntoElement, ParentElement as _, Styled as _, div};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -52,7 +52,7 @@ pub fn list(rows: &[Activity], c: &Colors, cx: &mut Context<Canvas>) -> Div {
         let seq = row.seq;
         boards::item(("activity", seq as usize), c, cx, move |canvas, window, cx| canvas.show_activity(seq, window, cx))
             .child(div().flex_1().min_w_0().truncate().child(row.summary.clone()))
-            .child(div().flex_none().ml(len(space::S)).text_style(text::XS).text_color(c.neutral_7).child(ago(row.at, now)))
+            .child(row_note(ago(row.at, now), c))
             .into_any_element()
     }))
 }
