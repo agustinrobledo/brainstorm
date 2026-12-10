@@ -102,7 +102,7 @@ pub fn search_field(c: &Colors) -> Div {
         .px(len(space::XS))
         .h(len(CONTROL_HEIGHT))
         .w(px(SEARCH_WIDTH))
-        .rounded(len(c.radius.s))
+        .rounded(len(style::RADII.s))
         .bg(c.neutral_3)
         .text_style(text::S)
         .font_weight(weight::REGULAR)

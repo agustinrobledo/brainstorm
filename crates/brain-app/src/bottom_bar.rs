@@ -9,7 +9,7 @@
 use crate::activity;
 use crate::align::{Align, Axis};
 use crate::boards;
-use crate::backdrop::{self, Backdrop};
+use crate::backdrop::{self, Backdrop, Pattern, Tint};
 use crate::camera::Camera;
 use crate::canvas::{Canvas, Popover, Thinking};
 use crate::inbox;
@@ -309,7 +309,7 @@ pub fn render(
                     .truncate()
                     .px(len(space::XS))
                     .py(len(space::XXS))
-                    .rounded(len(c.radius.s))
+                    .rounded(len(style::RADII.s))
                     .bg(c.popup)
                     .shadow(style::shadow_m(&c))
                     .text_style(text::S)
@@ -445,53 +445,62 @@ fn shortcuts_popover(c: &Colors, max_height: Pixels) -> impl IntoElement {
 
 /// How tall a backdrop's preview is.
 const SWATCH_HEIGHT: f32 = 40.;
-/// Backdrop tiles in a row of the popover.
-const PER_ROW: usize = 3;
 
-/// One tile per backdrop: a live preview of the material over its name, the
-/// chosen one ringed in color-1.
+/// The page tints, then the patterns: a row of tiles each, every tile a live
+/// preview of the canvas with that choice and the other one as it is now.
 fn backdrops(c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let chosen = backdrop::chosen(cx);
-    let mode = cx.theme().mode;
-    let mut tiles = Backdrop::ALL.into_iter().map(|material| {
-        // Each preview as the canvas would look with it, whichever is chosen now.
-        let look = style::colors_for(mode, material, style::accent(cx));
-        let preview = canvas(|_, _, _| {}, move |bounds, _, window, _| {
-            let camera = Camera { offset: gpui::point(px(-7.), px(-5.)), zoom: 0.5 };
-            backdrop::paint(material, &camera, bounds, &look, window);
-        })
-        .size_full();
-        pressable(SharedString::from(material.label()), c, cx, move |_, window, cx| {
-            backdrop::choose(material, window, cx);
-            cx.notify();
-        })
-        .flex_1()
-        .min_w_0()
-        .flex_col()
-        .items_stretch()
-        .gap(len(space::XXS))
-        .p(len(space::XXS))
-        .hover(|el| el.bg(c.neutral_3))
-        .child(
-            div()
-                .h(px(SWATCH_HEIGHT))
-                .rounded(len(look.radius.s))
-                .overflow_hidden()
-                .border_1()
-                .border_color(c.neutral_4)
-                .when(chosen == material, |el| el.shadow(vec![style::ring(c.color_1)]))
-                .child(preview),
-        )
-        .child(div().text_style(text::XS).text_center().truncate().child(material.label()))
-    });
+    let mut tints = Vec::new();
+    for tint in Tint::ALL {
+        tints.push(swatch(tint.label(), Backdrop { tint, ..chosen }, chosen.tint == tint, c, cx));
+    }
+    let mut patterns = Vec::new();
+    for pattern in Pattern::ALL {
+        patterns.push(swatch(pattern.label(), Backdrop { pattern, ..chosen }, chosen.pattern == pattern, c, cx));
+    }
+    let row = |tiles: Vec<gpui::AnyElement>| div().flex().gap(len(space::XXS)).children(tiles);
     div()
         .flex()
         .flex_col()
         .gap(len(space::XXS))
-        .child(header("Background", c))
-        .children((0..Backdrop::ALL.len().div_ceil(PER_ROW)).map(|_| {
-            div().flex().gap(len(space::XXS)).children(tiles.by_ref().take(PER_ROW))
-        }))
+        .child(header("Page", c))
+        .child(row(tints))
+        .child(header("Pattern", c))
+        .child(row(patterns))
+}
+
+/// A tile that picks `pick`: its preview over its name, ringed in color-1
+/// when chosen.
+fn swatch(label: &'static str, pick: Backdrop, chosen: bool, c: &Colors, cx: &mut Context<Canvas>) -> gpui::AnyElement {
+    let look = style::colors_for(cx.theme().mode, pick, style::accent(cx));
+    let preview = canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let camera = Camera { offset: gpui::point(px(-7.), px(-5.)), zoom: 0.5 };
+        backdrop::paint(pick, &camera, bounds, &look, window);
+    })
+    .size_full();
+    pressable(SharedString::from(label), c, cx, move |_, window, cx| {
+        backdrop::choose(pick, window, cx);
+        cx.notify();
+    })
+    .flex_1()
+    .min_w_0()
+    .flex_col()
+    .items_stretch()
+    .gap(len(space::XXS))
+    .p(len(space::XXS))
+    .hover(|el| el.bg(c.neutral_3))
+    .child(
+        div()
+            .h(px(SWATCH_HEIGHT))
+            .rounded(len(style::RADII.s))
+            .overflow_hidden()
+            .border_1()
+            .border_color(c.neutral_4)
+            .when(chosen, |el| el.shadow(vec![style::ring(c.color_1)]))
+            .child(preview),
+    )
+    .child(div().text_style(text::XS).text_center().truncate().child(label))
+    .into_any_element()
 }
 
 /// A single-choice Toggle group: toolbar controls with XXS between them,

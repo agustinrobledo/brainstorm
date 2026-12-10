@@ -29,7 +29,7 @@ impl Render for Ghost {
             .max_w(len(MAX_GHOST))
             .px(len(space::XS))
             .py(len(space::XXS))
-            .rounded(len(c.radius.s))
+            .rounded(len(style::RADII.s))
             .bg(c.popup)
             .shadow(style::shadow_m(&c))
             .font_family(cx.theme().font_family.clone())

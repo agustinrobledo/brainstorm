@@ -129,7 +129,7 @@ impl Render for DragPreview {
             .min_w(len(space::L))
             .min_h(len(text::S.line))
             .px(len(space::XS))
-            .rounded(len(c.radius.s))
+            .rounded(len(style::RADII.s))
             .bg(c.popup)
             .shadow(style::shadow_m(&c))
             .opacity(DRAG_OPACITY)
@@ -320,7 +320,7 @@ impl BlockEditor {
             .gap(len(space::XXS))
             .px(len(space::XS))
             .h(len(text::XS.line + space::XXS))
-            .rounded(len(c.radius.xs))
+            .rounded(len(style::RADII.xs))
             .text_style(text::XS)
             .text_color(c.neutral_8)
             .cursor_pointer()
@@ -972,7 +972,7 @@ impl BlockEditor {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(len(c.radius.xs))
+            .rounded(len(style::RADII.xs))
             .cursor_grab()
             .opacity(0.)
             .group_hover(group, |el| el.opacity(1.))
@@ -1067,7 +1067,7 @@ impl BlockEditor {
             Kind::Code { lang } => el
                 .relative()
                 .p(len(CODE_PAD))
-                .rounded(len(c.radius.s))
+                .rounded(len(style::RADII.s))
                 .bg(c.neutral_3)
                 .when(!lang.is_empty(), |el| {
                     el.child(
@@ -1136,7 +1136,7 @@ impl BlockEditor {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(len(c.radius.xs))
+            .rounded(len(style::RADII.xs))
             .bg(c.popup)
             .shadow(style::shadow_m(c))
             .cursor_pointer()
@@ -1164,8 +1164,8 @@ impl BlockEditor {
                 .w_full()
                 .max_w(len(w.min(PAGE_IMAGE_MAX_HEIGHT * w / h)))
                 .aspect_ratio(w / h)
-                .child(img(PathBuf::from(&block.text)).absolute().top_0().left_0().size_full().rounded(len(c.radius.s))),
-            None => div().relative().child(img(PathBuf::from(&block.text)).max_w_full().rounded(len(c.radius.s))),
+                .child(img(PathBuf::from(&block.text)).absolute().top_0().left_0().size_full().rounded(len(style::RADII.s))),
+            None => div().relative().child(img(PathBuf::from(&block.text)).max_w_full().rounded(len(style::RADII.s))),
         };
         let picture = div().flex_1().min_w_0().child(frame.child(remove));
         div().group(group).relative().flex_none().flex().pl(len(GUTTER)).child(grip).child(picture)
@@ -1212,7 +1212,7 @@ impl BlockEditor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(len(c.radius.xs))
+                .rounded(len(style::RADII.xs))
                 .border_1()
                 .border_color(edge(lit))
                 .child(on_row(svg().path(choice.icon()).size(len(text::XS.size)), c.neutral_8, row_highlight, c));

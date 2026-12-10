@@ -22,7 +22,7 @@ pub fn group(c: &Colors) -> Div {
         .items_stretch()
         .gap(len(space::XXS))
         .p(len(space::XXS))
-        .rounded(len(c.radius.s))
+        .rounded(len(style::RADII.s))
         .bg(c.neutral_1)
 }
 
@@ -54,7 +54,7 @@ pub fn pressable(
         .gap(len(space::XS))
         .px(len(space::XS))
         .py(len(space::XXS))
-        .rounded(len(c.radius.s))
+        .rounded(len(style::RADII.s))
         .text_style(text::S)
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_10)
@@ -111,7 +111,7 @@ pub fn tooltip(label: &'static str, keys: Option<&'static str>, c: &Colors) -> i
         })
         .bg(c.popup)
         .border_0()
-        .rounded(len(c.radius.s))
+        .rounded(len(style::RADII.s))
         .shadow(style::shadow_m(&c))
         .px(len(space::XS))
         .py(len(space::XXS))
@@ -151,7 +151,7 @@ pub const MENU_PADDING: f32 = space::XS;
 /// A menu or popover surface: the popup fill, a hairline edge, radius M and
 /// elevation M.
 pub fn menu_surface<E: Styled>(el: E, c: &Colors) -> E {
-    el.rounded(len(c.radius.m))
+    el.rounded(len(style::RADII.m))
         .bg(c.popup)
         .border_1()
         .border_color(c.neutral_10.opacity(style::HAIRLINE))
