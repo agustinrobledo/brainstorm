@@ -2,6 +2,8 @@
 
 A local stdio MCP server for the Brainstorm canvas. Claude can read the brain and add to it. The desktop app shows changes live.
 
+If you installed the app, Settings › Claude registers the brain-mcp inside it with Claude Code and Claude Desktop. The steps below are for a build from source.
+
 ## Build
 
 ```
