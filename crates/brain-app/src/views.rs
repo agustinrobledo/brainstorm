@@ -8,7 +8,7 @@ use crate::boards;
 use crate::camera::{Camera, World};
 use crate::canvas::Canvas;
 use crate::style::{Colors, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
-use crate::toolbar::{control, icon, menu_heading, row_icon, shortcut};
+use crate::toolbar::{MENU_PADDING, control, icon, menu_heading, row_icon, shortcut};
 use brain_core::{VIEW_SLOTS, View};
 use gpui::{
     AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
@@ -75,7 +75,7 @@ pub fn step(views: &[View], from: Option<u8>, back: bool) -> Option<u8> {
 /// The popover's list: each view under its ⌥ key, to jump to, rename or
 /// delete, then a row that saves where the window looks.
 pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Context<Canvas>) -> Div {
-    let mut list = div().flex().flex_col().p(len(space::XXS)).child(menu_heading("Views", true, c));
+    let mut list = div().flex().flex_col().p(len(MENU_PADDING)).child(menu_heading("Views", true, c));
     if views.is_empty() {
         list = list.child(
             div()

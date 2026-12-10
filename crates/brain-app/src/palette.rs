@@ -129,7 +129,7 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .w(px(top_bar::SEARCH_WIDTH))
                 .flex()
                 .flex_col()
-                .p(len(space::XXS))
+                .p(len(toolbar::MENU_PADDING))
                 .overflow_hidden()
                 .map(|el| toolbar::menu_surface(el, &c))
                 .text_style(text::S)

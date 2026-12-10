@@ -6,7 +6,7 @@ use crate::boards;
 use crate::canvas::Canvas;
 use crate::node_view::host_of;
 use crate::style::{self, Colors, ICON_FILE, ICON_IMAGE, ICON_LINK, ICON_TEXT_T, Typography as _, len, space, text};
-use crate::toolbar::{menu_heading, row_icon, row_note};
+use crate::toolbar::{MENU_PADDING, menu_heading, row_icon, row_note};
 use brain_core::{Node, NodeId, NodeKind};
 use gpui::{
     AppContext as _, Context, Div, IntoElement, ParentElement as _, Render, SharedString,
@@ -73,7 +73,7 @@ pub fn icon_of(kind: &NodeKind) -> &'static str {
 /// The list inside its popover: one row per item, which lands on the open
 /// board when pressed and wherever it is dropped when dragged.
 pub fn list(items: &[Node], c: &Colors, cx: &mut Context<Canvas>) -> Div {
-    let list = div().flex().flex_col().p(len(space::XXS)).child(menu_heading("Inbox", true, c));
+    let list = div().flex().flex_col().p(len(MENU_PADDING)).child(menu_heading("Inbox", true, c));
     if items.is_empty() {
         return list.child(
             div().p(len(space::XS)).text_color(c.neutral_7).child("Nothing waiting. Quick capture and Claude can drop things here."),

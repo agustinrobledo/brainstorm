@@ -144,6 +144,10 @@ pub fn menu_heading(label: &'static str, first: bool, c: &Colors) -> Div {
 /// to the accent's text color with it.
 pub const MENU_ROW_GROUP: &str = "menu-row";
 
+/// Room between a menu's edge and its rows, so a highlighted first or last
+/// row does not crowd the edge.
+pub const MENU_PADDING: f32 = space::XS;
+
 /// A menu or popover surface: the popup fill, a hairline edge, radius M and
 /// elevation M.
 pub fn menu_surface<E: Styled>(el: E, c: &Colors) -> E {

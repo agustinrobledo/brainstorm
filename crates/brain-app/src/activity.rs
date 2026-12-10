@@ -4,7 +4,7 @@
 use crate::boards;
 use crate::canvas::Canvas;
 use crate::style::{Colors, len, space};
-use crate::toolbar::{menu_heading, row_note};
+use crate::toolbar::{MENU_PADDING, menu_heading, row_note};
 use brain_core::Activity;
 use gpui::{Context, Div, IntoElement, ParentElement as _, Styled as _, div};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -43,7 +43,7 @@ pub fn steady(age: Duration, still: bool) -> Option<Duration> {
 
 /// The list inside its popover: one row per change, which shows its nodes when pressed.
 pub fn list(rows: &[Activity], c: &Colors, cx: &mut Context<Canvas>) -> Div {
-    let list = div().flex().flex_col().p(len(space::XXS));
+    let list = div().flex().flex_col().p(len(MENU_PADDING));
     if rows.is_empty() {
         return list.child(div().p(len(space::XS)).text_color(c.neutral_7).child("Nothing from Claude yet"));
     }
