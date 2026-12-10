@@ -146,7 +146,8 @@ fn estimated_height(lines: usize) -> f32 {
 }
 
 /// The display the pointer is on. GPUI reports the pointer only to a window,
-/// and none of ours is open yet.
+/// and none of ours is open yet. Its display bounds all start at 0,0, so
+/// macOS matches the pointer to a display, in the same global coordinates.
 #[cfg(target_os = "macos")]
 fn display_under_pointer(cx: &App) -> Option<std::rc::Rc<dyn gpui::PlatformDisplay>> {
     #[repr(C)]
@@ -158,20 +159,25 @@ fn display_under_pointer(cx: &App) -> Option<std::rc::Rc<dyn gpui::PlatformDispl
         fn CGEventCreate(source: *const std::ffi::c_void) -> *mut std::ffi::c_void;
         fn CGEventGetLocation(event: *const std::ffi::c_void) -> CGPoint;
         fn CFRelease(object: *const std::ffi::c_void);
+        fn CGGetDisplaysWithPoint(point: CGPoint, max: u32, displays: *mut u32, count: *mut u32) -> i32;
     }
     // SAFETY: a null source asks for a fresh event holding the current pointer
-    // position; the event is released once its location is read.
-    let at = unsafe {
+    // position; the event is released once its location is read. The display
+    // lookup writes at most one id, and `count` says whether it did.
+    let id = unsafe {
         let event = CGEventCreate(std::ptr::null());
         if event.is_null() {
             return None;
         }
         let at = CGEventGetLocation(event);
         CFRelease(event);
-        at
+        let (mut id, mut count) = (0, 0);
+        if CGGetDisplaysWithPoint(at, 1, &mut id, &mut count) != 0 || count == 0 {
+            return None;
+        }
+        id
     };
-    let at = point(px(at.x as f32), px(at.y as f32));
-    cx.displays().into_iter().find(|d| d.bounds().contains(&at))
+    cx.displays().into_iter().find(|d| u64::from(d.id()) == u64::from(id))
 }
 
 #[cfg(not(target_os = "macos"))]
