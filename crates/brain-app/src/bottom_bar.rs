@@ -349,7 +349,7 @@ const UNSEEN_DOT: f32 = 6.;
 /// How far in from the popover's right edge the scrollbar thumb reaches
 /// (gpui-base: 4px inset plus the 8px active thumb). The content keeps an M
 /// gap from the thumb, the same as its left padding.
-const SCROLLBAR_REACH: f32 = 12.;
+pub const SCROLLBAR_REACH: f32 = 12.;
 
 /// Lines up the selection: the six alignments, then even spacing, which
 /// needs three or more.
