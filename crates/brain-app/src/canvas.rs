@@ -14,6 +14,7 @@ use crate::inbox::InboxDrag;
 use crate::kind;
 use crate::minimap::{self, Map};
 use crate::views;
+use crate::menus;
 use crate::node_view::{self, Chrome};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
@@ -28,7 +29,7 @@ use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
     export, Activity, Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
-    Shot, Store, Trashed, View, free_spot_near, group_rect_around, run_capture_worker,
+    Shot, Store, Trashed, VIEW_SLOTS, View, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
     App, AppContext as _, Bounds, ClipboardEntry, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
@@ -36,7 +37,7 @@ use gpui::{
     MouseUpEvent, ParentElement as _, PathPromptOptions, PinchEvent, Pixels, PlatformInput, Point, Render, ScrollEvent, Styled as _,
     Task, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp, Paste, Redo, SelectAll, Undo};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -54,17 +55,53 @@ actions!(
         GroupSelected,
         ThinkAboutSelection,
         OrganizeByTopic,
-        PasteClipboard,
         FitAll,
+        ZoomIn,
+        ZoomOut,
+        ActualSize,
         TogglePalette,
         ToggleInbox,
+        ToggleActivity,
+        ToggleTrash,
+        ToggleViews,
         ToggleShortcuts,
         ToggleDisplay,
-        SelectAll,
-        Undo,
-        Redo
+        ToggleMinimap,
+        NewNote,
+        NewBoard,
+        RenameBoard,
+        DeleteBoard,
+        NextView,
+        PreviousView
     ]
 );
+
+/// Opens the board at this index of `Canvas::boards`.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = canvas, no_json)]
+pub struct SwitchBoard(pub usize);
+
+/// Glides to the saved view in this slot.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = canvas, no_json)]
+pub struct GoToView(pub u8);
+
+/// Saves where the window looks into this slot.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = canvas, no_json)]
+pub struct SaveView(pub u8);
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = canvas, no_json)]
+pub struct AlignSelection(pub Align);
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = canvas, no_json)]
+pub struct DistributeSelection(pub Axis);
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = canvas, no_json)]
+pub struct ExportAs(pub Export);
 
 const CONTEXT: &str = "Canvas";
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -126,8 +163,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-g", GroupSelected, Some(CONTEXT)),
         KeyBinding::new("cmd-j", ThinkAboutSelection, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-j", OrganizeByTopic, Some(CONTEXT)),
-        KeyBinding::new("cmd-v", PasteClipboard, Some(CONTEXT)),
+        KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
+        KeyBinding::new("cmd-n", NewNote, Some(CONTEXT)),
         KeyBinding::new("cmd-0", FitAll, Some(CONTEXT)),
+        KeyBinding::new("cmd-=", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("cmd--", ZoomOut, Some(CONTEXT)),
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
         KeyBinding::new("cmd-i", ToggleInbox, Some(CONTEXT)),
         KeyBinding::new("cmd-/", ToggleShortcuts, Some(CONTEXT)),
@@ -135,7 +175,22 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-left", AlignSelection(Align::Left), Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-right", AlignSelection(Align::Right), Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-up", AlignSelection(Align::Top), Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-down", AlignSelection(Align::Bottom), Some(CONTEXT)),
+        KeyBinding::new("alt-left", PreviousView, Some(CONTEXT)),
+        KeyBinding::new("alt-right", NextView, Some(CONTEXT)),
     ]);
+    let boards = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
+    cx.bind_keys(boards.into_iter().enumerate().map(|(ix, keys)| KeyBinding::new(keys, SwitchBoard(ix), Some(CONTEXT))));
+    let go = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
+    // ⌃⌥ and not ⌥⇧ saves: see views.rs.
+    let save = ["ctrl-alt-1", "ctrl-alt-2", "ctrl-alt-3", "ctrl-alt-4", "ctrl-alt-5", "ctrl-alt-6", "ctrl-alt-7", "ctrl-alt-8", "ctrl-alt-9"];
+    let slots = (1..=VIEW_SLOTS).zip(go).zip(save);
+    cx.bind_keys(slots.flat_map(|((slot, go), save)| {
+        [KeyBinding::new(go, GoToView(slot), Some(CONTEXT)), KeyBinding::new(save, SaveView(slot), Some(CONTEXT))]
+    }));
 }
 
 pub struct Canvas {
@@ -205,6 +260,11 @@ pub struct Canvas {
     /// File nodes on this board whose file is no longer where they point.
     missing: BTreeSet<NodeId>,
     focus: FocusHandle,
+    /// Menu bar actions dispatch along the focus path, so the canvas takes
+    /// the focus back whenever nothing holds it.
+    _refocus: gpui::Subscription,
+    /// What the menu bar was last built from.
+    menu_bar: Option<menus::Live>,
 }
 
 /// What the board menu exports to.
@@ -252,6 +312,7 @@ impl Canvas {
         camera.fit(graph.nodes.iter().map(|n| n.rect), window.viewport_size());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let _refocus = cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx));
 
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -309,6 +370,8 @@ impl Canvas {
             capture_running: Arc::new(AtomicBool::new(false)),
             missing: BTreeSet::new(),
             focus,
+            _refocus,
+            menu_bar: None,
         };
         this.check_files();
         this.restack();
@@ -1385,7 +1448,8 @@ impl Canvas {
     }
 
     fn delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typing_in_field() {
+        // Edit ▸ Delete reaches here even while a note is open for writing.
+        if self.typing_in_field() || self.editing.is_some() {
             return;
         }
         if let Some((from, to)) = self.selected_edge.take() {
@@ -1859,7 +1923,7 @@ impl Canvas {
     /// Clipboard image bytes become an image, copied files become what a drop
     /// of them would, an image's url downloads it, any other url is a link,
     /// and other text is a note.
-    fn paste(&mut self, _: &PasteClipboard, window: &mut Window, cx: &mut Context<Self>) {
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
         let viewport = Bounds::new(Point::default(), window.viewport_size());
         let mouse = window.mouse_position();
@@ -2112,14 +2176,7 @@ impl Canvas {
                     self.edit_label(from, to, window, cx);
                 }
             }
-            Hit::Empty if event.click_count == 2 => {
-                let at = (p.x - 20.0, p.y - 20.0);
-                let created = self.record(&[], window, cx, |store| Ok(vec![store.create_note("", "", Some(at))?.id]));
-                if let Some(id) = created.first() {
-                    self.raise(std::slice::from_ref(id));
-                    self.start_editing(id, window, cx);
-                }
-            }
+            Hit::Empty if event.click_count == 2 => self.write_note_at((p.x - 20.0, p.y - 20.0), window, cx),
             Hit::Empty => {
                 self.selected_edge = None;
                 let base =
@@ -2128,6 +2185,24 @@ impl Canvas {
                 self.interaction = Interaction::Marquee { start: p, current: p, base };
             }
         }
+    }
+
+    /// Makes an empty note with its top left at `at` and opens it for writing.
+    fn write_note_at(&mut self, at: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
+        let created = self.record(&[], window, cx, |store| Ok(vec![store.create_note("", "", Some(at))?.id]));
+        if let Some(id) = created.first() {
+            self.raise(std::slice::from_ref(id));
+            self.start_editing(id, window, cx);
+        }
+    }
+
+    fn new_note(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
+        if self.typing_in_field() {
+            return cx.propagate();
+        }
+        let viewport = window.viewport_size();
+        let center = self.camera.to_world(point(viewport.width / 2., viewport.height / 2.));
+        self.write_note_at((center.x - NOTE_SIZE.0 / 2., center.y - NOTE_SIZE.1 / 2.), window, cx);
     }
 
     fn press_node(
@@ -2314,43 +2389,43 @@ impl Canvas {
         cx.notify();
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let typing = self.editing.is_some() || self.typing_in_field();
-        let keys = &event.keystroke;
-        if keys.modifiers.platform && !keys.modifiers.shift && !keys.modifiers.alt && !keys.modifiers.control
-            && let Ok(n @ 1..=9) = keys.key.parse::<usize>()
-            && let Some(board) = self.boards.get(n - 1).map(|b| b.id.clone())
-        {
-            self.switch_board(&board, window, cx);
-            return;
-        }
-        let m = keys.modifiers;
-        if m.alt && m.platform && !m.shift && !m.control && !typing {
-            let how = match keys.key.as_str() {
-                "left" => Some(Align::Left),
-                "right" => Some(Align::Right),
-                "up" => Some(Align::Top),
-                "down" => Some(Align::Bottom),
-                _ => None,
-            };
-            if let Some(how) = how {
-                return self.align_selection(how, window, cx);
-            }
-        }
-        if m.alt && !m.platform && !m.shift && !typing {
-            if let Some(slot) = views::slot_of_key(&keys.key) {
-                if m.control { self.save_view(slot, window, cx) } else { self.go_to_view(slot, window, cx) }
-                return;
-            }
-            if let back @ ("left" | "right") = keys.key.as_str()
-                && !m.control
-            {
-                return self.step_views(back == "left", window, cx);
-            }
-        }
         if event.keystroke.key == "space" && !typing && !self.space_held {
             self.space_held = true;
             cx.notify();
+        }
+    }
+
+    /// The board, view and align keys belong to a field while one has the
+    /// keyboard: ⌥ and a digit types a character there.
+    fn leave_to_field(&self, cx: &mut Context<Self>) -> bool {
+        let typing = self.editing.is_some() || self.typing_in_field();
+        if typing {
+            cx.propagate();
+        }
+        typing
+    }
+
+    fn switch_board_at(&mut self, action: &SwitchBoard, window: &mut Window, cx: &mut Context<Self>) {
+        match self.boards.get(action.0).map(|b| b.id.clone()) {
+            Some(board) => self.switch_board(&board, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    /// Rebuilds the menu bar when the boards, the open board, the saved views
+    /// or the minimap switch it lists have changed.
+    fn sync_menu_bar(&mut self, cx: &mut Context<Self>) {
+        let live = menus::Live {
+            boards: self.boards.iter().map(|b| crate::boards::shown(&b.name)).collect(),
+            board: self.boards.iter().position(|b| &b.id == self.store.board()),
+            views: self.views.iter().map(|v| (v.slot, views::shown(&v.name, v.slot))).collect(),
+            minimap: minimap::is_shown(cx),
+        };
+        if self.menu_bar.as_ref() != Some(&live) {
+            cx.set_menus(menus::bar(&live));
+            self.menu_bar = Some(live);
         }
     }
 
@@ -2613,6 +2688,7 @@ struct Glide {
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fit_cards(window, cx);
+        self.sync_menu_bar(cx);
         if let Some(trip) = &self.trip {
             let now = cx.background_executor().now();
             self.camera = trip.camera(now, window.viewport_size());
@@ -2814,12 +2890,55 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::think_about_selection))
             .on_action(cx.listener(Self::organize_by_topic))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::new_note))
             .on_action(cx.listener(Self::fit_all))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.zoom_by(bottom_bar::ZOOM_STEP, window, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.zoom_by(1.0 / bottom_bar::ZOOM_STEP, window, cx)))
+            .on_action(cx.listener(|this, _: &ActualSize, window, cx| this.reset_zoom(window, cx)))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(|this, _: &ToggleInbox, _, cx| this.toggle_inbox(cx)))
+            .on_action(cx.listener(|this, _: &ToggleActivity, _, cx| this.toggle_activity(cx)))
+            .on_action(cx.listener(|this, _: &ToggleTrash, _, cx| this.toggle_trash(cx)))
+            .on_action(cx.listener(|this, _: &ToggleViews, window, cx| this.toggle_views(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleShortcuts, _, cx| this.toggle_shortcuts(cx)))
             .on_action(cx.listener(|this, _: &ToggleDisplay, _, cx| this.toggle_display(cx)))
+            .on_action(cx.listener(|this, _: &ToggleMinimap, _, cx| this.toggle_minimap(cx)))
+            .on_action(cx.listener(|this, _: &NewBoard, window, cx| this.new_board(window, cx)))
+            .on_action(cx.listener(|this, _: &RenameBoard, window, cx| this.start_renaming_board(window, cx)))
+            .on_action(cx.listener(|this, _: &DeleteBoard, window, cx| {
+                if this.boards.len() > 1 {
+                    this.set_board_menu(Menu::ConfirmDelete, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, action: &ExportAs, window, cx| this.export(action.0, window, cx)))
+            .on_action(cx.listener(Self::switch_board_at))
+            .on_action(cx.listener(|this, action: &GoToView, window, cx| {
+                if !this.leave_to_field(cx) {
+                    this.go_to_view(action.0, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, action: &SaveView, window, cx| {
+                if !this.leave_to_field(cx) {
+                    this.save_view(action.0, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PreviousView, window, cx| {
+                if !this.leave_to_field(cx) {
+                    this.step_views(true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextView, window, cx| {
+                if !this.leave_to_field(cx) {
+                    this.step_views(false, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, action: &AlignSelection, window, cx| {
+                if !this.leave_to_field(cx) {
+                    this.align_selection(action.0, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, action: &DistributeSelection, window, cx| this.distribute_selection(action.0, window, cx)))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.palette_move(false, cx)))
