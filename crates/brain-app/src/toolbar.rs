@@ -83,10 +83,11 @@ pub fn vertical_separator(c: &Colors) -> Div {
     div().flex_none().w(len(space::XXS)).my(len(space::XS)).border_l_1().border_color(c.neutral_4)
 }
 
-/// A shortcut as macOS menus show one: a single run of key symbols in the
-/// secondary text color, such as ⌘1 or ⇧⌘J, at the size of the text beside it.
+/// A shortcut, written as macOS menus show one: a single run of key symbols
+/// in the secondary text color, such as ⌘1 or ⇧⌘J, at the size of the text
+/// beside it. Other platforms spell it out (`keys::label`).
 pub fn shortcut(keys: impl Into<SharedString>, c: &Colors) -> Div {
-    on_row(div().flex_none().whitespace_nowrap().font_weight(weight::REGULAR), c.neutral_7, Highlight::Pointer, c).child(keys.into())
+    on_row(div().flex_none().whitespace_nowrap().font_weight(weight::REGULAR), c.neutral_7, Highlight::Pointer, c).child(crate::keys::label(keys))
 }
 
 /// A menu row's trailing note, such as when it happened: Body XS, secondary.

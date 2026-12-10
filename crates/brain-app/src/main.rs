@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod activity;
 mod align;
 mod block_editor;
@@ -14,6 +16,7 @@ mod editor;
 mod history;
 mod inbox;
 mod interaction;
+mod keys;
 mod kind;
 mod menus;
 mod minimap;
