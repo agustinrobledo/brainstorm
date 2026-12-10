@@ -55,10 +55,10 @@ impl Backdrop {
         c.ink = hex(sheet.ink);
         c.grain = hex(sheet.grain.0).opacity(sheet.grain.1);
         c.rule = hex(sheet.rule.0).opacity(sheet.rule.1);
-        // The brand pink is too close to the green mat's value; lift it to
-        // hold 3:1 there.
+        // The accent can sit too close to the green mat's value; lifting it
+        // toward white keeps selection rings and lit connections visible there.
         if self == Backdrop::Mat && dark {
-            c.color_1 = hex(0xffa8ff);
+            c.color_1 = c.color_1.blend(c.neutral_10.opacity(0.4));
         }
     }
 
