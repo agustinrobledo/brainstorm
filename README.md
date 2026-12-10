@@ -2,12 +2,25 @@
 
 An infinite canvas for notes, links, images and files, built with GPUI for macOS. Claude reads and writes the same canvas through a local MCP server, and can think about your notes from inside the app.
 
-## Run
+## Install
+
+Download `Brainstorm-<version>.dmg` from the latest [release](https://github.com/agustinrobledo/brainstorm/releases/latest), open it and drag Brainstorm to Applications. The build is for Apple silicon and needs macOS 12 or later.
+
+The app is signed ad hoc, not notarized. The first time, macOS says it can't check the app: open System Settings › Privacy & Security and press Open Anyway. Updates installed from inside the app don't ask again.
+
+To build it yourself:
 
 ```sh
-./scripts/bundle.sh          # builds target/Brainstorm.app (release)
+./scripts/bundle.sh          # builds target/Brainstorm.app (release), with brain-mcp inside
+./scripts/dmg.sh             # builds target/Brainstorm-<version>.dmg
 open target/Brainstorm.app
 ```
+
+## Updates
+
+The app checks GitHub Releases at launch and once a day. Settings › Updates shows a newer version, installs it over the app in place and restarts. The Settings button on the bottom bar carries a dot while one is waiting.
+
+To publish a version, bump `version` in `crates/brain-app/Cargo.toml` and push a matching tag (`v0.2.0`). The release workflow builds the dmg and attaches it to a new release.
 
 ## Features
 
@@ -67,11 +80,13 @@ These run the `claude` CLI (`claude -p`), so it has to be installed and signed i
 - Backspace deletes the selection. What you or Claude delete waits in the Trash at the bottom left for 30 days, and pressing it there brings it back where it was, with its connections. A deleted board's nodes go there too. An empty note is just deleted.
 - While the app runs it copies the database to `backups/` once a day and keeps the last 14.
 
-### Appearance
+### Settings
 
-- Light, dark, or follow the system, from the bottom bar. The bottom bar also lists every keyboard shortcut.
+- Cmd+, or the Settings button on the bottom bar opens Settings. Appearance picks light, dark or the system's, and the canvas background. Claude shows the `claude` CLI's version and account, and switches that connect Claude Code and Claude Desktop to the canvas. Updates is described above.
 
 ## Claude (MCP)
+
+Settings › Claude registers the brain-mcp that ships inside the app with Claude Code (`claude mcp add -s user`) and with Claude Desktop (`claude_desktop_config.json`, which takes effect after restarting Claude Desktop). To register a build from source by hand:
 
 ```sh
 cargo build --release -p brain-mcp

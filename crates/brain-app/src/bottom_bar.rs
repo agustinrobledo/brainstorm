@@ -2,31 +2,28 @@
 //! Shortcuts opens a popover listing every shortcut, Activity one listing
 //! what Claude changed, Inbox one listing what waits for a place and Trash one listing what was deleted; in the center, Ask Claude
 //! opens the ask field; on the right, the saved views, the zoom controls, the minimap's switch and
-//! Display, whose popover holds the appearance and the background. At most one popover is open
+//! Settings, which opens the Settings dialog. At most one popover is open
 //! (`Canvas::popover`). Presses on the bar never reach the canvas.
 
 use crate::activity;
 use crate::align::{Align, Axis};
 use crate::boards;
-use crate::backdrop::{self, Backdrop};
-use crate::camera::Camera;
 use crate::canvas::{Canvas, Popover, Thinking};
 use crate::inbox;
 use crate::views;
 use crate::trash;
 use brain_core::{Activity, Node, Trashed, View};
 use crate::style::{
-    self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MAP_TRIFOLD, ICON_MINUS,
-    ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, ICON_TRASH, ICON_TRAY, Typography as _, len, motion, space, text, weight,
+    self, Colors, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MAP_TRIFOLD, ICON_MINUS,
+    ICON_PLUS, ICON_SLIDERS, ICON_SPARKLE, ICON_TRASH, ICON_TRAY, Typography as _, len, motion, space, text, weight,
 };
 use crate::top_bar;
 use crate::toolbar::{self, MENU_WIDTH, control, group, icon, keycap, menu_heading, pressable, vertical_separator};
 use gpui::{
     Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, ease_out_quint, linear_color_stop,
+    ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, ease_out_quint, linear_color_stop,
     linear_gradient, prelude::FluentBuilder as _, px,
 };
-use gpui_component::ActiveTheme as _;
 use gpui_component::scroll::{Scrollable, ScrollableElement as _};
 
 /// The bar's groups and the S of room around them.
@@ -88,7 +85,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             ("Search every board", &[Key("⌘"), Key("K")]),
             ("Open the inbox", &[Key("⌘"), Key("I")]),
             ("Show shortcuts", &[Key("⌘"), Key("/")]),
-            ("Display settings", &[Key("⌘"), Key(",")]),
+            ("Settings", &[Key("⌘"), Key(",")]),
             ("Switch board", &[Key("⌘"), Key("1–9")]),
             ("Pan", &[Key("Space"), Gesture("Drag")]),
             ("Zoom", &[Key("⌘"), Gesture("Scroll")]),
@@ -271,14 +268,13 @@ pub fn render(
     let fit = control("fit", &c, cx, |canvas, window, cx| canvas.fit(window, cx))
         .child(icon(ICON_CORNERS_OUT, c.neutral_10))
         .tooltip(toolbar::tooltip("Fit everything", &["⌘", "0"], &c));
-    let display = control("display", &c, cx, |canvas, _, cx| canvas.toggle_display(cx))
-        .when(shown(Popover::Display), |el| el.bg(c.neutral_3))
-        .child(icon(ICON_CIRCLE_HALF, c.neutral_10))
-        .tooltip(toolbar::tooltip("Display", &["⌘", ","], &c));
-    let display_menu = shown(Popover::Display).then(|| {
-        let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
-        surface(&c, room, Side::Right).child(scroll_body("display-popover").child(appearance(&c, cx)).child(backdrops(&c, cx)))
+    let update_waiting = matches!(crate::updater::state(cx).0, crate::updater::Update::Available(_) | crate::updater::Update::Ready(_));
+    let gear = div().relative().flex_none().child(icon(ICON_SLIDERS, c.neutral_10)).when(update_waiting, |el| {
+        el.child(div().absolute().top(len(-UNSEEN_DOT / 2.)).right(len(-UNSEEN_DOT / 2.)).size(len(UNSEEN_DOT)).rounded_full().bg(c.color_1))
     });
+    let settings = control("settings", &c, cx, |canvas, _, cx| canvas.toggle_settings(cx))
+        .child(gear)
+        .tooltip(toolbar::tooltip("Settings", &["⌘", ","], &c));
 
     // Spans the bottom edge so the canvas color can fade in behind the groups,
     // mirroring the top bar: none at the top, neutral-1 over the lower half.
@@ -352,9 +348,8 @@ pub fn render(
                     .child(fit)
                     .child(map)
                     .child(vertical_separator(&c))
-                    .child(display)
-                    .children(views_list)
-                    .children(display_menu),
+                    .child(settings)
+                    .children(views_list),
             ),
         )
 }
@@ -474,85 +469,6 @@ fn shortcuts_popover(c: &Colors, max_height: Pixels) -> impl IntoElement {
             .child(div().text_style(text::M).font_weight(weight::MEDIUM).child("Shortcuts"))
             .children(GROUPS.iter().map(|(name, rows)| shortcut_group(name, rows, c))),
     )
-}
-
-/// How tall a backdrop's preview is.
-const SWATCH_HEIGHT: f32 = 40.;
-/// Backdrop tiles in a row of the popover.
-const PER_ROW: usize = 3;
-
-/// One tile per backdrop: a live preview of the material over its name, the
-/// chosen one ringed in color-1.
-fn backdrops(c: &Colors, cx: &mut Context<Canvas>) -> Div {
-    let chosen = backdrop::chosen(cx);
-    let mode = cx.theme().mode;
-    let mut tiles = Backdrop::ALL.into_iter().map(|material| {
-        // Each preview as the canvas would look with it, whichever is chosen now.
-        let look = style::colors_for(mode, material);
-        let preview = canvas(|_, _, _| {}, move |bounds, _, window, _| {
-            let camera = Camera { offset: gpui::point(px(-7.), px(-5.)), zoom: 0.5 };
-            backdrop::paint(material, &camera, bounds, &look, window);
-        })
-        .size_full();
-        pressable(SharedString::from(material.label()), c, cx, move |_, window, cx| {
-            backdrop::choose(material, window, cx);
-            cx.notify();
-        })
-        .flex_1()
-        .min_w_0()
-        .flex_col()
-        .items_stretch()
-        .gap(len(space::XXS))
-        .p(len(space::XXS))
-        .hover(|el| el.bg(c.neutral_3))
-        .child(
-            div()
-                .h(px(SWATCH_HEIGHT))
-                .rounded(len(look.radius.s))
-                .overflow_hidden()
-                .border_1()
-                .border_color(c.neutral_4)
-                .when(chosen == material, |el| el.shadow(vec![style::ring(c.color_1)]))
-                .child(preview),
-        )
-        .child(div().text_style(text::XS).text_center().truncate().child(material.label()))
-    });
-    div()
-        .flex()
-        .flex_col()
-        .gap(len(space::XXS))
-        .child(header("Background", c))
-        .children((0..Backdrop::ALL.len().div_ceil(PER_ROW)).map(|_| {
-            div().flex().gap(len(space::XXS)).children(tiles.by_ref().take(PER_ROW))
-        }))
-}
-
-/// A single-choice Toggle group: toolbar controls with XXS between them,
-/// the chosen appearance pressed (neutral-3).
-fn appearance(c: &Colors, cx: &mut Context<Canvas>) -> Div {
-    let chosen = style::appearance(cx);
-    let mut option = |id: &'static str, label: &'static str, path, choice: Appearance| {
-        control(id, c, cx, move |_, window, cx| {
-            style::choose_appearance(choice, window, cx);
-            cx.notify();
-        })
-            .flex_1()
-            .justify_center()
-            .when(chosen == choice, |el| el.bg(c.neutral_3))
-            .child(icon(path, c.neutral_10))
-            .child(label)
-    };
-    let options = [
-        option("theme-system", "System", ICON_CIRCLE_HALF, Appearance::System),
-        option("theme-light", "Light", ICON_SUN, Appearance::Light),
-        option("theme-dark", "Dark", ICON_MOON, Appearance::Dark),
-    ];
-    div()
-        .flex()
-        .flex_col()
-        .gap(len(space::XXS))
-        .child(header("Appearance", c))
-        .child(div().flex().gap(len(space::XXS)).children(options))
 }
 
 fn header(name: &'static str, c: &Colors) -> Div {
