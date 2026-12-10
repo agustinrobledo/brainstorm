@@ -1,7 +1,7 @@
 use crate::canvas::Canvas;
 use crate::toolbar::{self, CONTROL_HEIGHT};
 use crate::top_bar;
-use crate::style::{self, ICON_MAGNIFYING_GLASS, Typography as _, len, space, text, weight};
+use crate::style::{self, Typography as _, len, space, text, weight};
 use brain_core::{Board, Graph, Hit, MATCH_END, MATCH_START, Node, NodeKind, Store};
 use gpui::{
     AppContext as _, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement,
@@ -101,47 +101,40 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
         .inset_0()
         .occlude()
         .flex()
-        .items_start()
-        .justify_center()
-        // The popover's XXS padding above the input, taken from the field's top.
-        .pt(len((top_bar::HEIGHT - CONTROL_HEIGHT) / 2. - space::XXS))
-        .bg(c.backdrop)
+        .flex_col()
+        .items_center()
+        .gap(len(space::XXS))
+        .pt(len((top_bar::HEIGHT - CONTROL_HEIGHT) / 2.))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|canvas, _, window, cx| canvas.close_palette(window, cx)),
         )
         .child(
+            top_bar::search_field(&c)
+                .text_color(c.neutral_10)
+                .shadow(vec![style::ring(c.color_1.opacity(0.5))])
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&palette.input)
+                            .appearance(false)
+                            .text_style(text::S)
+                            .p_0()
+                            .h(len(text::S.line)),
+                    ),
+                ),
+        )
+        .child(
             div()
-                .w(px(toolbar::FIELD_WIDTH))
+                .w(px(top_bar::SEARCH_WIDTH))
                 .flex()
                 .flex_col()
-                .gap(len(space::XXS))
                 .p(len(space::XXS))
                 .overflow_hidden()
                 .map(|el| toolbar::menu_surface(el, &c))
                 .text_style(text::S)
                 .text_color(c.neutral_10)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(len(space::XS))
-                        .px(len(space::XS))
-                        .h(len(CONTROL_HEIGHT))
-                        .rounded(len(c.radius.s))
-                        .bg(c.neutral_3)
-                        .child(toolbar::icon(ICON_MAGNIFYING_GLASS, c.neutral_7))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&palette.input)
-                                    .appearance(false)
-                                    .text_style(text::S)
-                                    .p_0()
-                                    .h(len(text::S.line)),
-                            ),
-                        ),
-                )
                 .when(nothing, |el| {
                     el.child(
                         div()
