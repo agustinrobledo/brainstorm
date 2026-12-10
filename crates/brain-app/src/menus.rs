@@ -7,7 +7,7 @@ use crate::align::{Align, Axis};
 use crate::canvas::{
     ActualSize, AlignSelection, ConnectSelected, DeleteBoard, DeleteSelected, DistributeSelection, Export, ExportAs, FitAll,
     GoToView, GroupSelected, NewBoard, NewNote, NextView, OrganizeByTopic, PreviousView, RenameBoard, SaveView, SwitchBoard,
-    ThinkAboutSelection, ToggleActivity, ToggleDisplay, ToggleInbox, ToggleMinimap, TogglePalette, ToggleShortcuts, ToggleTrash,
+    ThinkAboutSelection, ToggleActivity, ToggleInbox, ToggleMinimap, TogglePalette, ToggleSettings, ToggleShortcuts, ToggleTrash,
     ToggleViews, ZoomIn, ZoomOut,
 };
 use brain_core::VIEW_SLOTS;
@@ -70,6 +70,8 @@ pub fn bar(live: &Live) -> Vec<Menu> {
 
     vec![
         Menu::new("Brainstorm").items([
+            MenuItem::action("Settings…", ToggleSettings),
+            MenuItem::separator(),
             MenuItem::action("Hide Brainstorm", Hide),
             MenuItem::action("Hide Others", HideOthers),
             MenuItem::action("Show All", ShowAll),
@@ -117,8 +119,6 @@ pub fn bar(live: &Live) -> Vec<Menu> {
             MenuItem::action("Next View", NextView),
             MenuItem::submenu(Menu::new("Go to View").items(go_to).disabled(live.views.is_empty())),
             MenuItem::submenu(Menu::new("Save View").items(save_into)),
-            MenuItem::separator(),
-            MenuItem::action("Display…", ToggleDisplay),
         ]),
         Menu::new("Board").items(
             boards.chain([

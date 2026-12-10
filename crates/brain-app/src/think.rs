@@ -251,7 +251,7 @@ pub fn parse_topics(stdout: &str, count: usize) -> Result<Vec<Topic>> {
     Ok(topics)
 }
 
-fn binary() -> Option<PathBuf> {
+pub fn binary() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("BRAIN_CLAUDE") {
         return Some(p.into());
     }

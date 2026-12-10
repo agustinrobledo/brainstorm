@@ -785,36 +785,64 @@ fn escape_closes_the_shortcuts_before_clearing_the_selection(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn cmd_slash_and_cmd_comma_toggle_shortcuts_and_display(cx: &mut TestAppContext) {
+fn cmd_slash_and_cmd_comma_toggle_shortcuts_and_settings(cx: &mut TestAppContext) {
     let mut b = open(cx, two_notes_only);
     let open_now = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.popover);
     b.cx.simulate_keystrokes("cmd-/");
     assert_eq!(open_now(&mut b), Some(Popover::Shortcuts));
     b.cx.simulate_keystrokes("cmd-/");
     assert_eq!(open_now(&mut b), None);
+    let settings_open = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.settings.is_some());
     b.cx.simulate_keystrokes("cmd-,");
-    assert_eq!(open_now(&mut b), Some(Popover::Display));
+    assert!(settings_open(&mut b));
     b.cx.simulate_keystrokes("cmd-,");
-    assert_eq!(open_now(&mut b), None);
+    assert!(!settings_open(&mut b));
 }
 
 #[gpui::test]
-fn opening_display_closes_shortcuts_and_trash(cx: &mut TestAppContext) {
+fn opening_settings_closes_the_popovers(cx: &mut TestAppContext) {
     let b = open(cx, two_notes_only);
     for first in [Canvas::toggle_shortcuts, Canvas::toggle_trash] {
         b.canvas.update(b.cx, |c, cx| first(c, cx));
-        b.canvas.update(b.cx, |c, cx| c.toggle_display(cx));
-        assert_eq!(b.canvas.read_with(b.cx, |c, _| c.popover), Some(Popover::Display));
+        b.canvas.update(b.cx, |c, cx| c.toggle_settings(cx));
+        assert_eq!(b.canvas.read_with(b.cx, |c, _| (c.popover, c.settings.is_some())), (None, true));
+        b.canvas.update(b.cx, |c, cx| c.toggle_settings(cx));
     }
-    b.canvas.update(b.cx, |c, cx| c.toggle_shortcuts(cx));
-    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.popover), Some(Popover::Shortcuts), "one slot");
+}
+
+#[gpui::test]
+fn settings_keep_keys_off_the_canvas_and_escape_closes_them(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("cmd-, backspace");
+    assert_eq!(b.titles(), ["A", "B"], "nothing is deleted behind the dialog");
+
+    b.cx.simulate_keystrokes("escape");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.settings.is_none()));
+    b.assert_selected(&[&a]);
+}
+
+#[gpui::test]
+fn settings_switch_sections(cx: &mut TestAppContext) {
+    use crate::settings::Section;
+    let b = open(cx, two_notes_only);
+    b.canvas.update(b.cx, |c, cx| c.toggle_settings(cx));
+    let section = |b: &Bench| b.canvas.read_with(b.cx, |c, _| c.settings.as_ref().map(|s| s.section));
+    assert_eq!(section(&b), Some(Section::Appearance));
+    for to in [Section::Claude, Section::Updates] {
+        b.canvas.update(b.cx, |c, cx| c.show_section(to, cx));
+        b.cx.run_until_parked();
+        assert_eq!(section(&b), Some(to));
+    }
 }
 
 #[gpui::test]
 fn switching_the_theme_mode_reapplies_the_theme_colors(cx: &mut TestAppContext) {
     use gpui_component::{ActiveTheme as _, ThemeMode};
     let b = open(cx, two_notes_only);
-    b.canvas.update(b.cx, |c, cx| c.toggle_display(cx));
+    b.canvas.update(b.cx, |c, cx| c.toggle_settings(cx));
     for (mode, canvas) in [(ThemeMode::Light, 0xffffff), (ThemeMode::Dark, 0x000000)] {
         b.cx.update(|_, cx| crate::style::set_mode(mode, cx));
         b.cx.run_until_parked();

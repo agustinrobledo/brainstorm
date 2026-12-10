@@ -23,7 +23,10 @@ mod backdrop;
 mod node_view;
 mod palette;
 mod style;
+mod settings;
 mod think;
+mod updater;
+mod claude_link;
 mod toolbar;
 mod trash;
 mod trip;
@@ -73,6 +76,7 @@ fn main() {
         block_editor::bind_keys(cx);
         menus::install(cx);
 
+        updater::start(cx);
         open_main_window(cx);
         listen_for_capture_hotkey(cx);
         std::thread::spawn(back_up_daily);
