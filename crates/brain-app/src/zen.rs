@@ -217,7 +217,7 @@ pub fn render(
         shadows.insert(0, style::ring(c.color_1.opacity(ring)));
     }
     // The card's radius scales with the camera; the page's does not.
-    let corner = c.radius.m * zoom + (c.radius.m - c.radius.m * zoom) * openness;
+    let corner = style::RADII.m * zoom + (style::RADII.m - style::RADII.m * zoom) * openness;
     let sheet = div()
         .absolute()
         .left(sheet.origin.x)

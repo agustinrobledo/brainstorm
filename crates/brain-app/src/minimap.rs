@@ -131,7 +131,7 @@ pub fn render(
         .w(map.frame.size.width)
         .h(map.frame.size.height)
         .overflow_hidden()
-        .rounded(len(c.radius.m))
+        .rounded(len(style::RADII.m))
         .bg(c.popup)
         .shadow(style::shadow_m(&c))
         .cursor(if steering { CursorStyle::ClosedHand } else { CursorStyle::PointingHand })

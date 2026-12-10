@@ -1,6 +1,6 @@
 use crate::canvas::{Canvas, Export};
 use crate::style::{self, Colors, ICON_ARROW_UP_RIGHT, ICON_CARET_DOWN, ICON_CHECK, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
-use crate::toolbar::{CONTROL_HEIGHT, MENU_WIDTH, control, icon, keycap, menu_heading, pressable};
+use crate::toolbar::{CONTROL_HEIGHT, Highlight, MENU_PADDING, MENU_WIDTH, control, icon, menu_heading, menu_row, menu_surface, pressable, row_icon, shortcut};
 use crate::top_bar;
 use brain_core::{BoardId, TRASH_DAYS};
 use gpui::{
@@ -41,7 +41,7 @@ fn board_name(canvas: &Canvas) -> String {
     canvas.boards.iter().find(|b| &b.id == canvas.board_id()).map(|b| b.name.clone()).unwrap_or_default()
 }
 
-fn shown(name: &str) -> String {
+pub fn shown(name: &str) -> String {
     if name.trim().is_empty() { "Untitled board".into() } else { name.to_owned() }
 }
 
@@ -59,7 +59,7 @@ pub fn switcher(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .items_center()
                 .px(len(space::XS))
                 .py(len(space::XXS))
-                .rounded(len(c.radius.s))
+                .rounded(len(style::RADII.s))
                 .bg(c.neutral_3)
                 .text_color(c.neutral_10)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -94,16 +94,11 @@ pub fn overlay(canvas: &Canvas, cx: &mut Context<Canvas>) -> Option<AnyElement> 
 }
 
 pub(crate) fn item(id: impl Into<gpui::ElementId>, c: &Colors, cx: &mut Context<Canvas>, on_click: impl Fn(&mut Canvas, &mut Window, &mut Context<Canvas>) + 'static) -> gpui::Stateful<gpui::Div> {
-    let fill = c.neutral_3;
-    div()
-        .id(id)
+    menu_row(id, Highlight::Pointer, c)
         .flex()
         .items_center()
         .gap(len(space::XS))
         .p(len(space::XS))
-        .rounded(len(c.radius.s))
-        .cursor_pointer()
-        .hover(move |el| el.bg(fill))
         .on_click(cx.listener(move |canvas, _, window, cx| on_click(canvas, window, cx)))
 }
 
@@ -121,19 +116,9 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
                 canvas.set_board_menu(Menu::Closed, window, cx);
                 canvas.switch_board(&target, window, cx);
             })
-            .child(div().flex_none().size(len(text::S.size)).when(chosen, |el| el.child(icon(ICON_CHECK, c.neutral_10))))
+            .child(div().flex_none().size(len(text::S.size)).when(chosen, |el| el.child(row_icon(ICON_CHECK, c.neutral_10, &c))))
             .child(div().flex_1().min_w_0().truncate().child(name))
-            .when(ix < 9, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .ml(len(space::S))
-                        .flex()
-                        .gap(len(space::XXS))
-                        .child(keycap("⌘", c.neutral_3, &c))
-                        .child(keycap((ix + 1).to_string(), c.neutral_3, &c)),
-                )
-            })
+            .when(ix < 9, |el| el.child(shortcut(format!("⌘{}", ix + 1), &c).ml(len(space::S))))
             .into_any_element(),
         );
     }
@@ -142,10 +127,10 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
         canvas.set_board_menu(Menu::Closed, window, cx);
         canvas.new_board(window, cx);
     })
-    .child(icon(ICON_PLUS, c.neutral_10))
+    .child(row_icon(ICON_PLUS, c.neutral_10, &c))
     .child("New board");
     let rename = item("board-rename", &c, cx, |canvas, window, cx| canvas.start_renaming_board(window, cx))
-        .child(icon(ICON_PENCIL_SIMPLE, c.neutral_10))
+        .child(row_icon(ICON_PENCIL_SIMPLE, c.neutral_10, &c))
         .child("Rename board");
     let separator2 = div().my(len(space::XXS)).mx(len(space::XS)).border_t_1().border_color(c.neutral_4);
     let exports: Vec<AnyElement> = [
@@ -156,32 +141,29 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
     .into_iter()
     .map(|(id, format, label)| {
         item(id, &c, cx, move |canvas, window, cx| canvas.export(format, window, cx))
-            .child(icon(ICON_ARROW_UP_RIGHT, c.neutral_10))
+            .child(row_icon(ICON_ARROW_UP_RIGHT, c.neutral_10, &c))
             .child(div().flex_1().child(label))
             .into_any_element()
     })
     .collect();
-    let delete = div()
-        .id("board-delete")
-        .flex()
-        .items_center()
-        .gap(len(space::XS))
-        .p(len(space::XS))
-        .rounded(len(c.radius.s))
-        .child(icon(ICON_TRASH, if only_one { c.neutral_6 } else { c.error }))
-        .child(div().flex_1().child("Delete board…"))
-        .map(|el| {
-            if only_one {
-                el.text_color(c.neutral_6)
-                    .child(div().flex_none().ml(len(space::S)).text_style(text::XS).child("Only board"))
-            } else {
-                let fill = c.neutral_3;
-                el.text_color(c.error)
-                    .cursor_pointer()
-                    .hover(move |el| el.bg(fill))
-                    .on_click(cx.listener(|canvas, _, window, cx| canvas.set_board_menu(Menu::ConfirmDelete, window, cx)))
-            }
-        });
+    let delete = if only_one {
+        div()
+            .flex()
+            .items_center()
+            .gap(len(space::XS))
+            .p(len(space::XS))
+            .text_color(c.neutral_6)
+            .child(icon(ICON_TRASH, c.neutral_6))
+            .child(div().flex_1().child("Delete board…"))
+            .child(div().flex_none().ml(len(space::S)).text_style(text::XS).child("Only board"))
+            .into_any_element()
+    } else {
+        item("board-delete", &c, cx, |canvas, window, cx| canvas.set_board_menu(Menu::ConfirmDelete, window, cx))
+            .text_color(c.error)
+            .child(row_icon(ICON_TRASH, c.error, &c))
+            .child(div().flex_1().child("Delete board…"))
+            .into_any_element()
+    };
 
     div()
         .absolute()
@@ -196,10 +178,8 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .w(px(MENU_WIDTH))
                 .flex()
                 .flex_col()
-                .p(len(space::XXS))
-                .rounded(len(c.radius.s))
-                .bg(c.popup)
-                .shadow(style::shadow_m(&c))
+                .p(len(MENU_PADDING))
+                .map(|el| menu_surface(el, &c))
                 .text_style(text::S)
                 .text_color(c.neutral_10)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -252,7 +232,7 @@ fn confirm_delete(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement
                 .flex_col()
                 .gap(len(space::S))
                 .p(len(space::M))
-                .rounded(len(c.radius.m))
+                .rounded(len(style::RADII.m))
                 .bg(c.popup)
                 .shadow(style::shadow_m(&c))
                 .text_color(c.neutral_10)

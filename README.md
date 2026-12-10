@@ -82,7 +82,8 @@ These run the `claude` CLI (`claude -p`), so it has to be installed and signed i
 
 ### Settings
 
-- Cmd+, or the Settings button on the bottom bar opens Settings. Appearance picks light, dark or the system's, and the canvas background. Claude shows the `claude` CLI's version and account, and switches that connect Claude Code and Claude Desktop to the canvas. Updates is described above.
+- Cmd+, or the Settings button on the bottom bar opens Settings. Appearance picks light, dark or the system's, and the canvas page tint and pattern. Claude shows the `claude` CLI's version and account, and switches that connect Claude Code and Claude Desktop to the canvas. Updates is described above.
+- Every command is in the menu bar with its shortcut. Help ▸ Keyboard Shortcuts (Cmd+/) lists the rest, like gestures.
 
 ## Claude (MCP)
 
