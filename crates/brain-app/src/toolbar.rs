@@ -1,11 +1,11 @@
 //! Pieces of the theme's Toolbar shared by the top and bottom bars, plus the
-//! keycap used wherever a shortcut is shown.
+//! way a shortcut is shown everywhere.
 
 use crate::canvas::Canvas;
 use crate::style::{self, Colors, Typography as _, len, space, text, weight};
 use gpui::{
     AnyView, App, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, svg,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, svg,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -77,25 +77,15 @@ pub fn vertical_separator(c: &Colors) -> Div {
     div().flex_none().w(len(space::XXS)).my(len(space::XS)).border_l_1().border_color(c.neutral_4)
 }
 
-/// A key or gesture. The theme has no keyboard-key component; this composes
-/// its foundations: neutral-3 fill, radius XS, Body XS medium.
-pub fn keycap(key: impl Into<SharedString>, fill: gpui::Hsla, c: &Colors) -> Div {
-    div()
-        .min_w(len(text::XS.line + space::XXS * 2.))
-        .flex()
-        .justify_center()
-        .px(len(space::XXS))
-        .rounded(len(c.radius.xs))
-        .bg(fill)
-        .text_style(text::XS)
-        .font_weight(weight::MEDIUM)
-        .text_color(c.neutral_10)
-        .child(key.into())
+/// A shortcut as macOS menus show one: a single run of key symbols in the
+/// secondary text color, such as ⌘1 or ⇧⌘J, at the size of the text beside it.
+pub fn shortcut(keys: impl Into<SharedString>, c: &Colors) -> Div {
+    div().flex_none().whitespace_nowrap().font_weight(weight::REGULAR).text_color(c.neutral_7).child(keys.into())
 }
 
-/// A tooltip for a control: `label`, then `keys` as keycaps. gpui-component's
+/// A tooltip for a control: `label`, then its shortcut. gpui-component's
 /// tooltip supplies the placement and motion; the surface is the theme's Popover.
-pub fn tooltip(label: &'static str, keys: &'static [&'static str], c: &Colors) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub fn tooltip(label: &'static str, keys: Option<&'static str>, c: &Colors) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let c = *c;
     move |window, cx| {
         Tooltip::element(move |_, _| {
@@ -106,9 +96,7 @@ pub fn tooltip(label: &'static str, keys: &'static [&'static str], c: &Colors) -
                 .text_style(text::S)
                 .text_color(c.neutral_10)
                 .child(label)
-                .when(!keys.is_empty(), |el| {
-                    el.child(div().flex().gap(len(space::XXS)).children(keys.iter().map(|key| keycap(*key, c.neutral_3, &c))))
-                })
+                .children(keys.map(|keys| shortcut(keys, &c)))
         })
         .bg(c.popup)
         .border_0()

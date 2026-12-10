@@ -4,7 +4,7 @@
 use crate::bottom_bar;
 use crate::canvas::Canvas;
 use crate::style::{self, Typography as _, len, space, text};
-use crate::toolbar::{FIELD_WIDTH, control, keycap, menu_heading};
+use crate::toolbar::{FIELD_WIDTH, control, menu_heading, shortcut};
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
@@ -71,14 +71,7 @@ pub fn render(field: &Field, organizable: bool, cx: &mut Context<Canvas>) -> imp
                             .mt(len(space::XXS))
                             .justify_between()
                             .child("Organize by topic")
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(len(space::XXS))
-                                    .child(keycap("⌘", c.neutral_3, &c))
-                                    .child(keycap("⇧", c.neutral_3, &c))
-                                    .child(keycap("J", c.neutral_3, &c)),
-                            ),
+                            .child(shortcut("⇧⌘J", &c)),
                     )
                 })
         )
