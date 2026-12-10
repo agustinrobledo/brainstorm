@@ -144,11 +144,11 @@ pub fn menu_heading(label: &'static str, first: bool, c: &Colors) -> Div {
 /// to the accent's text color with it.
 pub const MENU_ROW_GROUP: &str = "menu-row";
 
-/// A menu or popover surface: the popup fill a little see-through, a
-/// hairline edge, radius M and elevation M.
+/// A menu or popover surface: the popup fill, a hairline edge, radius M and
+/// elevation M.
 pub fn menu_surface<E: Styled>(el: E, c: &Colors) -> E {
     el.rounded(len(c.radius.m))
-        .bg(c.popup.opacity(style::MENU_FILL))
+        .bg(c.popup)
         .border_1()
         .border_color(c.neutral_10.opacity(style::HAIRLINE))
         .shadow(style::shadow_m(c))

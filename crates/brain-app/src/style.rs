@@ -84,11 +84,10 @@ pub mod motion {
     }
 }
 
-/// Menus and popovers. GPUI cannot blur what lies behind them, so, like a
-/// macOS menu, they let a little of it show through their fill, edged by a
-/// hairline of the text color at this strength.
-pub const MENU_FILL: f32 = 0.93;
-pub const HAIRLINE: f32 = 0.1;
+/// The edge of menus and popovers: the text color at this strength. Their
+/// fill is solid; GPUI cannot blur what lies behind, and an unblurred
+/// see-through fill lets the cards' text show through the menu's.
+pub const HAIRLINE: f32 = 0.16;
 /// The corners of a highlighted menu row's pill.
 pub const MENU_ROW_RADIUS: f32 = 5.0;
 

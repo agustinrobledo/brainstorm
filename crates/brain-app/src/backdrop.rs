@@ -55,10 +55,9 @@ impl Backdrop {
         c.ink = hex(sheet.ink);
         c.grain = hex(sheet.grain.0).opacity(sheet.grain.1);
         c.rule = hex(sheet.rule.0).opacity(sheet.rule.1);
-        // The accent can sit too close to the green mat's value; lifting it
-        // toward white keeps selection rings and lit connections visible there.
-        if self == Backdrop::Mat && dark {
-            c.color_1 = c.color_1.blend(c.neutral_10.opacity(0.4));
+        if let Some(accent) = sheet.accent {
+            c.color_1 = hex(accent.color);
+            c.on_color_1 = hex(accent.on);
         }
     }
 
@@ -78,6 +77,7 @@ impl Backdrop {
                 grain: (0x1d3fcf, 0.22),
                 rule: (0x1d3fcf, 0.6),
                 tint: None,
+                accent: Some(Accent { color: 0x1d3fcf, on: 0xffffff }),
             },
             (Backdrop::Blueprint, true) => Sheet {
                 page: Some(0x1d3fcf),
@@ -85,6 +85,7 @@ impl Backdrop {
                 grain: (0xffffff, 0.28),
                 rule: (0xffffff, 0.75),
                 tint: None,
+                accent: Some(Accent { color: 0xffd23f, on: 0x1a2560 }),
             },
             // A pale gray mat with dark green-gray lines.
             (Backdrop::Mat, false) => Sheet {
@@ -93,6 +94,7 @@ impl Backdrop {
                 grain: (0x3d5248, 0.12),
                 rule: (0x3d5248, 0.32),
                 tint: None,
+                accent: Some(Accent { color: 0x1f7a52, on: 0xffffff }),
             },
             (Backdrop::Mat, true) => Sheet {
                 page: Some(0x24664c),
@@ -100,6 +102,7 @@ impl Backdrop {
                 grain: (0xbfe3c9, 0.16),
                 rule: (0xe2f4e6, 0.42),
                 tint: None,
+                accent: Some(Accent { color: 0xf2c14e, on: 0x1f2a22 }),
             },
             (Backdrop::Drafting, false) => Sheet {
                 page: Some(0xf4f0e6),
@@ -107,6 +110,7 @@ impl Backdrop {
                 grain: (0x5d7fa3, 0.16),
                 rule: (0x5d7fa3, 0.4),
                 tint: None,
+                accent: Some(Accent { color: 0xb8322a, on: 0xffffff }),
             },
             // A slate drafting board ruled in chalk.
             (Backdrop::Drafting, true) => Sheet {
@@ -115,6 +119,7 @@ impl Backdrop {
                 grain: (0xe6dcc0, 0.10),
                 rule: (0xe6dcc0, 0.28),
                 tint: None,
+                accent: Some(Accent { color: 0xe6b85c, on: 0x1e252c }),
             },
         }
     }
@@ -155,15 +160,25 @@ struct Sheet {
     /// Heavy marks: major lines, crosses, the mat's guides.
     rule: (u32, f32),
     tint: Option<&'static Tint>,
+    /// `None` follows the macOS accent.
+    accent: Option<Accent>,
+}
+
+/// A backdrop's own accent, picked to read on its page and cards (3:1), and
+/// the text that reads on it (4.5:1).
+#[derive(Clone, Copy)]
+struct Accent {
+    color: u32,
+    on: u32,
 }
 
 impl Sheet {
     fn plain(page: Option<u32>, ink: u32, grain: (u32, f32)) -> Self {
-        Sheet { page, ink, grain, rule: grain, tint: None }
+        Sheet { page, ink, grain, rule: grain, tint: None, accent: None }
     }
 
     fn tinted(tint: &'static Tint) -> Self {
-        Sheet { page: Some(tint.page), ink: tint.ink, grain: (tint.grain, 1.), rule: (tint.grain, 1.), tint: Some(tint) }
+        Sheet { page: Some(tint.page), ink: tint.ink, grain: (tint.grain, 1.), rule: (tint.grain, 1.), tint: Some(tint), accent: Some(tint.accent) }
     }
 }
 
@@ -182,6 +197,7 @@ struct Tint {
     text: u32,
     ink: u32,
     grain: u32,
+    accent: Accent,
 }
 
 impl Tint {
@@ -211,6 +227,7 @@ const SEPIA: Tint = Tint {
     text: 0x3a2d1f,
     ink: 0x715f47,
     grain: 0xd3c29f,
+    accent: Accent { color: 0x9c4f22, on: 0xffffff },
 };
 
 /// Sepia at night: espresso with parchment text.
@@ -226,6 +243,7 @@ const ESPRESSO: Tint = Tint {
     text: 0xe4d4b9,
     ink: 0xa58f6f,
     grain: 0x43392c,
+    accent: Accent { color: 0xe0a060, on: 0x2a1a0c },
 };
 
 /// Quiet by day: soft pearl with graphite text.
@@ -241,6 +259,7 @@ const PEARL: Tint = Tint {
     text: 0x323232,
     ink: 0x626260,
     grain: 0xc6c6c3,
+    accent: Accent { color: 0x4a5f80, on: 0xffffff },
 };
 
 /// Soft graphite with gray, never white, text.
@@ -256,6 +275,7 @@ const QUIET: Tint = Tint {
     text: 0xd5d5d6,
     ink: 0xa2a2a6,
     grain: 0x4a4a4d,
+    accent: Accent { color: 0xa8b8d8, on: 0x1f2430 },
 };
 
 fn hex(value: u32) -> Hsla {
@@ -466,4 +486,50 @@ impl Lines {
 fn along(offset: f32, step: f32, (from, to): (f32, f32)) -> impl Iterator<Item = (f32, i64)> {
     let first = ((from - offset) / step).ceil() as i64;
     (first..).map(move |i| (offset + i as f32 * step, i)).take_while(move |(at, _)| *at <= to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::{Accent as SystemAccent, colors_for};
+    use gpui_component::ThemeMode;
+
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let luminance = |c: Hsla| {
+            let c = c.to_rgb();
+            let linear = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn each_backdrop_has_its_own_accent_that_reads_on_its_page_and_cards() {
+        let system = SystemAccent::from_preference(None);
+        let dots = colors_for(ThemeMode::Light, Backdrop::Dots, system).color_1;
+        let mut seen = vec![dots];
+        for backdrop in Backdrop::ALL {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let c = colors_for(mode, backdrop, system);
+                assert!(contrast(c.color_1, c.canvas) >= 3.0, "{backdrop:?} {mode:?} accent on its page");
+                assert!(contrast(c.color_1, c.popup) >= 3.0, "{backdrop:?} {mode:?} accent on its cards");
+                if backdrop == Backdrop::Dots {
+                    continue;
+                }
+                assert!(contrast(c.on_color_1, c.color_1) >= 4.5, "{backdrop:?} {mode:?} text on its accent");
+                if mode == ThemeMode::Light {
+                    assert!(!seen.contains(&c.color_1), "{backdrop:?} shares an accent");
+                    seen.push(c.color_1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dots_follow_the_macos_accent() {
+        let purple = SystemAccent::from_preference(Some(5));
+        assert_eq!(colors_for(ThemeMode::Light, Backdrop::Dots, purple).color_1, hex(0xaf52de));
+        assert_eq!(colors_for(ThemeMode::Light, Backdrop::Mat, purple).color_1, hex(0x1f7a52));
+    }
 }
