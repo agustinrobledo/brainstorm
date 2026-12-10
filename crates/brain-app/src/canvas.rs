@@ -1281,6 +1281,16 @@ impl Canvas {
         cx.notify();
     }
 
+    /// The pointer moves the palette's one highlighted row, as the arrows do.
+    pub fn highlight_palette_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(palette) = &mut self.palette
+            && palette.highlighted != ix
+        {
+            palette.highlighted = ix;
+            cx.notify();
+        }
+    }
+
     pub fn palette_query_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(palette) = &mut self.palette {
             palette.highlighted = 0;

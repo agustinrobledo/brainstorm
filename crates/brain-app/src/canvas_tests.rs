@@ -452,6 +452,23 @@ fn cmd_k_filters_and_enter_centers_and_selects_the_match(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_pointer_moves_the_palettes_one_highlighted_row(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    b.cx.simulate_keystrokes("cmd-k");
+    let highlighted = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.palette.as_ref().unwrap().highlighted);
+    assert_eq!(highlighted(&mut b), 0);
+
+    let second = b.cx.debug_bounds("palette-row 1").expect("the second row is drawn");
+    b.cx.simulate_mouse_move(second.center(), None, NONE);
+    assert_eq!(highlighted(&mut b), 1, "hovering a row lights it instead of a second one");
+
+    b.cx.simulate_keystrokes("up");
+    assert_eq!(highlighted(&mut b), 0, "the arrows carry on from where the pointer left it");
+}
+
+#[gpui::test]
 fn enter_in_the_title_moves_to_the_body(cx: &mut TestAppContext) {
     let mut b = open(cx, |_| {});
     b.double_click(at(300., 200.));
