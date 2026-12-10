@@ -4,6 +4,7 @@
 //! Nothing here touches GPUI.
 
 use anyhow::{Context as _, Result, bail};
+use brain_core::process::command;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -46,7 +47,7 @@ pub enum Link {
 
 /// The brain-mcp that ships beside the app's binary, in the bundle or in target/.
 pub fn bundled_server() -> Option<PathBuf> {
-    let path = std::env::current_exe().ok()?.parent()?.join("brain-mcp");
+    let path = std::env::current_exe().ok()?.parent()?.join(format!("brain-mcp{}", std::env::consts::EXE_SUFFIX));
     path.exists().then_some(path)
 }
 
@@ -76,7 +77,7 @@ fn link(registered: Option<String>, server: Option<&Path>) -> Link {
 }
 
 fn version(cli: &Path) -> Option<String> {
-    let output = Command::new(cli).arg("--version").output().ok()?;
+    let output = command(cli).arg("--version").output().ok()?;
     let text = String::from_utf8(output.stdout).ok()?;
     // "2.1.336 (Claude Code)"
     text.split_whitespace().next().map(str::to_owned)
@@ -91,7 +92,7 @@ struct AuthStatus {
 }
 
 fn account(cli: &Path) -> Account {
-    let Ok(output) = Command::new(cli).args(["auth", "status"]).output() else { return Account::SignedOut };
+    let Ok(output) = command(cli).args(["auth", "status"]).output() else { return Account::SignedOut };
     parse_account(&String::from_utf8_lossy(&output.stdout))
 }
 
@@ -107,7 +108,7 @@ pub fn parse_account(json: &str) -> Account {
 
 /// The command Claude Code runs for `SERVER`, from `claude mcp get`.
 fn registered_in_code(cli: &Path) -> Option<String> {
-    let output = Command::new(cli).args(["mcp", "get", SERVER]).current_dir(std::env::temp_dir()).output().ok()?;
+    let output = command(cli).args(["mcp", "get", SERVER]).current_dir(std::env::temp_dir()).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -121,11 +122,11 @@ pub fn parse_command(text: &str) -> Option<String> {
 pub fn connect_code(cli: &Path, server: &Path) -> Result<()> {
     // A server already registered under the name would make `add` fail.
     let _ = disconnect_code(cli);
-    run(Command::new(cli).args(["mcp", "add", SERVER, "-s", "user", "--"]).arg(server))
+    run(command(cli).args(["mcp", "add", SERVER, "-s", "user", "--"]).arg(server))
 }
 
 pub fn disconnect_code(cli: &Path) -> Result<()> {
-    run(Command::new(cli).args(["mcp", "remove", SERVER, "-s", "user"]))
+    run(command(cli).args(["mcp", "remove", SERVER, "-s", "user"]))
 }
 
 fn run(command: &mut Command) -> Result<()> {
@@ -137,8 +138,14 @@ fn run(command: &mut Command) -> Result<()> {
     bail!("{}", stderr.lines().next().unwrap_or("claude failed").trim())
 }
 
+/// Where `dirs::config_dir()` points: `~/Library/Application Support` on macOS, `%APPDATA%` on Windows.
 fn desktop_config() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Claude/claude_desktop_config.json"))
+    let config = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("APPDATA")?)
+    } else {
+        PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support")
+    };
+    Some(config.join("Claude").join("claude_desktop_config.json"))
 }
 
 fn registered_in_desktop(config: &Path) -> Option<String> {

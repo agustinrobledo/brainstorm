@@ -1,31 +1,52 @@
+use crate::process::command;
 use crate::{Job, NodeId, Store};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
-const CHROME_CANDIDATES: &[&str] = &[
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    "google-chrome",
-    "chromium",
-];
+#[cfg(not(windows))]
+fn chrome_candidates() -> Vec<PathBuf> {
+    [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "google-chrome",
+        "chromium",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect()
+}
+
+/// Every browser's usual install spots. Edge ships with Windows, so one is always found.
+#[cfg(windows)]
+fn chrome_candidates() -> Vec<PathBuf> {
+    const BROWSERS: &[&str] = &[
+        r"Google\Chrome\Application\chrome.exe",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
+    ];
+    let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(|key| std::env::var_os(key))
+        .map(PathBuf::from)
+        .collect();
+    BROWSERS.iter().flat_map(|browser| roots.iter().map(move |root| root.join(browser))).collect()
+}
 
 pub(crate) fn chrome() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("BRAIN_CHROME") {
         return Ok(p.into());
     }
-    CHROME_CANDIDATES
-        .iter()
-        .map(PathBuf::from)
+    chrome_candidates()
+        .into_iter()
         .find(|p| p.is_absolute() && p.exists() || !p.is_absolute() && which(p))
         .context("no Chrome/Chromium found; set BRAIN_CHROME")
 }
 
 fn which(bin: &Path) -> bool {
-    Command::new("which").arg(bin).output().is_ok_and(|o| o.status.success())
+    command("which").arg(bin).output().is_ok_and(|o| o.status.success())
 }
 
 /// Renders `url` with headless Chrome into a 1280x800 PNG at `out`.
@@ -34,7 +55,7 @@ pub fn capture_page(url: &str, out: &Path) -> Result<()> {
     // One profile per capture: concurrent Chromes on one profile exit with code 21.
     let stem = out.file_stem().unwrap_or_default().to_string_lossy();
     let profile = std::env::temp_dir().join(format!("brain-chrome-{stem}"));
-    let output = Command::new(chrome()?)
+    let output = command(chrome()?)
         .args([
             "--headless=new",
             "--disable-gpu",
@@ -392,16 +413,25 @@ fn save_pdf(bytes: &[u8], out: &Path) -> Result<()> {
     Ok(std::fs::write(out, bytes)?)
 }
 
-/// Renders a Quick Look preview of `src` into a PNG at `out`.
-fn thumbnail(src: &Path, out: &Path) -> Result<()> {
+/// A preview of `src` as a PNG at `out`, or `None` where the platform draws
+/// none: only macOS has Quick Look.
+fn thumbnail(src: &Path, out: &Path) -> Result<Option<PathBuf>> {
     if !src.is_file() {
         bail!("file is missing");
     }
+    if !cfg!(target_os = "macos") {
+        return Ok(None);
+    }
+    quick_look(src, out).map(|()| Some(out.to_path_buf()))
+}
+
+/// Renders a Quick Look preview of `src` into a PNG at `out`.
+fn quick_look(src: &Path, out: &Path) -> Result<()> {
     let stem = out.file_stem().unwrap_or_default().to_string_lossy();
     let scratch = std::env::temp_dir().join(format!("brain-ql-{stem}"));
     let rendered = (|| {
         std::fs::create_dir_all(&scratch)?;
-        let output = Command::new("/usr/bin/qlmanage")
+        let output = command("/usr/bin/qlmanage")
             .args(["-t", "-s", "800", "-o"])
             .arg(&scratch)
             .arg(src)
@@ -480,11 +510,15 @@ fn tweet_text(html: &str) -> Option<String> {
 }
 
 /// The text of the PDF at `path`, read by macOS PDFKit through a JXA script.
+/// Elsewhere a PDF is searched by its title only.
 fn pdf_text(path: &Path) -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
     const SCRIPT: &str = "function run(argv) { ObjC.import('PDFKit'); \
         const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0])); \
         return doc.isNil() ? '' : ObjC.unwrap(doc.string); }";
-    let output = Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", SCRIPT]).arg(path).output().ok()?;
+    let output = command("/usr/bin/osascript").args(["-l", "JavaScript", "-e", SCRIPT]).arg(path).output().ok()?;
     let text = tidy(&String::from_utf8_lossy(&output.stdout));
     (output.status.success() && !text.is_empty()).then_some(text)
 }
@@ -537,15 +571,20 @@ fn capture_link(url: &str, store: &Store, id: &NodeId, services: &Services) -> C
 fn capture_pdf(store: &Store, id: &NodeId, saved: Result<()>) -> Captured {
     let pdf = store.shot_path(id, "pdf");
     let png = store.shot_path(id, "png");
-    let picture = saved.and_then(|()| thumbnail(&pdf, &png)).map(|()| png);
-    Captured { content: pdf.is_file().then(|| pdf_text(&pdf)).flatten(), pdf: true, ..Captured::of(picture) }
+    let picture = saved.and_then(|()| thumbnail(&pdf, &png));
+    Captured {
+        picture: picture.map_err(|e| e.to_string()),
+        title: None,
+        content: pdf.is_file().then(|| pdf_text(&pdf)).flatten(),
+        pdf: true,
+    }
 }
 
 fn capture_file(src: &Path, store: &Store, id: &NodeId) -> Captured {
     let out = store.shot_path(id, "png");
     let is_pdf = src.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
     let content = is_pdf.then(|| pdf_text(src)).flatten();
-    Captured { content, ..Captured::of(thumbnail(src, &out).map(|()| out)) }
+    Captured { picture: thumbnail(src, &out).map_err(|e| e.to_string()), title: None, content, pdf: false }
 }
 
 /// Drains every claimable capture, then returns. Call it from a background
