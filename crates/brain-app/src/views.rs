@@ -72,11 +72,6 @@ pub fn step(views: &[View], from: Option<u8>, back: bool) -> Option<u8> {
     })
 }
 
-/// The slot a digit key names.
-pub fn slot_of_key(key: &str) -> Option<u8> {
-    key.parse::<u8>().ok().filter(|n| (1..=VIEW_SLOTS).contains(n))
-}
-
 /// The popover's list: each view under its ⌥ key, to jump to, rename or
 /// delete, then a row that saves where the window looks.
 pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Context<Canvas>) -> Div {
@@ -208,14 +203,5 @@ mod tests {
     fn the_free_slot_is_the_lowest_one_left() {
         assert_eq!(free_slot(&[view(1), view(3)]), Some(2));
         assert_eq!(free_slot(&(1..=9).map(view).collect::<Vec<_>>()), None);
-    }
-
-    #[test]
-    fn digits_one_to_nine_name_slots() {
-        assert_eq!(slot_of_key("1"), Some(1));
-        assert_eq!(slot_of_key("9"), Some(9));
-        assert_eq!(slot_of_key("#"), None);
-        assert_eq!(slot_of_key("0"), None);
-        assert_eq!(slot_of_key("a"), None);
     }
 }

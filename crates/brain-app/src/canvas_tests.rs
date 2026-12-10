@@ -1560,16 +1560,16 @@ fn cmd_k_and_cmd_g_close_the_page_at_once_and_save(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_bars_give_way_to_the_open_page_and_return_when_it_closes(cx: &mut TestAppContext) {
     let mut b = edit_note(cx, "");
-    // Where the Shortcuts button sits, bottom left.
+    // Where the Activity button sits, bottom left.
     let button = at(25., 1080. - bottom_bar::HEIGHT / 2.);
     b.click(button, NONE);
-    assert!(b.canvas.read_with(b.cx, |c, _| c.popover != Some(Popover::Shortcuts)), "its button is not there to press");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover != Some(Popover::Activity)), "its button is not there to press");
     assert_eq!(zen(&mut b), "closing", "the press fell on the backdrop");
     b.settle(CLOSE);
     assert_eq!(zen(&mut b), "closed");
 
     b.click(button, NONE);
-    assert!(b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Shortcuts)), "the bar is back");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.popover == Some(Popover::Activity)), "the bar is back");
 }
 
 #[gpui::test]
@@ -1753,6 +1753,40 @@ fn a_new_board_from_the_menu_opens_for_renaming_and_deleting_it_asks_first(cx: &
     b.canvas.update_in(b.cx, |c, window, cx| c.delete_board(window, cx));
     assert_eq!(names(&b), [brain_core::FIRST_BOARD]);
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.graph.nodes.len()), 2, "back on the board that is left");
+}
+
+/// The Board menu's boards, each with whether it is checked as the open one.
+fn board_menu(b: &mut Bench) -> Vec<(String, bool)> {
+    let menus = b.cx.update(|_, cx| cx.get_menus()).unwrap();
+    let board = menus.into_iter().find(|m| m.name.as_ref() == "Board").unwrap();
+    board
+        .items
+        .into_iter()
+        .map_while(|item| match item {
+            gpui::OwnedMenuItem::Action { name, checked, .. } => Some((name, checked)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn the_board_menu_follows_the_boards_and_reaches_the_canvas_with_nothing_focused(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_board("Trips").unwrap();
+    });
+    let first = brain_core::FIRST_BOARD.to_owned();
+    assert_eq!(board_menu(&mut b), [(first.clone(), true), ("Trips".to_owned(), false)]);
+
+    b.cx.update(|window, cx| window.blur(cx));
+    b.cx.run_until_parked();
+    b.cx.dispatch_action(SwitchBoard(1));
+    b.cx.run_until_parked();
+    assert_eq!(board_menu(&mut b), [(first.clone(), false), ("Trips".to_owned(), true)]);
+
+    b.cx.dispatch_action(NewBoard);
+    b.cx.simulate_input("Ideas");
+    b.cx.simulate_keystrokes("enter");
+    assert_eq!(board_menu(&mut b), [(first, false), ("Trips".to_owned(), false), ("Ideas".to_owned(), true)]);
 }
 
 /// Opens "Hello" for editing, with "Rust", "GPUI" and "Rust book" beside it on the board.

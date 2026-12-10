@@ -1,6 +1,7 @@
 //! The bottom bar: three toolbar groups floating over the canvas. On the left,
-//! Shortcuts opens a popover listing every shortcut, Activity one listing
-//! what Claude changed, Inbox one listing what waits for a place and Trash one listing what was deleted; in the center, Ask Claude
+//! Activity opens a popover listing what Claude changed, Inbox one listing
+//! what waits for a place and Trash one listing what was deleted; Help ▸
+//! Keyboard Shortcuts opens the list of every shortcut there too. In the center, Ask Claude
 //! opens the ask field; on the right, the saved views, the zoom controls, the minimap's switch and
 //! Display, whose popover holds the appearance and the background. At most one popover is open
 //! (`Canvas::popover`). Presses on the bar never reach the canvas.
@@ -16,7 +17,7 @@ use crate::views;
 use crate::trash;
 use brain_core::{Activity, Node, Trashed, View};
 use crate::style::{
-    self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_KEYBOARD, ICON_MAP_TRIFOLD, ICON_MINUS,
+    self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_MAP_TRIFOLD, ICON_MINUS,
     ICON_MOON, ICON_PLUS, ICON_SPARKLE, ICON_SUN, ICON_TRASH, ICON_TRAY, Typography as _, len, motion, space, text, weight,
 };
 use crate::top_bar;
@@ -33,7 +34,7 @@ use gpui_component::scroll::{Scrollable, ScrollableElement as _};
 pub const HEIGHT: f32 = space::S * 2. + toolbar::GROUP_HEIGHT;
 
 /// Each press of + or − changes the zoom by this factor.
-const ZOOM_STEP: f32 = 1.25;
+pub const ZOOM_STEP: f32 = 1.25;
 
 /// What the user does for a shortcut: press a key, or make a gesture.
 #[derive(Clone, Copy)]
@@ -152,10 +153,6 @@ pub fn render(
     let c = style::colors(cx);
     let Popovers { open, activity: rows, activity_unseen, inbox: waiting, views: saved, renaming, arrange, trash: deleted } = popovers;
     let shown = |which: Popover| open == Some(which);
-    let shortcuts = control("shortcuts", &c, cx, |canvas, _, cx| canvas.toggle_shortcuts(cx))
-        .when(shown(Popover::Shortcuts), |el| el.bg(c.neutral_3))
-        .child(icon(ICON_KEYBOARD, c.neutral_10))
-        .tooltip(toolbar::tooltip("Shortcuts", &["⌘", "/"], &c));
     let mark = div().relative().flex_none().child(icon(ICON_CLOCK_COUNTER_CLOCKWISE, c.neutral_10)).when(activity_unseen, |el| {
         el.child(div().absolute().top(len(-UNSEEN_DOT / 2.)).right(len(-UNSEEN_DOT / 2.)).size(len(UNSEEN_DOT)).rounded_full().bg(c.color_1))
     });
@@ -296,7 +293,6 @@ pub fn render(
             let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
             group(&c)
                 .relative()
-                .child(shortcuts)
                 .child(activity)
                 .child(inbox_button)
                 .child(trash_button)

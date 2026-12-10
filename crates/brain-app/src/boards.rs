@@ -41,7 +41,7 @@ fn board_name(canvas: &Canvas) -> String {
     canvas.boards.iter().find(|b| &b.id == canvas.board_id()).map(|b| b.name.clone()).unwrap_or_default()
 }
 
-fn shown(name: &str) -> String {
+pub fn shown(name: &str) -> String {
     if name.trim().is_empty() { "Untitled board".into() } else { name.to_owned() }
 }
 
