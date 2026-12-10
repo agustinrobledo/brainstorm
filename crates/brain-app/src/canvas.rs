@@ -59,7 +59,7 @@ actions!(
         TogglePalette,
         ToggleInbox,
         ToggleShortcuts,
-        ToggleDisplay,
+        ToggleSettings,
         SelectAll,
         Undo,
         Redo
@@ -109,7 +109,6 @@ impl Thinking {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Popover {
     Shortcuts,
-    Display,
     Activity,
     Inbox,
     Trash,
@@ -131,7 +130,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
         KeyBinding::new("cmd-i", ToggleInbox, Some(CONTEXT)),
         KeyBinding::new("cmd-/", ToggleShortcuts, Some(CONTEXT)),
-        KeyBinding::new("cmd-,", ToggleDisplay, Some(CONTEXT)),
+        KeyBinding::new("cmd-,", ToggleSettings, Some(CONTEXT)),
         KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
@@ -192,6 +191,7 @@ pub struct Canvas {
     /// Not `Closed` only while `editing` is a note's editor.
     zen: Zen,
     palette: Option<Palette>,
+    pub settings: Option<crate::settings::Settings>,
     thinking: Thinking,
     thinker: Thinker,
     /// Shows a finished export in Finder. Tests swap it: their platform has no Finder.
@@ -252,6 +252,8 @@ impl Canvas {
         camera.fit(graph.nodes.iter().map(|n| n.rect), window.viewport_size());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // Settings and the bar's Settings button show the update's progress.
+        cx.observe_global::<crate::updater::Updater>(|_, cx| cx.notify()).detach();
 
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -299,6 +301,7 @@ impl Canvas {
             editing: None,
             zen: Zen::Closed,
             palette: None,
+            settings: None,
             thinking: Thinking::Idle,
             ask_shown: false,
             ask_appearance: 0,
@@ -546,6 +549,12 @@ impl Canvas {
     fn toggle_popover(&mut self, which: Popover, cx: &mut Context<Self>) {
         self.set_popover((self.popover != Some(which)).then_some(which));
         cx.notify();
+    }
+
+    /// Closes whichever popover is open.
+    pub fn close_popovers(&mut self) {
+        self.set_popover(None);
+        self.arrange_open = false;
     }
 
     /// Closes `which` if it is the one open. Returns whether it was.
@@ -1355,7 +1364,9 @@ impl Canvas {
 
 
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if self.trip.is_some() {
+        if self.settings.is_some() {
+            self.close_settings(cx);
+        } else if self.trip.is_some() {
             self.end_trip(cx);
         } else if self.label_editor.take().is_some() {
             self.focus.focus(window, cx);
@@ -1396,10 +1407,12 @@ impl Canvas {
         self.record(&doomed, window, cx, |store| doomed.iter().try_for_each(|id| store.delete_node(id)).map(|_| vec![]));
     }
 
-    /// The palette, the question menu, a label or a board name has the keyboard. Keys an input
-    /// passes on still reach the canvas bindings, which must leave them alone.
+    /// The palette, the question menu, a label or a board name has the keyboard, or Settings
+    /// covers the canvas. Keys an input passes on still reach the canvas bindings, which must
+    /// leave them alone.
     fn typing_in_field(&self) -> bool {
-        self.palette.is_some()
+        self.settings.is_some()
+            || self.palette.is_some()
             || matches!(self.thinking, Thinking::Choosing(_))
             || self.label_editor.is_some()
             || matches!(self.board_menu, Menu::Renaming { .. })
@@ -1980,11 +1993,6 @@ impl Canvas {
 
     pub fn toggle_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.toggle_popover(Popover::Shortcuts, cx);
-    }
-
-    /// Opens or closes the theme and background settings.
-    pub fn toggle_display(&mut self, cx: &mut Context<Self>) {
-        self.toggle_popover(Popover::Display, cx);
     }
 
     pub fn toggle_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2819,7 +2827,7 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(|this, _: &ToggleInbox, _, cx| this.toggle_inbox(cx)))
             .on_action(cx.listener(|this, _: &ToggleShortcuts, _, cx| this.toggle_shortcuts(cx)))
-            .on_action(cx.listener(|this, _: &ToggleDisplay, _, cx| this.toggle_display(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(cx)))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.palette_move(false, cx)))
@@ -2931,6 +2939,7 @@ impl Render for Canvas {
             }))
             .children(label_field)
             .children(self.palette.as_ref().map(|p| palette::render(p, cx)))
+            .children(self.settings.as_ref().map(|s| crate::settings::render(s, cx)))
             .children(crate::boards::overlay(self, cx))
             .children(match &self.thinking {
                 Thinking::Choosing(field) => Some(crate::ask_field::render(field, self.can_organize(), cx)),

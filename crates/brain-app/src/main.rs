@@ -21,7 +21,10 @@ mod backdrop;
 mod node_view;
 mod palette;
 mod style;
+mod settings;
 mod think;
+mod updater;
+mod claude_link;
 mod toolbar;
 mod trash;
 mod trip;
@@ -74,6 +77,7 @@ fn main() {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
 
+        updater::start(cx);
         open_main_window(cx);
         listen_for_capture_hotkey(cx);
         std::thread::spawn(back_up_daily);
