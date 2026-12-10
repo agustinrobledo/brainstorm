@@ -3,6 +3,7 @@ pub mod export;
 mod store;
 #[cfg(test)]
 mod test_support;
+pub mod update;
 
 pub use capture::{Page, Source, capture_page, fetch_page, run_capture_worker};
 pub use store::{Activity, BACKUP_DAYS, FIRST_BOARD, Hit, MATCH_END, MATCH_START, Snapshot, Store, TRASH_DAYS, Trashed};
