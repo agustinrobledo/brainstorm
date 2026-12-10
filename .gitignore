@@ -1,1 +1,6 @@
 target
+
+# Graphical theme export: kept locally, not redistributed
+GUI.md
+gui/
+.agents/

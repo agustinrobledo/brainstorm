@@ -2,6 +2,7 @@
 name = "brain-mcp"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 brain-core = { path = "../brain-core" }

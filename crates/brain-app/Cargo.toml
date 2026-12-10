@@ -2,6 +2,7 @@
 name = "brain-app"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 gpui = { version = "=0.3.16", package = "gpui-pre" }
