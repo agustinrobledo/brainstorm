@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "brain-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "brain-core",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "brain-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "brain-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "brain-core",
