@@ -75,7 +75,7 @@ pub fn icon(path: &'static str, color: Hsla) -> Svg {
 
 /// An icon in a menu row: `color` until the row is highlighted.
 pub fn row_icon(path: &'static str, color: Hsla, c: &Colors) -> Svg {
-    on_row(icon(path, color), color, false, c)
+    on_row(icon(path, color), color, Highlight::Pointer, c)
 }
 
 /// The theme's vertical Separator: XXS wide, painting a 1px leading edge.
@@ -86,12 +86,12 @@ pub fn vertical_separator(c: &Colors) -> Div {
 /// A shortcut as macOS menus show one: a single run of key symbols in the
 /// secondary text color, such as ⌘1 or ⇧⌘J, at the size of the text beside it.
 pub fn shortcut(keys: impl Into<SharedString>, c: &Colors) -> Div {
-    on_row(div().flex_none().whitespace_nowrap().font_weight(weight::REGULAR), c.neutral_7, false, c).child(keys.into())
+    on_row(div().flex_none().whitespace_nowrap().font_weight(weight::REGULAR), c.neutral_7, Highlight::Pointer, c).child(keys.into())
 }
 
 /// A menu row's trailing note, such as when it happened: Body XS, secondary.
 pub fn row_note(note: impl Into<SharedString>, c: &Colors) -> Div {
-    on_row(div().flex_none().ml(len(space::S)).text_style(text::XS), c.neutral_7, false, c).child(note.into())
+    on_row(div().flex_none().ml(len(space::S)).text_style(text::XS), c.neutral_7, Highlight::Pointer, c).child(note.into())
 }
 
 /// A tooltip for a control: `label`, then its shortcut. gpui-component's
@@ -154,23 +154,33 @@ pub fn menu_surface<E: Styled>(el: E, c: &Colors) -> E {
         .shadow(style::shadow_m(c))
 }
 
-/// A menu row. Highlighted, by the keyboard or under the pointer, it is a
-/// pill of the accent with its text in the accent's text color, as in a
-/// macOS menu; the menu's XXS padding insets it.
-pub fn menu_row(id: impl Into<ElementId>, highlighted: bool, c: &Colors) -> Stateful<Div> {
+/// Which row of a menu is highlighted. A menu the keyboard walks keeps one
+/// highlighted row that the pointer moves too, as in a macOS menu, so two
+/// rows are never lit at once; a menu only the pointer uses lights the row
+/// under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Highlight {
+    Pointer,
+    Tracked(bool),
+}
+
+/// A menu row. Highlighted, it is a pill of the accent with its text in the
+/// accent's text color; the menu's XXS padding insets it.
+pub fn menu_row(id: impl Into<ElementId>, highlight: Highlight, c: &Colors) -> Stateful<Div> {
     let (accent, on) = (c.color_1, c.on_color_1);
-    div()
-        .id(id)
-        .group(MENU_ROW_GROUP)
-        .rounded(len(style::MENU_ROW_RADIUS))
-        .cursor_pointer()
-        .when(highlighted, |el| el.bg(accent).text_color(on))
-        .hover(move |el| el.bg(accent).text_color(on))
+    let row = div().id(id).group(MENU_ROW_GROUP).rounded(len(style::MENU_ROW_RADIUS)).cursor_pointer();
+    match highlight {
+        Highlight::Tracked(lit) => row.when(lit, |el| el.bg(accent).text_color(on)),
+        Highlight::Pointer => row.hover(move |el| el.bg(accent).text_color(on)),
+    }
 }
 
 /// Colors `el` itself, which an icon or a secondary text in a menu row must:
 /// `color`, or the accent's text color while the row is highlighted.
-pub fn on_row<E: InteractiveElement + Styled>(el: E, color: Hsla, highlighted: bool, c: &Colors) -> E {
+pub fn on_row<E: InteractiveElement + Styled>(el: E, color: Hsla, highlight: Highlight, c: &Colors) -> E {
     let on = c.on_color_1;
-    el.text_color(if highlighted { on } else { color }).group_hover(MENU_ROW_GROUP, move |s| s.text_color(on))
+    match highlight {
+        Highlight::Tracked(lit) => el.text_color(if lit { on } else { color }),
+        Highlight::Pointer => el.text_color(color).group_hover(MENU_ROW_GROUP, move |s| s.text_color(on)),
+    }
 }

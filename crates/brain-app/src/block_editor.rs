@@ -7,7 +7,7 @@
 use crate::blocks::{Block, BlockId, Caret, Command, Doc, Kind, Place, Row, SlashItem, Turn, link_matches, link_start, slash_matches};
 use crate::card_text::{self, CHECKBOX, CODE_PAD, Marker};
 use crate::node_view;
-use crate::toolbar::{MENU_ROW_GROUP, MENU_WIDTH, menu_heading, menu_row, menu_surface, on_row};
+use crate::toolbar::{Highlight, MENU_WIDTH, menu_heading, menu_row, menu_surface, on_row};
 use crate::style::{
     self, Colors, DRAG_OPACITY, DROP_LINE, ICON_DOTS_SIX_VERTICAL, ICON_X, TextStyle, Typography as _, len, space, text, weight,
 };
@@ -1204,6 +1204,7 @@ impl BlockEditor {
             // container's children stay one per choice.
             let heading = groups[ix].filter(|g| ix == 0 || groups[ix - 1] != Some(*g));
             let lit = ix == highlighted;
+            let row_highlight = Highlight::Tracked(lit);
             let edge = |on_accent: bool| if on_accent { style::transparent(c.on_color_1) } else { c.neutral_4 };
             let tile = div()
                 .flex_none()
@@ -1214,16 +1215,23 @@ impl BlockEditor {
                 .rounded(len(c.radius.xs))
                 .border_1()
                 .border_color(edge(lit))
-                .group_hover(MENU_ROW_GROUP, move |s| s.border_color(edge(true)))
-                .child(on_row(svg().path(choice.icon()).size(len(text::XS.size)), c.neutral_8, lit, c));
-            let row = menu_row(("slash-row", ix), lit, c)
+                .child(on_row(svg().path(choice.icon()).size(len(text::XS.size)), c.neutral_8, row_highlight, c));
+            let row = menu_row(("slash-row", ix), row_highlight, c)
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Popup::Open { highlighted, .. } = &mut this.popup
+                        && *highlighted != ix
+                    {
+                        *highlighted = ix;
+                        cx.notify();
+                    }
+                }))
                 .p(len(space::XS))
                 .flex()
                 .items_center()
                 .gap(len(space::XS))
                 .child(tile)
                 .child(div().flex_1().min_w_0().truncate().child(choice.label()))
-                .child(on_row(div().flex_none().ml(len(space::S)).text_style(text::XS), c.neutral_7, lit, c).child(choice.hint()))
+                .child(on_row(div().flex_none().ml(len(space::S)).text_style(text::XS), c.neutral_7, row_highlight, c).child(choice.hint()))
                 .on_click(cx.listener(move |this, _, window, cx| this.pick(block, trigger, choice.clone(), window, cx)));
             div().flex_none().flex().flex_col().children(heading.map(|g| menu_heading(g, ix == 0, c))).child(row)
         });

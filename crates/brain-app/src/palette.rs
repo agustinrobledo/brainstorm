@@ -147,6 +147,7 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .children(rows.iter().enumerate().map(|(ix, row)| {
                     let id = row.node.id.clone();
                     let lit = ix == highlighted;
+                    let row_highlight = toolbar::Highlight::Tracked(lit);
                     let (detail, matches) = if row.snippet.is_empty() {
                         (subtitle(&row.node), Vec::new())
                     } else {
@@ -155,7 +156,9 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                     // On the accent the matches stand out by weight alone.
                     let strong = HighlightStyle { color: (!lit).then_some(c.neutral_10), font_weight: Some(weight::MEDIUM), ..Default::default() };
                     let detail = StyledText::new(detail).with_highlights(matches.into_iter().map(|r| (r, strong)));
-                    toolbar::menu_row(("palette-row", ix), lit, &c)
+                    toolbar::menu_row(("palette-row", ix), row_highlight, &c)
+                        .debug_selector(move || format!("palette-row {ix}"))
+                        .on_mouse_move(cx.listener(move |canvas, _, _, cx| canvas.highlight_palette_row(ix, cx)))
                         .p(len(space::XS))
                         .flex()
                         .flex_col()
@@ -168,10 +171,10 @@ pub fn render(palette: &Palette, cx: &mut Context<Canvas>) -> impl IntoElement {
                                 .gap(len(space::S))
                                 .child(div().flex_1().min_w_0().truncate().child(display_title(&row.node)))
                                 .children(row.elsewhere.as_ref().map(|board| {
-                                    toolbar::on_row(div().flex_none().max_w(px(160.)).truncate().text_style(text::XS), c.neutral_6, lit, &c).child(board.clone())
+                                    toolbar::on_row(div().flex_none().max_w(px(160.)).truncate().text_style(text::XS), c.neutral_6, row_highlight, &c).child(board.clone())
                                 })),
                         )
-                        .child(toolbar::on_row(div().text_style(text::XS).truncate(), c.neutral_7, lit, &c).child(detail))
+                        .child(toolbar::on_row(div().text_style(text::XS).truncate(), c.neutral_7, row_highlight, &c).child(detail))
                 })),
         )
 }

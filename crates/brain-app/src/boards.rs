@@ -1,6 +1,6 @@
 use crate::canvas::{Canvas, Export};
 use crate::style::{self, Colors, ICON_ARROW_UP_RIGHT, ICON_CARET_DOWN, ICON_CHECK, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
-use crate::toolbar::{CONTROL_HEIGHT, MENU_WIDTH, control, icon, menu_heading, menu_row, menu_surface, pressable, row_icon, shortcut};
+use crate::toolbar::{CONTROL_HEIGHT, Highlight, MENU_WIDTH, control, icon, menu_heading, menu_row, menu_surface, pressable, row_icon, shortcut};
 use crate::top_bar;
 use brain_core::{BoardId, TRASH_DAYS};
 use gpui::{
@@ -94,7 +94,7 @@ pub fn overlay(canvas: &Canvas, cx: &mut Context<Canvas>) -> Option<AnyElement> 
 }
 
 pub(crate) fn item(id: impl Into<gpui::ElementId>, c: &Colors, cx: &mut Context<Canvas>, on_click: impl Fn(&mut Canvas, &mut Window, &mut Context<Canvas>) + 'static) -> gpui::Stateful<gpui::Div> {
-    menu_row(id, false, c)
+    menu_row(id, Highlight::Pointer, c)
         .flex()
         .items_center()
         .gap(len(space::XS))
