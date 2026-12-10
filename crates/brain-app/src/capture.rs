@@ -2,7 +2,7 @@
 //! that drops a note or a link into the inbox without the app's own window.
 
 use crate::style::{self, ICON_CHECK, Typography as _, len, motion, space, text, weight};
-use crate::toolbar::{icon, keycap};
+use crate::toolbar::icon;
 use brain_core::{BoardId, Store, run_capture_worker};
 use gpui::{
     Animation, AnimationExt as _, App, AppContext as _, Bounds, Context, Entity, Global,
@@ -300,9 +300,7 @@ impl Render for CaptureView {
                 .child(icon(ICON_CHECK, c.neutral_10))
                 .child("Saved to inbox")
         } else {
-            let hint = |key: &'static str, label: &'static str| {
-                div().flex().items_center().gap(len(space::XXS)).child(keycap(key, c.neutral_3, &c)).child(label)
-            };
+            let hint = |keys: &'static str, label: &'static str| format!("{keys} {label}");
             div()
                 .flex()
                 .flex_col()
@@ -317,9 +315,9 @@ impl Render for CaptureView {
                         .text_style(text::XS)
                         .font_weight(weight::REGULAR)
                         .text_color(c.neutral_7)
-                        .child(hint("↵", "Save to inbox"))
-                        .child(hint("⇧↵", "New line"))
-                        .child(hint("esc", "Cancel")),
+                        .child(hint("↩", "Save to inbox"))
+                        .child(hint("⇧↩", "New line"))
+                        .child(hint("⎋", "Cancel")),
                 )
         };
 

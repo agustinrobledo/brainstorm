@@ -69,7 +69,8 @@ These run the `claude` CLI (`claude -p`), so it has to be installed and signed i
 
 ### Appearance
 
-- Light, dark, or follow the system, from the bottom bar. The bottom bar also lists every keyboard shortcut.
+- Light, dark, or follow the system, from Display on the bottom bar (Cmd+,).
+- Every command is in the menu bar with its shortcut. Help ▸ Keyboard Shortcuts (Cmd+/) lists the rest, like gestures.
 
 ## Claude (MCP)
 

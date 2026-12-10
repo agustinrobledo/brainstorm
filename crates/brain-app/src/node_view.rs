@@ -76,7 +76,7 @@ pub fn far_label(node: &Node, bounds: Bounds<Pixels>, shown: f32, dimmed: bool, 
         .text_color(c.neutral_10)
         .opacity(shown * if dimmed { style::DIM_OPACITY } else { 1.0 });
     let label = if group {
-        label.px(len(space::XXS)).rounded(len(c.radius.xs)).bg(c.canvas).text_style(text::M).font_weight(weight::MEDIUM)
+        label.px(len(space::XXS)).rounded(len(style::RADII.xs)).bg(c.canvas).text_style(text::M).font_weight(weight::MEDIUM)
     } else {
         label.max_h(bounds.size.height - px(inset * 2.)).text_style(text::XS).font_weight(weight::MEDIUM)
     };
@@ -108,7 +108,7 @@ pub fn render(
         .top(bounds.origin.y)
         .w(bounds.size.width)
         .h(bounds.size.height)
-        .rounded(len(c.radius.m))
+        .rounded(len(style::RADII.m))
         .text_style(text::S)
         .text_color(c.neutral_10)
         .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY));
@@ -138,7 +138,7 @@ pub fn render(
     let content = div().size_full().flex().flex_col().when(detail < 1.0, |el| el.opacity(detail));
     let content = match &node.kind {
         NodeKind::Group => unreachable!("a group is a frame, drawn above"),
-        NodeKind::Note => content.children(cover_view(&t, &c)).child(text_section(&t, &c, cx).flex_1()),
+        NodeKind::Note => content.children(cover_view(&t)).child(text_section(&t, &c, cx).flex_1()),
         NodeKind::Link { url, shot } => {
             let failed = matches!(shot, Shot::Failed { .. });
             let picture = link_preview(url, shot, &t, &c);
@@ -192,9 +192,9 @@ const READING_GLOW_SPREAD: f32 = 3.0;
 
 /// A note's cover, edge to edge above its title and whole: the layout gave
 /// it the card's width at the picture's own shape.
-fn cover_view(t: &Parts, c: &Colors) -> Option<gpui::Img> {
+fn cover_view(t: &Parts) -> Option<gpui::Img> {
     let path = t.node.cover.as_ref().filter(|_| t.layout.preview > 0.0)?;
-    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).rounded_t(len(c.radius.m)))
+    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).rounded_t(len(style::RADII.m)))
 }
 
 /// A group: a see-through frame with its name in a header strip. No fill and
@@ -304,7 +304,7 @@ fn body_view(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
             .right_0()
             .top(len(code.top))
             .h(len(code.height))
-            .rounded(len(c.radius.s))
+            .rounded(len(style::RADII.s))
             .bg(c.neutral_3)
             .when_some(code.lang.clone(), |el, lang| {
                 el.child(
@@ -327,7 +327,7 @@ fn body_view(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
             .top(len(picture.top))
             .w(len(picture.width))
             .h(len(picture.height))
-            .rounded(len(c.radius.s))
+            .rounded(len(style::RADII.s))
     });
     // Text that ran out fades away; a picture is always shown whole.
     let fade = body
@@ -426,14 +426,14 @@ pub fn checkbox(id: impl Into<ElementId>, checked: bool, c: &Colors) -> gpui::St
         .flex()
         .items_center()
         .justify_center()
-        .rounded(len(c.radius.xs))
+        .rounded(len(style::RADII.xs))
         .cursor_pointer()
         // A press on the box must not select or drag the card.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .map(|el| {
             if checked {
                 el.bg(c.color_1).child(
-                    svg().path(ICON_CHECK).size(len(CHECKBOX * 0.7)).text_color(c.neutral_1),
+                    svg().path(ICON_CHECK).size(len(CHECKBOX * 0.7)).text_color(c.on_color_1),
                 )
             } else {
                 el.bg(c.neutral_3).hover(move |el| el.bg(hover))
@@ -471,7 +471,7 @@ fn highlights(line: &Line, c: &Colors) -> Vec<(Range<usize>, HighlightStyle)> {
 /// The picture area of a card, before its content. Rounded like the card:
 /// GPUI clips children to the card's rectangle, not its corners.
 fn frame(c: &Colors) -> Div {
-    div().w_full().overflow_hidden().rounded_t(len(c.radius.m)).bg(c.neutral_3)
+    div().w_full().overflow_hidden().rounded_t(len(style::RADII.m)).bg(c.neutral_3)
 }
 
 /// A frame holding a short status instead of a picture.
@@ -567,7 +567,7 @@ fn link_preview(url: &str, shot: &Shot, t: &Parts, c: &Colors) -> Option<Div> {
             let height = len(t.node.rect.w / aspect);
             let video = matches!(Source::of(url), Source::YouTube { .. });
             frame
-                .child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(c.radius.m)))
+                .child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(style::RADII.m)))
                 .when(video, |el| el.child(play_badge(height, c)))
         }
         Shot::Pending | Shot::Capturing => message(frame, c).child("Capturing page…"),
@@ -580,11 +580,11 @@ fn link_preview(url: &str, shot: &Shot, t: &Parts, c: &Colors) -> Option<Div> {
 
 fn image_view(shot: &Shot, captioned: bool, t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     // With no caption under it the picture also takes the card's bottom corners.
-    let bottom = len(if captioned { 0.0 } else { c.radius.m });
+    let bottom = len(if captioned { 0.0 } else { style::RADII.m });
     let frame = frame(c).flex_none().h(len(t.layout.preview)).rounded_b(bottom);
     match shot {
         Shot::Ready { path, .. } => frame.child(
-            img(path.clone()).size_full().rounded_t(len(c.radius.m)).rounded_b(bottom),
+            img(path.clone()).size_full().rounded_t(len(style::RADII.m)).rounded_b(bottom),
         ),
         Shot::Pending | Shot::Capturing | Shot::NoPicture => message(frame, c).child("Downloading image…"),
         Shot::Failed { error } => {
@@ -695,7 +695,7 @@ fn chip(label: impl Into<SharedString>, c: &Colors) -> Div {
         .truncate()
         .px(len(space::XS))
         .py(len(space::XXS))
-        .rounded(len(c.radius.xs))
+        .rounded(len(style::RADII.xs))
         .bg(c.neutral_3)
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_8)
@@ -731,7 +731,7 @@ fn button(
         .gap(len(space::XS))
         .px(len(space::L))
         .py(len(space::S))
-        .rounded(len(c.radius.s))
+        .rounded(len(style::RADII.s))
         .bg(c.neutral_3)
         .text_style(text::S)
         .font_weight(weight::MEDIUM)

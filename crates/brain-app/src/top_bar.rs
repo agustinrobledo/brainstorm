@@ -5,10 +5,10 @@
 //! coordinates stay window coordinates.
 
 use crate::canvas::Canvas;
-use crate::style::{self, ICON_MAGNIFYING_GLASS, Typography as _, len, space, text, weight};
-use crate::toolbar::{CONTROL_HEIGHT, icon, keycap};
+use crate::style::{self, Colors, ICON_MAGNIFYING_GLASS, Typography as _, len, space, text, weight};
+use crate::toolbar::{CONTROL_HEIGHT, icon};
 use gpui::{
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
+    Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
     Styled as _, div, point, px, transparent_black,
 };
 use gpui_component::TitleBar;
@@ -31,8 +31,8 @@ pub fn traffic_lights() -> Point<Pixels> {
 /// on the right so the trigger sits in the middle of the window.
 const LIGHTS_WIDTH: f32 = 80.;
 
-/// The search field's width at rest; open, it widens to the palette's.
-pub const TRIGGER_WIDTH: f32 = 320.;
+/// The search field's width, at rest and open, and its results' below it.
+pub const SEARCH_WIDTH: f32 = 400.;
 
 /// The separator after the traffic lights, XS from them: a 1px line as tall
 /// as Body S type, on the bar's center line.
@@ -40,21 +40,10 @@ pub const SEPARATOR_LEFT: f32 = LIGHTS_END + space::XS;
 
 pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
-    // The resting state of the palette's input, which opens right on top of
-    // it: same fill, icon, placeholder and line. It behaves like a field too:
-    // an I-beam, and the press itself focuses it, with no pressed-button shift.
-    let trigger = div()
+    // An I-beam, and the press itself focuses the palette's input, which
+    // opens in this same field: no pressed-button shift.
+    let trigger = search_field(&c)
         .id("jump")
-        .flex()
-        .items_center()
-        .gap(len(space::XS))
-        .px(len(space::XS))
-        .py(len(space::XXS))
-        .w(px(TRIGGER_WIDTH))
-        .rounded(len(c.radius.s))
-        .bg(c.neutral_3)
-        .text_style(text::S)
-        .font_weight(weight::REGULAR)
         .text_color(c.neutral_7)
         .cursor_text()
         .on_mouse_down(
@@ -66,15 +55,7 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
                 canvas.open_palette(window, cx);
             }),
         )
-        .child(icon(ICON_MAGNIFYING_GLASS, c.neutral_7))
-        .child(div().flex_1().truncate().child("Search every board…"))
-        .child(
-            div()
-                .flex()
-                .gap(len(space::XXS))
-                .child(keycap("⌘", c.neutral_4, &c))
-                .child(keycap("K", c.neutral_4, &c)),
-        );
+        .child(div().flex_1().truncate().child("Search every board…"));
 
     div()
         .absolute()
@@ -109,4 +90,21 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
                 .border_color(c.neutral_4),
         )
         .child(crate::boards::switcher(canvas, cx))
+}
+
+/// The search field, at rest in the bar and open in the palette: one shell,
+/// so opening it changes what is inside, never its size or place.
+pub fn search_field(c: &Colors) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(len(space::XS))
+        .px(len(space::XS))
+        .h(len(CONTROL_HEIGHT))
+        .w(px(SEARCH_WIDTH))
+        .rounded(len(style::RADII.s))
+        .bg(c.neutral_3)
+        .text_style(text::S)
+        .font_weight(weight::REGULAR)
+        .child(icon(ICON_MAGNIFYING_GLASS, c.neutral_7))
 }

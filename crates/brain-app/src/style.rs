@@ -29,7 +29,7 @@ pub mod space {
 }
 
 /// Corner radii: XS for tags and chips, S for controls, M for cards and
-/// popovers. Each backdrop brings its own scale; this is Dots'.
+/// popovers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Radii {
     pub xs: f32,
@@ -84,6 +84,13 @@ pub mod motion {
     }
 }
 
+/// The edge of menus and popovers: the text color at this strength. Their
+/// fill is solid; GPUI cannot blur what lies behind, and an unblurred
+/// see-through fill lets the cards' text show through the menu's.
+pub const HAIRLINE: f32 = 0.16;
+/// The corners of a highlighted menu row's pill.
+pub const MENU_ROW_RADIUS: f32 = 5.0;
+
 /// Thickness of the line that marks where a dragged block lands.
 pub const DROP_LINE: f32 = 2.0;
 /// How solid a block's preview is while it is dragged.
@@ -134,9 +141,10 @@ pub struct Colors {
     pub neutral_7: Hsla,
     pub neutral_8: Hsla,
     pub neutral_10: Hsla,
+    /// The macOS accent color: selection, focus and highlights.
     pub color_1: Hsla,
     pub error: Hsla,
-    /// `primaryForeground`: text on `color_1`.
+    /// Text and icons on `color_1`.
     pub on_color_1: Hsla,
     /// Popup and card surfaces: neutral-2 in dark, neutral-1 in light.
     pub popup: Hsla,
@@ -144,17 +152,13 @@ pub struct Colors {
     pub backdrop: Hsla,
     /// Shadow color: neutral-1 in dark, neutral-10 in light.
     pub shadow: Hsla,
-    /// The canvas: neutral-1, or the chosen backdrop's own color.
+    /// The canvas: neutral-1, or the chosen tint's page.
     pub canvas: Hsla,
     /// Marks drawn straight on the canvas (connections, their labels, group
     /// frames): at least 4.5:1 against `canvas`, since the labels are text.
     pub ink: Hsla,
-    /// The backdrop's fine marks (dots, fine grid lines).
+    /// The backdrop pattern's marks (dots, grid lines).
     pub grain: Hsla,
-    /// The backdrop's heavy marks (major lines, crosses, guides).
-    pub rule: Hsla,
-    /// Not a color, but it changes with the backdrop the same way.
-    pub radius: Radii,
 }
 
 pub fn transparent(color: Hsla) -> Hsla {
@@ -165,7 +169,79 @@ fn hex(value: u32) -> Hsla {
     rgb(value).into()
 }
 
-fn dark() -> Colors {
+/// One of the accent colors macOS offers: Apple's system color in light and
+/// dark, and what reads on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Accent {
+    light: u32,
+    dark: u32,
+    on: u32,
+}
+
+const ON_ACCENT: u32 = 0xffffff;
+const BLUE: Accent = Accent { light: 0x007aff, dark: 0x0a84ff, on: ON_ACCENT };
+
+/// Each accent by its `AppleAccentColor` value. Blue, the default, is stored
+/// as no value at all.
+const ACCENTS: [(i64, Accent); 8] = [
+    (-1, Accent { light: 0x8e8e93, dark: 0x98989d, on: ON_ACCENT }),
+    (0, Accent { light: 0xff3b30, dark: 0xff453a, on: ON_ACCENT }),
+    (1, Accent { light: 0xff9500, dark: 0xff9f0a, on: ON_ACCENT }),
+    // White does not read on yellow.
+    (2, Accent { light: 0xffcc00, dark: 0xffd60a, on: 0x1c2026 }),
+    (3, Accent { light: 0x28cd41, dark: 0x32d74b, on: ON_ACCENT }),
+    (4, BLUE),
+    (5, Accent { light: 0xaf52de, dark: 0xbf5af2, on: ON_ACCENT }),
+    (6, Accent { light: 0xff2d55, dark: 0xff375f, on: ON_ACCENT }),
+];
+
+impl Accent {
+    pub fn from_preference(value: Option<i64>) -> Accent {
+        ACCENTS.iter().find(|(v, _)| Some(*v) == value).map_or(BLUE, |(_, accent)| *accent)
+    }
+}
+
+struct SystemAccent(Accent);
+impl Global for SystemAccent {}
+
+pub fn accent(cx: &App) -> Accent {
+    cx.try_global::<SystemAccent>().map_or(BLUE, |a| a.0)
+}
+
+/// The accent chosen in System Settings, or None for the default.
+#[cfg(target_os = "macos")]
+fn system_accent() -> Option<i64> {
+    use std::ffi::{c_char, c_void};
+    unsafe extern "C" {
+        static kCFPreferencesAnyApplication: *const c_void;
+        fn CFStringCreateWithCString(alloc: *const c_void, text: *const c_char, encoding: u32) -> *const c_void;
+        fn CFPreferencesAppSynchronize(app: *const c_void) -> u8;
+        fn CFPreferencesGetAppIntegerValue(key: *const c_void, app: *const c_void, valid: *mut u8) -> isize;
+        fn CFRelease(object: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    // SAFETY: the key is a CFString made here and released once read; the
+    // global domain needs no ownership.
+    unsafe {
+        let key = CFStringCreateWithCString(std::ptr::null(), c"AppleAccentColor".as_ptr(), UTF8);
+        if key.is_null() {
+            return None;
+        }
+        // Preferences are cached per process; a change in System Settings shows only after a sync.
+        CFPreferencesAppSynchronize(kCFPreferencesAnyApplication);
+        let mut valid = 0;
+        let value = CFPreferencesGetAppIntegerValue(key, kCFPreferencesAnyApplication, &mut valid);
+        CFRelease(key);
+        (valid != 0).then_some(value as i64)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_accent() -> Option<i64> {
+    None
+}
+
+fn dark(accent: Accent) -> Colors {
     let neutral_1 = hex(0x000000);
     Colors {
         neutral_1,
@@ -176,21 +252,19 @@ fn dark() -> Colors {
         neutral_7: hex(0xa6acb3),
         neutral_8: hex(0xcad0d7),
         neutral_10: hex(0xffffff),
-        color_1: hex(0xff6fff),
+        color_1: hex(accent.dark),
         error: hex(0xfc032d),
-        on_color_1: hex(0x1c2026),
+        on_color_1: hex(accent.on),
         popup: hex(0x1c2026),
         backdrop: transparent(neutral_1),
         shadow: neutral_1,
         canvas: neutral_1,
         ink: hex(0x7e848a),
         grain: hex(0x393e43),
-        rule: hex(0x393e43),
-        radius: RADII,
     }
 }
 
-fn light() -> Colors {
+fn light(accent: Accent) -> Colors {
     let neutral_10 = hex(0x000000);
     Colors {
         neutral_1: hex(0xffffff),
@@ -202,29 +276,25 @@ fn light() -> Colors {
         neutral_7: hex(0x6c7278),
         neutral_8: hex(0x51565c),
         neutral_10,
-        // The brand pink, deepened so selection rings and lit connections
-        // hold 3:1 on pale pages, and white text on it holds 4.5:1.
-        color_1: hex(0xb81fb8),
+        color_1: hex(accent.light),
         error: hex(0xfc032d),
-        on_color_1: hex(0xfbfbfc),
+        on_color_1: hex(accent.on),
         popup: hex(0xffffff),
         backdrop: transparent(neutral_10),
         shadow: neutral_10,
         canvas: hex(0xffffff),
         ink: hex(0x6e737a),
         grain: hex(0xe5e7eb),
-        rule: hex(0xe5e7eb),
-        radius: RADII,
     }
 }
 
 pub fn colors(cx: &App) -> Colors {
-    colors_for(cx.theme().mode, crate::backdrop::chosen(cx))
+    colors_for(cx.theme().mode, crate::backdrop::chosen(cx), accent(cx))
 }
 
 /// The colors `backdrop` would give the app in `mode`.
-pub fn colors_for(mode: ThemeMode, backdrop: crate::backdrop::Backdrop) -> Colors {
-    let mut c = if mode.is_dark() { dark() } else { light() };
+pub fn colors_for(mode: ThemeMode, backdrop: crate::backdrop::Backdrop, accent: Accent) -> Colors {
+    let mut c = if mode.is_dark() { dark(accent) } else { light(accent) };
     backdrop.dress(&mut c, mode.is_dark());
     c
 }
@@ -333,8 +403,10 @@ pub fn apply_appearance(choice: Appearance, window: &Window, cx: &mut App) {
     resolve(window, cx);
 }
 
-/// Settles the mode from Appearance and dresses the theme in the backdrop.
+/// Settles the mode from Appearance, picks up the system accent and dresses
+/// the theme in the backdrop.
 pub fn resolve(window: &Window, cx: &mut App) {
+    cx.set_global(SystemAccent(Accent::from_preference(system_accent())));
     let mode = match appearance(cx) {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
@@ -346,7 +418,7 @@ pub fn resolve(window: &Window, cx: &mut App) {
     if cx.theme().mode != mode {
         set_mode(mode, cx);
     } else {
-        // Same mode, but another backdrop changes the canvas, neutrals and corners.
+        // Same mode, but another backdrop changes the canvas and neutrals.
         apply(cx);
     }
 }
@@ -369,8 +441,8 @@ fn apply(cx: &mut App) {
     let c = colors(cx);
     Theme::update(cx, |theme| {
         theme.font_family = SharedString::from(family);
-        theme.radius = px(c.radius.s);
-        theme.radius_lg = px(c.radius.m);
+        theme.radius = px(RADII.s);
+        theme.radius_lg = px(RADII.m);
         theme.shadow = false;
         theme.background = c.neutral_1;
         theme.foreground = c.neutral_10;
@@ -443,7 +515,6 @@ fn load_fonts(cx: &mut App) -> bool {
 pub struct Assets;
 
 pub const ICON_ARROW_UP_RIGHT: &str = "icons/arrow-up-right.svg";
-pub const ICON_KEYBOARD: &str = "icons/keyboard.svg";
 pub const ICON_SPARKLE: &str = "icons/sparkle.svg";
 pub const ICON_MINUS: &str = "icons/minus.svg";
 pub const ICON_PLUS: &str = "icons/plus.svg";
@@ -482,7 +553,6 @@ pub const ICON_MAP_TRIFOLD: &str = "icons/map-trifold.svg";
 
 const ICONS: &[(&str, &[u8])] = &[
     (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
-    (ICON_KEYBOARD, include_bytes!("../assets/icons/keyboard.svg")),
     (ICON_SPARKLE, include_bytes!("../assets/icons/sparkle.svg")),
     (ICON_MINUS, include_bytes!("../assets/icons/minus.svg")),
     (ICON_PLUS, include_bytes!("../assets/icons/plus.svg")),
@@ -522,5 +592,26 @@ impl AssetSource for Assets {
 
     fn list(&self, _path: &str) -> anyhow::Result<Vec<SharedString>> {
         Ok(ICONS.iter().map(|(p, _)| SharedString::from(*p)).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backdrop::Backdrop;
+
+    #[test]
+    fn the_system_accent_colors_selection_and_white_reads_on_it_except_on_yellow() {
+        let light = |pref| {
+            let c = colors_for(ThemeMode::Light, Backdrop::DEFAULT, Accent::from_preference(pref));
+            (c.color_1, c.on_color_1)
+        };
+        assert_eq!(light(None), (hex(0x007aff), hex(0xffffff)), "blue when unset");
+        assert_eq!(light(Some(5)), (hex(0xaf52de), hex(0xffffff)));
+        assert_eq!(light(Some(-1)), (hex(0x8e8e93), hex(0xffffff)));
+        assert_eq!(light(Some(2)), (hex(0xffcc00), hex(0x1c2026)));
+        assert_eq!(light(Some(42)), (hex(0x007aff), hex(0xffffff)), "unknown values fall back to blue");
+        let dark = colors_for(ThemeMode::Dark, Backdrop::DEFAULT, Accent::from_preference(Some(6)));
+        assert_eq!(dark.color_1, hex(0xff375f));
     }
 }

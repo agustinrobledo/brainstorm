@@ -7,7 +7,7 @@
 use crate::blocks::{Block, BlockId, Caret, Command, Doc, Kind, Place, Row, SlashItem, Turn, link_matches, link_start, slash_matches};
 use crate::card_text::{self, CHECKBOX, CODE_PAD, Marker};
 use crate::node_view;
-use crate::toolbar::{MENU_WIDTH, menu_heading};
+use crate::toolbar::{Highlight, MENU_PADDING, MENU_WIDTH, menu_heading, menu_row, menu_surface, on_row};
 use crate::style::{
     self, Colors, DRAG_OPACITY, DROP_LINE, ICON_DOTS_SIX_VERTICAL, ICON_X, TextStyle, Typography as _, len, space, text, weight,
 };
@@ -129,7 +129,7 @@ impl Render for DragPreview {
             .min_w(len(space::L))
             .min_h(len(text::S.line))
             .px(len(space::XS))
-            .rounded(len(c.radius.s))
+            .rounded(len(style::RADII.s))
             .bg(c.popup)
             .shadow(style::shadow_m(&c))
             .opacity(DRAG_OPACITY)
@@ -320,7 +320,7 @@ impl BlockEditor {
             .gap(len(space::XXS))
             .px(len(space::XS))
             .h(len(text::XS.line + space::XXS))
-            .rounded(len(c.radius.xs))
+            .rounded(len(style::RADII.xs))
             .text_style(text::XS)
             .text_color(c.neutral_8)
             .cursor_pointer()
@@ -972,7 +972,7 @@ impl BlockEditor {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(len(c.radius.xs))
+            .rounded(len(style::RADII.xs))
             .cursor_grab()
             .opacity(0.)
             .group_hover(group, |el| el.opacity(1.))
@@ -1067,7 +1067,7 @@ impl BlockEditor {
             Kind::Code { lang } => el
                 .relative()
                 .p(len(CODE_PAD))
-                .rounded(len(c.radius.s))
+                .rounded(len(style::RADII.s))
                 .bg(c.neutral_3)
                 .when(!lang.is_empty(), |el| {
                     el.child(
@@ -1136,7 +1136,7 @@ impl BlockEditor {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(len(c.radius.xs))
+            .rounded(len(style::RADII.xs))
             .bg(c.popup)
             .shadow(style::shadow_m(c))
             .cursor_pointer()
@@ -1164,8 +1164,8 @@ impl BlockEditor {
                 .w_full()
                 .max_w(len(w.min(PAGE_IMAGE_MAX_HEIGHT * w / h)))
                 .aspect_ratio(w / h)
-                .child(img(PathBuf::from(&block.text)).absolute().top_0().left_0().size_full().rounded(len(c.radius.s))),
-            None => div().relative().child(img(PathBuf::from(&block.text)).max_w_full().rounded(len(c.radius.s))),
+                .child(img(PathBuf::from(&block.text)).absolute().top_0().left_0().size_full().rounded(len(style::RADII.s))),
+            None => div().relative().child(img(PathBuf::from(&block.text)).max_w_full().rounded(len(style::RADII.s))),
         };
         let picture = div().flex_1().min_w_0().child(frame.child(remove));
         div().group(group).relative().flex_none().flex().pl(len(GUTTER)).child(grip).child(picture)
@@ -1197,37 +1197,41 @@ impl BlockEditor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let fill = c.neutral_3;
         let (block, trigger, highlighted) = (menu.block, menu.trigger, menu.highlighted);
         let groups: Vec<Option<&'static str>> = menu.choices.iter().map(Choice::group).collect();
         let rows = menu.choices.iter().cloned().enumerate().map(|(ix, choice)| {
             // A group's heading rides on its first row, so the scroll
             // container's children stay one per choice.
             let heading = groups[ix].filter(|g| ix == 0 || groups[ix - 1] != Some(*g));
+            let lit = ix == highlighted;
+            let row_highlight = Highlight::Tracked(lit);
+            let edge = |on_accent: bool| if on_accent { style::transparent(c.on_color_1) } else { c.neutral_4 };
             let tile = div()
                 .flex_none()
                 .size(len(text::S.line))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(len(c.radius.xs))
+                .rounded(len(style::RADII.xs))
                 .border_1()
-                .border_color(c.neutral_4)
-                .bg(c.popup)
-                .child(svg().path(choice.icon()).size(len(text::XS.size)).text_color(c.neutral_8));
-            let row = div()
-                .id(("slash-row", ix))
+                .border_color(edge(lit))
+                .child(on_row(svg().path(choice.icon()).size(len(text::XS.size)), c.neutral_8, row_highlight, c));
+            let row = menu_row(("slash-row", ix), row_highlight, c)
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Popup::Open { highlighted, .. } = &mut this.popup
+                        && *highlighted != ix
+                    {
+                        *highlighted = ix;
+                        cx.notify();
+                    }
+                }))
                 .p(len(space::XS))
-                .rounded(len(c.radius.s))
                 .flex()
                 .items_center()
                 .gap(len(space::XS))
-                .cursor_pointer()
-                .when(ix == highlighted, |el| el.bg(fill))
-                .hover(move |el| el.bg(fill))
                 .child(tile)
                 .child(div().flex_1().min_w_0().truncate().child(choice.label()))
-                .child(div().flex_none().ml(len(space::S)).text_style(text::XS).text_color(c.neutral_7).child(choice.hint()))
+                .child(on_row(div().flex_none().ml(len(space::S)).text_style(text::XS), c.neutral_7, row_highlight, c).child(choice.hint()))
                 .on_click(cx.listener(move |this, _, window, cx| this.pick(block, trigger, choice.clone(), window, cx)));
             div().flex_none().flex().flex_col().children(heading.map(|g| menu_heading(g, ix == 0, c))).child(row)
         });
@@ -1241,10 +1245,8 @@ impl BlockEditor {
             .flex()
             .flex_col()
             .gap(len(space::XXS))
-            .p(len(space::XXS))
-            .rounded(len(c.radius.s))
-            .bg(c.popup)
-            .shadow(style::shadow_m(c))
+            .p(len(MENU_PADDING))
+            .map(|el| menu_surface(el, c))
             .text_style(text::S)
             .text_color(c.neutral_10)
             // A press on the menu must not reach the canvas or take the keyboard from the block.
