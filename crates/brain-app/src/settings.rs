@@ -205,11 +205,10 @@ pub fn render(settings: &Settings, cx: &mut Context<Canvas>) -> impl IntoElement
         .child(div().text_style(text::M).font_weight(weight::MEDIUM).child(settings.section.label()))
         .child(body);
 
-    let close = control("settings-close", &c, cx, |canvas, _, cx| canvas.close_settings(cx))
-        .absolute()
-        .top(len(space::S))
-        .right(len(space::S))
-        .child(icon(ICON_X, c.neutral_10));
+    // Positioned by a wrapper: the control's own `top` is its press offset.
+    let close = div().absolute().top(len(space::S)).right(len(space::S)).child(
+        control("settings-close", &c, cx, |canvas, _, cx| canvas.close_settings(cx)).child(icon(ICON_X, c.neutral_10)),
+    );
 
     let dialog = div()
         .id("settings")
