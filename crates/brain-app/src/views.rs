@@ -7,7 +7,7 @@
 use crate::boards;
 use crate::camera::{Camera, World};
 use crate::canvas::Canvas;
-use crate::style::{Colors, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
+use crate::style::{self, Colors, ICON_PENCIL_SIMPLE, ICON_PLUS, ICON_TRASH, Typography as _, len, space, text, weight};
 use crate::toolbar::{MENU_PADDING, control, icon, menu_heading, row_icon, shortcut};
 use brain_core::{VIEW_SLOTS, View};
 use gpui::{
@@ -95,7 +95,7 @@ pub fn list(views: &[View], renaming: Option<&Renaming>, c: &Colors, cx: &mut Co
                     .items_center()
                     .gap(len(space::XS))
                     .p(len(space::XS))
-                    .rounded(len(c.radius.s))
+                    .rounded(len(style::RADII.s))
                     .bg(c.neutral_3)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(

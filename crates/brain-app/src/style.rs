@@ -29,7 +29,7 @@ pub mod space {
 }
 
 /// Corner radii: XS for tags and chips, S for controls, M for cards and
-/// popovers. Each backdrop brings its own scale; this is Dots'.
+/// popovers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Radii {
     pub xs: f32,
@@ -152,17 +152,13 @@ pub struct Colors {
     pub backdrop: Hsla,
     /// Shadow color: neutral-1 in dark, neutral-10 in light.
     pub shadow: Hsla,
-    /// The canvas: neutral-1, or the chosen backdrop's own color.
+    /// The canvas: neutral-1, or the chosen tint's page.
     pub canvas: Hsla,
     /// Marks drawn straight on the canvas (connections, their labels, group
     /// frames): at least 4.5:1 against `canvas`, since the labels are text.
     pub ink: Hsla,
-    /// The backdrop's fine marks (dots, fine grid lines).
+    /// The backdrop pattern's marks (dots, grid lines).
     pub grain: Hsla,
-    /// The backdrop's heavy marks (major lines, crosses, guides).
-    pub rule: Hsla,
-    /// Not a color, but it changes with the backdrop the same way.
-    pub radius: Radii,
 }
 
 pub fn transparent(color: Hsla) -> Hsla {
@@ -265,8 +261,6 @@ fn dark(accent: Accent) -> Colors {
         canvas: neutral_1,
         ink: hex(0x7e848a),
         grain: hex(0x393e43),
-        rule: hex(0x393e43),
-        radius: RADII,
     }
 }
 
@@ -291,8 +285,6 @@ fn light(accent: Accent) -> Colors {
         canvas: hex(0xffffff),
         ink: hex(0x6e737a),
         grain: hex(0xe5e7eb),
-        rule: hex(0xe5e7eb),
-        radius: RADII,
     }
 }
 
@@ -426,7 +418,7 @@ pub fn resolve(window: &Window, cx: &mut App) {
     if cx.theme().mode != mode {
         set_mode(mode, cx);
     } else {
-        // Same mode, but another backdrop changes the canvas, neutrals and corners.
+        // Same mode, but another backdrop changes the canvas and neutrals.
         apply(cx);
     }
 }
@@ -449,8 +441,8 @@ fn apply(cx: &mut App) {
     let c = colors(cx);
     Theme::update(cx, |theme| {
         theme.font_family = SharedString::from(family);
-        theme.radius = px(c.radius.s);
-        theme.radius_lg = px(c.radius.m);
+        theme.radius = px(RADII.s);
+        theme.radius_lg = px(RADII.m);
         theme.shadow = false;
         theme.background = c.neutral_1;
         theme.foreground = c.neutral_10;
@@ -611,7 +603,7 @@ mod tests {
     #[test]
     fn the_system_accent_colors_selection_and_white_reads_on_it_except_on_yellow() {
         let light = |pref| {
-            let c = colors_for(ThemeMode::Light, Backdrop::Dots, Accent::from_preference(pref));
+            let c = colors_for(ThemeMode::Light, Backdrop::DEFAULT, Accent::from_preference(pref));
             (c.color_1, c.on_color_1)
         };
         assert_eq!(light(None), (hex(0x007aff), hex(0xffffff)), "blue when unset");
@@ -619,7 +611,7 @@ mod tests {
         assert_eq!(light(Some(-1)), (hex(0x8e8e93), hex(0xffffff)));
         assert_eq!(light(Some(2)), (hex(0xffcc00), hex(0x1c2026)));
         assert_eq!(light(Some(42)), (hex(0x007aff), hex(0xffffff)), "unknown values fall back to blue");
-        let dark = colors_for(ThemeMode::Dark, Backdrop::Dots, Accent::from_preference(Some(6)));
+        let dark = colors_for(ThemeMode::Dark, Backdrop::DEFAULT, Accent::from_preference(Some(6)));
         assert_eq!(dark.color_1, hex(0xff375f));
     }
 }

@@ -59,7 +59,7 @@ pub fn render(field: &Field, organizable: bool, cx: &mut Context<Canvas>) -> imp
                 .child(
                     div()
                         .p(len(space::S))
-                        .rounded(len(c.radius.s))
+                        .rounded(len(style::RADII.s))
                         .bg(c.neutral_3)
                         .child(Input::new(&field.input).appearance(false).text_style(text::S)),
                 )
