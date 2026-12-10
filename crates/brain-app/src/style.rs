@@ -523,6 +523,7 @@ pub const ICON_MAGNIFYING_GLASS: &str = "icons/magnifying-glass.svg";
 pub const ICON_SUN: &str = "icons/sun.svg";
 pub const ICON_MOON: &str = "icons/moon.svg";
 pub const ICON_CIRCLE_HALF: &str = "icons/circle-half.svg";
+pub const ICON_SLIDERS: &str = "icons/sliders-horizontal.svg";
 pub const ICON_CHECK: &str = "icons/check.svg";
 pub const ICON_FILE: &str = "icons/file.svg";
 pub const ICON_DOTS_SIX_VERTICAL: &str = "icons/dots-six-vertical.svg";
@@ -562,6 +563,7 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_WARNING_CIRCLE, include_bytes!("../assets/icons/warning-circle.svg")),
     (ICON_MOON, include_bytes!("../assets/icons/moon.svg")),
     (ICON_CIRCLE_HALF, include_bytes!("../assets/icons/circle-half.svg")),
+    (ICON_SLIDERS, include_bytes!("../assets/icons/sliders-horizontal.svg")),
     (ICON_CHECK, include_bytes!("../assets/icons/check.svg")),
     (ICON_FILE, include_bytes!("../assets/icons/file.svg")),
     (ICON_DOTS_SIX_VERTICAL, include_bytes!("../assets/icons/dots-six-vertical.svg")),

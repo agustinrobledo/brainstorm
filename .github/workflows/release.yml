@@ -1,0 +1,28 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    # Apple silicon only: the dmg holds an arm64 build.
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Tag matches brain-app's version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/brain-app/Cargo.toml | head -n 1)
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match brain-app version $version" >&2
+            exit 1
+          fi
+      - run: scripts/dmg.sh
+      - run: gh release create "$GITHUB_REF_NAME" target/Brainstorm-*.dmg --generate-notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
