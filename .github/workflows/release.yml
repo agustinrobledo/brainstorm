@@ -10,7 +10,7 @@ permissions:
 jobs:
   dmg:
     # Apple silicon only: the dmg holds an arm64 build.
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
