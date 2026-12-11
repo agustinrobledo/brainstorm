@@ -138,14 +138,18 @@ fn run(command: &mut Command) -> Result<()> {
     bail!("{}", stderr.lines().next().unwrap_or("claude failed").trim())
 }
 
-/// Where `dirs::config_dir()` points: `~/Library/Application Support` on macOS, `%APPDATA%` on Windows.
-fn desktop_config() -> Option<PathBuf> {
+/// Claude Desktop's folder, under `~/Library/Application Support` on macOS and `%APPDATA%` on Windows.
+pub fn desktop_dir() -> Option<PathBuf> {
     let config = if cfg!(windows) {
         PathBuf::from(std::env::var_os("APPDATA")?)
     } else {
         PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support")
     };
-    Some(config.join("Claude").join("claude_desktop_config.json"))
+    Some(config.join("Claude"))
+}
+
+fn desktop_config() -> Option<PathBuf> {
+    Some(desktop_dir()?.join("claude_desktop_config.json"))
 }
 
 fn registered_in_desktop(config: &Path) -> Option<String> {

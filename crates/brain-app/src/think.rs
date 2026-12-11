@@ -262,6 +262,35 @@ pub fn binary() -> Option<PathBuf> {
         .chain(CANDIDATES.iter().map(PathBuf::from))
         .find(|p| p.exists())
         .or_else(|| on_path("claude"))
+        .or_else(|| newest_bundled(&crate::claude_link::desktop_dir()?.join("claude-code")))
+}
+
+/// The newest Claude Code that Claude Desktop downloaded for itself, under
+/// `<root>/<version>/`. The nesting below the version differs by platform:
+/// `<hash>/claude.app/Contents/MacOS/claude` on macOS.
+fn newest_bundled(root: &Path) -> Option<PathBuf> {
+    let mut versions: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let key = name.to_str()?.split('.').map(|part| part.parse().ok()).collect::<Option<Vec<u32>>>()?;
+            Some((key, entry.path()))
+        })
+        .collect();
+    versions.sort();
+    let name = format!("claude{}", std::env::consts::EXE_SUFFIX);
+    versions.iter().rev().find_map(|(_, dir)| find_file(dir, &name, 5))
+}
+
+fn find_file(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+    entries.iter().find(|p| p.is_file() && p.file_name().is_some_and(|n| n == name)).cloned().or_else(|| {
+        if depth == 0 {
+            return None;
+        }
+        entries.iter().filter(|p| p.is_dir()).find_map(|p| find_file(p, name, depth - 1))
+    })
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -335,6 +364,20 @@ fn exec<T>(binary: &Path, schema: &str, input: String, parse: impl Fn(&str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_desktops_newest_download_is_found() {
+        let root = tempfile::tempdir().unwrap();
+        let name = format!("claude{}", std::env::consts::EXE_SUFFIX);
+        for version in ["2.1.9", "2.1.10"] {
+            let dir = root.path().join(version).join("e2e7c90ab5e3").join("claude.app/Contents/MacOS");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(&name), "").unwrap();
+        }
+        std::fs::create_dir_all(root.path().join("2.1.11").join("partial")).unwrap();
+        let expected = root.path().join("2.1.10/e2e7c90ab5e3/claude.app/Contents/MacOS").join(&name);
+        assert_eq!(newest_bundled(root.path()), Some(expected));
+    }
 
     fn ask() -> Ask {
         Ask {
