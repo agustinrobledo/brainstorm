@@ -615,13 +615,19 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_CARET_RIGHT, include_bytes!("../assets/icons/caret-right.svg")),
 ];
 
+/// The app's icons, then gpui-component's for the paths its widgets ask for,
+/// such as the Windows window buttons.
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        Ok(ICONS.iter().find(|(p, _)| *p == path).map(|(_, bytes)| Cow::Borrowed(*bytes)))
+        match ICONS.iter().find(|(p, _)| *p == path) {
+            Some((_, bytes)) => Ok(Some(Cow::Borrowed(*bytes))),
+            None => gpui_kit_assets::Assets.load(path),
+        }
     }
 
-    fn list(&self, _path: &str) -> anyhow::Result<Vec<SharedString>> {
-        Ok(ICONS.iter().map(|(p, _)| SharedString::from(*p)).collect())
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        let ours = ICONS.iter().map(|(p, _)| SharedString::from(*p)).filter(|p| p.starts_with(path));
+        Ok(ours.chain(gpui_kit_assets::Assets.list(path)?).collect())
     }
 }
 
@@ -629,6 +635,15 @@ impl AssetSource for Assets {
 mod tests {
     use super::*;
     use crate::backdrop::Backdrop;
+
+    #[test]
+    fn the_window_buttons_have_artwork() {
+        for name in ["window-minimize", "window-maximize", "window-restore", "window-close"] {
+            let svg = Assets.load(&format!("icons/{name}.svg")).unwrap().expect(name);
+            assert!(svg.starts_with(b"<"), "{name} is an svg");
+        }
+        assert_eq!(Assets.load(ICON_X).unwrap().unwrap().as_ref(), include_bytes!("../assets/icons/x.svg"), "the app's own icon wins");
+    }
 
     #[test]
     fn the_system_accent_colors_selection_and_white_reads_on_it_except_on_yellow() {
