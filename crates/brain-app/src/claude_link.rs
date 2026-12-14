@@ -18,6 +18,8 @@ pub struct Status {
     pub cli: Cli,
     pub code: Link,
     pub desktop: Link,
+    /// The file Claude Desktop reads its servers from, to edit by hand.
+    pub desktop_config: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,11 +63,25 @@ pub fn probe(server: Option<&Path>) -> Status {
         Cli::Missing => Link::Absent,
         Cli::Found { path, .. } => link(registered_in_code(path), server),
     };
-    let desktop = match desktop_config() {
-        Some(config) if config.parent().is_some_and(Path::exists) => link(registered_in_desktop(&config), server),
+    let desktop_config = desktop_config();
+    let desktop = match &desktop_config {
+        Some(config) if config.parent().is_some_and(Path::exists) => link(registered_in_desktop(config), server),
         _ => Link::Absent,
     };
-    Status { cli, code, desktop }
+    Status { cli, code, desktop, desktop_config }
+}
+
+/// What to run in a shell to register `server` with Claude Code: PowerShell
+/// on Windows, which needs `&` to run a quoted path.
+pub fn code_command(cli: &Path, server: &Path) -> String {
+    let call = if cfg!(windows) { "& " } else { "" };
+    format!("{call}\"{}\" mcp add {SERVER} -s user -- \"{}\"", cli.display(), server.display())
+}
+
+/// The `mcpServers` entry to put in Claude Desktop's config for `server`.
+pub fn desktop_entry(server: &Path) -> String {
+    let entry = serde_json::json!({ "mcpServers": { SERVER: { "command": server } } });
+    serde_json::to_string_pretty(&entry).unwrap_or_default()
 }
 
 fn link(registered: Option<String>, server: Option<&Path>) -> Link {
@@ -138,14 +154,53 @@ fn run(command: &mut Command) -> Result<()> {
     bail!("{}", stderr.lines().next().unwrap_or("claude failed").trim())
 }
 
-/// Claude Desktop's folder, under `~/Library/Application Support` on macOS and `%APPDATA%` on Windows.
+/// Claude Desktop's folder, under `~/Library/Application Support` on macOS.
 pub fn desktop_dir() -> Option<PathBuf> {
-    let config = if cfg!(windows) {
-        PathBuf::from(std::env::var_os("APPDATA")?)
-    } else {
-        PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support")
-    };
-    Some(config.join("Claude"))
+    if cfg!(windows) {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        return Some(windows_desktop_dir(&local, Path::new(&std::env::var_os("APPDATA")?)));
+    }
+    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Claude"))
+}
+
+/// The Store (MSIX) install of Claude Desktop reads and writes a copy of
+/// `%APPDATA%` inside its package, which other apps never see, so its folder
+/// wins when the package is there. `%APPDATA%\Claude` can be left over from an
+/// older install.
+pub fn windows_desktop_dir(local_app_data: &Path, app_data: &Path) -> PathBuf {
+    let package = std::fs::read_dir(local_app_data.join("Packages")).into_iter().flatten().flatten().find(|entry| {
+        entry.file_name().to_str().and_then(|name| name.get(..7)).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Claude_"))
+    });
+    match package {
+        Some(package) => package.path().join("LocalCache").join("Roaming").join("Claude"),
+        None => app_data.join("Claude"),
+    }
+}
+
+/// Opens a terminal running `claude auth login`. On Windows the returned
+/// child ends when signing in does; on macOS Terminal owns it and there is none.
+pub fn sign_in(cli: &Path) -> Result<Option<std::process::Child>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let child = Command::new(cli).args(["auth", "login"]).creation_flags(CREATE_NEW_CONSOLE).spawn().context("opening a console")?;
+        Ok(Some(child))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let shell = format!("'{}' auth login", cli.display().to_string().replace('\'', r"'\''"));
+        let script = format!(
+            "tell application \"Terminal\"\nactivate\ndo script \"{}\"\nend tell",
+            shell.replace('\\', r"\\").replace('"', "\\\"")
+        );
+        run(command("osascript").args(["-e", &script]))?;
+        Ok(None)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        bail!("Run `{} auth login` in a terminal", cli.display())
+    }
 }
 
 fn desktop_config() -> Option<PathBuf> {
@@ -245,6 +300,32 @@ mod tests {
         assert_eq!(registered_in_desktop(&config), None);
         let json: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
         assert_eq!(json["mcpServers"]["other"]["command"], "/x");
+    }
+
+    #[test]
+    fn the_commands_to_connect_by_hand_name_this_apps_server() {
+        let server = Path::new("/Applications/Brainstorm.app/Contents/MacOS/brain-mcp");
+        let call = if cfg!(windows) { "& " } else { "" };
+        assert_eq!(
+            code_command(Path::new("/bin/claude"), server),
+            format!("{call}\"/bin/claude\" mcp add brainstorm -s user -- \"/Applications/Brainstorm.app/Contents/MacOS/brain-mcp\"")
+        );
+        let entry: Value = serde_json::from_str(&desktop_entry(server)).unwrap();
+        assert_eq!(entry["mcpServers"]["brainstorm"]["command"], "/Applications/Brainstorm.app/Contents/MacOS/brain-mcp");
+    }
+
+    #[test]
+    fn the_store_install_of_claude_desktop_wins_over_appdata() {
+        let local = tempfile::tempdir().unwrap();
+        let roaming = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(local.path().join("Packages/ClaudeHelper_abc")).unwrap();
+        assert_eq!(windows_desktop_dir(local.path(), roaming.path()), roaming.path().join("Claude"));
+
+        std::fs::create_dir_all(local.path().join("Packages/Claude_pzs8sxrjxfjjc")).unwrap();
+        assert_eq!(
+            windows_desktop_dir(local.path(), roaming.path()),
+            local.path().join("Packages/Claude_pzs8sxrjxfjjc").join("LocalCache").join("Roaming").join("Claude")
+        );
     }
 
     #[test]
