@@ -7,6 +7,8 @@ license = "MIT"
 [dependencies]
 gpui = { version = "=0.3.16", package = "gpui-pre" }
 gpui-component = "0.13.0"
+# gpui-component's own icons, such as the Windows title bar's buttons.
+gpui-kit-assets = { version = "0.13.0", default-features = false, features = ["gpui-pre"] }
 brain-core = { path = "../brain-core" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

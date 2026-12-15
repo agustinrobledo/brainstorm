@@ -54,13 +54,15 @@ pub struct Settings {
     /// The client a connect or disconnect is running for.
     busy: Option<Client>,
     failure: Option<String>,
+    /// The commands to connect by hand are shown.
+    by_hand: bool,
     /// Claude Desktop reads its config at launch, so a change waits for a restart.
     desktop_changed: bool,
 }
 
 impl Settings {
     pub fn new(section: Section) -> Self {
-        Self { section, claude: None, server: claude_link::bundled_server(), busy: None, failure: None, desktop_changed: false }
+        Self { section, claude: None, server: claude_link::bundled_server(), busy: None, failure: None, by_hand: false, desktop_changed: false }
     }
 }
 
@@ -128,6 +130,30 @@ impl Canvas {
         .detach();
     }
 
+    /// Opens a terminal that signs Claude Code in, and looks again once it is done.
+    /// On macOS Terminal keeps the sign-in, so "Check again" looks instead.
+    fn sign_in_claude(&mut self, cx: &mut Context<Self>) {
+        let Some(Settings { claude: Some(Status { cli: Cli::Found { path, .. }, .. }), .. }) = &mut self.settings else { return };
+        let path = path.clone();
+        let work = cx.background_spawn(async move {
+            if let Some(mut console) = claude_link::sign_in(&path)? {
+                console.wait()?;
+            }
+            anyhow::Ok(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |canvas, cx| {
+                if let (Err(e), Some(settings)) = (result, &mut canvas.settings) {
+                    settings.failure = Some(format!("{e:#}"));
+                }
+                canvas.probe_claude(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Points `client` at this app's brain-mcp, or takes it away.
     fn set_link(&mut self, client: Client, connect: bool, cx: &mut Context<Self>) {
         let Some(settings) = &mut self.settings else { return };
@@ -155,7 +181,10 @@ impl Canvas {
                 settings.busy = None;
                 match result {
                     Ok(()) => settings.desktop_changed |= client == Client::Desktop,
-                    Err(e) => settings.failure = Some(format!("{e:#}")),
+                    Err(e) => {
+                        settings.failure = Some(format!("{e:#}"));
+                        settings.by_hand = true;
+                    }
                 }
                 canvas.probe_claude(cx);
                 cx.notify();
@@ -363,7 +392,16 @@ fn claude(settings: &Settings, c: &Colors, cx: &mut Context<Canvas>) -> Div {
                 .flex_col()
                 .child(row("Version", c).child(div().text_color(c.neutral_7).child(version.clone())))
                 .child(account_row)
-                .when(matches!(account, Account::SignedOut), |el| el.child(muted("Run `claude auth login` in Terminal to sign in.", c)))
+                .when(matches!(account, Account::SignedOut), |el| {
+                    el.child(muted("Ask Claude needs Claude Code signed in to your Claude account.", c)).child(
+                        div()
+                            .flex()
+                            .gap(len(space::XS))
+                            .py(len(space::XXS))
+                            .child(button("claude-sign-in", "Sign in", true, true, c, cx, |canvas, cx| canvas.sign_in_claude(cx)))
+                            .child(button("claude-check", "Check again", false, true, c, cx, |canvas, cx| canvas.probe_claude(cx))),
+                    )
+                })
                 .child(muted(path.display().to_string(), c))
         }
     };
@@ -404,7 +442,8 @@ fn claude(settings: &Settings, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         .when(settings.server.is_none(), |el| el.child(muted("brain-mcp isn't next to this app. Build it with scripts/bundle.sh.", c)))
         .when(settings.busy.is_some(), |el| el.child(muted("Updating the connection…", c)))
         .when(settings.desktop_changed, |el| el.child(muted("Restart Claude Desktop to apply.", c)))
-        .children(settings.failure.as_ref().map(|f| div().text_style(text::XS).text_color(c.error).child(f.clone())));
+        .children(settings.failure.as_ref().map(|f| div().text_style(text::XS).text_color(c.error).child(f.clone())))
+        .children(settings.server.as_ref().map(|server| by_hand(settings, status, server, c, cx)));
 
     div()
         .flex()
@@ -412,6 +451,60 @@ fn claude(settings: &Settings, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         .gap(len(space::M))
         .child(div().flex().flex_col().gap(len(space::XXS)).child(heading("Claude Code", c)).child(cli))
         .child(connection)
+}
+
+/// The commands that connect each client without the switches, for when a
+/// switch fails or the app can't reach the client's settings.
+fn by_hand(settings: &Settings, status: &Status, server: &std::path::Path, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+    let label = if settings.by_hand { "Hide the commands" } else { "Connect by hand" };
+    let toggle = button("claude-by-hand", label, false, true, c, cx, |canvas, cx| {
+        if let Some(settings) = &mut canvas.settings {
+            settings.by_hand = !settings.by_hand;
+            cx.notify();
+        }
+    });
+    let mut el = div().flex().flex_col().items_start().gap(len(space::XS)).pt(len(space::XS)).child(toggle);
+    if !settings.by_hand {
+        return el;
+    }
+    if let Cli::Found { path, .. } = &status.cli {
+        let shell = if cfg!(windows) { "PowerShell" } else { "Terminal" };
+        el = el
+            .child(muted(format!("Claude Code: run this in {shell}."), c))
+            .child(snippet("claude-copy-code", claude_link::code_command(path, server), c, cx));
+    }
+    if let Some(config) = &status.desktop_config {
+        el = el
+            .child(muted(format!("Claude Desktop: add this to {}, then restart Claude Desktop.", config.display()), c))
+            .child(snippet("claude-copy-desktop", claude_link::desktop_entry(server), c, cx));
+    }
+    el
+}
+
+/// Text to paste somewhere else, in the monospace face, with a button that copies it.
+fn snippet(id: &'static str, text_: String, c: &Colors, cx: &mut Context<Canvas>) -> Div {
+    let copied = text_.clone();
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(len(space::XS))
+        .p(len(space::XS))
+        .rounded(len(style::RADII.s))
+        .border_1()
+        .border_color(c.neutral_4)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_style(text::XS)
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_color(c.neutral_10)
+                .child(text_),
+        )
+        .child(button(id, "Copy", false, true, c, cx, move |_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))
+        }))
 }
 
 fn updates(c: &Colors, cx: &mut Context<Canvas>) -> Div {

@@ -182,7 +182,8 @@ struct Reply {
 fn structured(stdout: &str) -> Result<Option<serde_json::Value>> {
     let reply: Reply = serde_json::from_str(stdout).context("Claude did not reply with JSON")?;
     if reply.is_error {
-        bail!("{}", reply.result.unwrap_or_else(|| "Claude failed".into()));
+        let text = reply.result.unwrap_or_else(|| "Claude failed".into());
+        bail!("{}", setup_problem(&text).map_or(text, str::to_owned));
     }
     Ok(reply.structured_output)
 }
@@ -324,7 +325,17 @@ fn installed() -> Result<PathBuf> {
     if cfg!(test) {
         bail!("the real claude is never run in tests");
     }
-    binary().context("Claude Code is not installed")
+    binary().context(NOT_INSTALLED)
+}
+
+const NOT_INSTALLED: &str = "Claude Code isn't installed. Settings → Claude has the install guide.";
+const SIGNED_OUT: &str = "Claude Code isn't signed in. Sign in from Settings → Claude, then ask again.";
+
+/// What to do about a failure Claude Code explains only in its own terms,
+/// such as "Please run /login".
+fn setup_problem(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    ["/login", "not logged in", "invalid api key", "auth login"].iter().any(|s| lower.contains(s)).then_some(SIGNED_OUT)
 }
 
 fn run(binary: &Path, ask: &Ask) -> Result<Vec<Thought>> {
@@ -342,7 +353,7 @@ fn exec<T>(binary: &Path, schema: &str, input: String, parse: impl Fn(&str) -> R
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => anyhow::anyhow!("Claude Code is not installed"),
+            std::io::ErrorKind::NotFound => anyhow::anyhow!(NOT_INSTALLED),
             _ => anyhow::Error::new(e).context("could not start Claude"),
         })?;
     let mut stdin = child.stdin.take().context("Claude did not open its input")?;
@@ -353,7 +364,7 @@ fn exec<T>(binary: &Path, schema: &str, input: String, parse: impl Fn(&str) -> R
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if let Some(line) = stderr.lines().find(|l| !l.trim().is_empty()) {
-            bail!("Claude failed: {line}");
+            bail!("{}", setup_problem(line).map_or_else(|| format!("Claude failed: {}", line.trim()), str::to_owned));
         }
         // A failed run can still say why on stdout.
         return Err(parse(&stdout).err().unwrap_or_else(|| anyhow::anyhow!("Claude failed")));
@@ -409,6 +420,14 @@ mod tests {
     fn parse_surfaces_the_error_text_of_a_failed_run() {
         let stdout = r#"{"is_error":true,"result":"Credit balance is too low","structured_output":null}"#;
         assert_eq!(parse(stdout).unwrap_err().to_string(), "Credit balance is too low");
+    }
+
+    #[test]
+    fn a_signed_out_run_says_where_to_sign_in() {
+        let stdout = r#"{"is_error":true,"result":"Not logged in · Please run /login","structured_output":null}"#;
+        assert_eq!(parse(stdout).unwrap_err().to_string(), SIGNED_OUT);
+        assert_eq!(setup_problem("Invalid API key · Please run /login"), Some(SIGNED_OUT));
+        assert_eq!(setup_problem("Credit balance is too low"), None);
     }
 
     #[test]
@@ -506,8 +525,10 @@ echo '{"is_error":false,"structured_output":{"notes":[{"title":"T","body":"B"}]}
     #[cfg(unix)]
     fn run_reports_the_first_line_of_stderr_when_claude_exits_badly() {
         let dir = tempfile::tempdir().unwrap();
-        let fake = script(dir.path(), "cat >/dev/null; printf '\\nnot logged in\\nmore\\n' >&2; exit 1");
-        assert_eq!(run(&fake, &ask()).unwrap_err().to_string(), "Claude failed: not logged in");
+        let fake = script(dir.path(), "cat >/dev/null; printf '\\nrate limited\\nmore\\n' >&2; exit 1");
+        assert_eq!(run(&fake, &ask()).unwrap_err().to_string(), "Claude failed: rate limited");
+        let signed_out = script(dir.path(), "cat >/dev/null; echo 'Not logged in · Please run /login' >&2; exit 1");
+        assert_eq!(run(&signed_out, &ask()).unwrap_err().to_string(), SIGNED_OUT);
     }
 
     #[test]
@@ -521,7 +542,7 @@ echo '{"is_error":false,"structured_output":{"notes":[{"title":"T","body":"B"}]}
     #[test]
     fn run_reports_a_missing_binary_as_not_installed() {
         let missing = Path::new("/nonexistent/claude");
-        assert_eq!(run(missing, &ask()).unwrap_err().to_string(), "Claude Code is not installed");
+        assert_eq!(run(missing, &ask()).unwrap_err().to_string(), NOT_INSTALLED);
     }
 
     fn organize_request() -> Organize {
