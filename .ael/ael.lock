@@ -1,0 +1,105 @@
+{
+  "entities": {
+    "invariant.foreign-commits-seen": {
+      "verifier_symbols": {
+        "crates::brain-core::src::store::tests::data_version_sees_foreign_commits": {
+          "file": "crates/brain-core/src/store.rs",
+          "signature_hash": "2bace4c663d31e882f172246942b327025e36018886a4dc9933e8c6d028ce2ca",
+          "body_hash": "ddfed1ec334b3efde2a0aa74e32ac5bff24b531e221f241c38bc857b700bcadf"
+        }
+      }
+    },
+    "invariant.migrate-once": {
+      "verifier_symbols": {
+        "crates::brain-core::src::store::tests::a_database_from_a_newer_binary_opens_and_keeps_its_version": {
+          "file": "crates/brain-core/src/store.rs",
+          "signature_hash": "9b11a48bdb122e5c864e45acd73bf712811acc357f057816185c9520b9b3e984",
+          "body_hash": "adcc8c138b8d0b1024c7f11d1eda897f39a82c9e48a840e805442bbba9dd6a8d"
+        },
+        "crates::brain-core::src::store::tests::a_fresh_database_starts_at_the_latest_version_with_one_board": {
+          "file": "crates/brain-core/src/store.rs",
+          "signature_hash": "2678f1eaea60f2c7ef8c4673e60d1fc945e4fe5479585d95ff40ec9ce7ed055a",
+          "body_hash": "6e662f88a571c9655dbda39aacb1d8c4d235db0b447a9b42445bf5d254896955"
+        }
+      }
+    },
+    "invariant.snapshot-round-trip": {
+      "verifier_symbols": {
+        "crates::brain-core::src::store::tests::a_snapshot_survives_json_with_every_kind_of_value": {
+          "file": "crates/brain-core/src/store.rs",
+          "signature_hash": "15ab4e3e0b5904ce75f232808979528764c45fecf1d101028f03bfef24ca8a0f",
+          "body_hash": "6be20356dd2e013c2a43a52d89a8f8e4ee56a2c1cbff199d5db13fc6ebe91dc5"
+        },
+        "crates::brain-core::src::store::tests::restoring_a_snapshot_undoes_a_delete_with_its_edges_and_redoes_it": {
+          "file": "crates/brain-core/src/store.rs",
+          "signature_hash": "c682928692603a15a369b189e1a84c97e340fd1f5cb76d43bfa326fbc0133984",
+          "body_hash": "0191b22f5c9a7f3dc7e3b16c50989ad2bf075eec5b368ec7d4d56ada00061e4e"
+        }
+      }
+    },
+    "invariant.swap-is-reversible": {
+      "verifier_symbols": {
+        "crates::brain-core::src::update::tests::a_failed_entry_puts_back_the_ones_already_moved": {
+          "file": "crates/brain-core/src/update.rs",
+          "signature_hash": "10efe25c5bd11a00f4f88049a90021a175f9599e64bdbdba74e499ba74ccda09",
+          "body_hash": "99c024b163b56884e594bc78c579da8de8a6b3af124878a1e4260e021851ffe6"
+        },
+        "crates::brain-core::src::update::tests::a_failed_swap_puts_the_old_bundle_back": {
+          "file": "crates/brain-core/src/update.rs",
+          "signature_hash": "665b271d7df3c9fba878981ae194f01ed61ed5951977c0ef05de5687c9a8c50c",
+          "body_hash": "4cd4426ed2ae593f5bfac95e7035b0bd08f80a515d1b359b9330080fb5af61d6"
+        },
+        "crates::brain-core::src::update::tests::a_run_that_crashed_partway_is_finished_by_the_next": {
+          "file": "crates/brain-core/src/update.rs",
+          "signature_hash": "837ab391e9f69f37f258ea3b2ac535582e8246536d4721f245ecec3f90cd3d08",
+          "body_hash": "513ec54c6b9360d9305fd92d3a054d9edfe07e76cf820bbd64e530b3562152ad"
+        }
+      }
+    },
+    "invariant.writes-log-activity": {
+      "verifier_symbols": {
+        "crates::brain-mcp::tests::stdio::each_write_logs_one_activity_and_reads_log_none": {
+          "file": "crates/brain-mcp/tests/stdio.rs",
+          "signature_hash": "7963b4894bbaffc417428fe956b6495174d9361242623a52049f1089fa3a7238",
+          "body_hash": "dccce7e8580c9c224fd807f38406d327fd10db5297992a4921b2e602222a1d86"
+        }
+      }
+    },
+    "operation.mcp::call": {
+      "signatures": {
+        "crates::brain-mcp::src::tools::Registry::call": {
+          "file": "crates/brain-mcp/src/tools.rs",
+          "signature_hash": "2f1340c7e791834e9cf1c7eb96865d9313cc793dbe647471e2fe40fdd9230cef"
+        }
+      }
+    },
+    "operation.store::open": {
+      "signatures": {
+        "crates::brain-core::src::store::Store::open": {
+          "file": "crates/brain-core/src/store.rs",
+          "signature_hash": "35c6e14c0aa465b43f2298bf9c9e1b3dd4d1d1fbadc746b6e666900bdd2270c5"
+        },
+        "crates::brain-core::src::store::migrate": {
+          "file": "crates/brain-core/src/store.rs",
+          "signature_hash": "fde069ef87592ead654afa62995486a5609e9697f4de20caba355adfd9a1ae21"
+        }
+      }
+    },
+    "operation.store::restore": {
+      "signatures": {
+        "crates::brain-core::src::store::Store::restore": {
+          "file": "crates/brain-core/src/store.rs",
+          "signature_hash": "0a573ca10a8f1d816d85025f401d749fb46d32aa8d09ba406e2b18363e04e76a"
+        }
+      }
+    },
+    "operation.update::install": {
+      "signatures": {
+        "crates::brain-core::src::update::install": {
+          "file": "crates/brain-core/src/update.rs",
+          "signature_hash": "6ca4fc6e4fd66306fd34f32920b2e9dcd2e36c3f5c34450982744b97190eaa20"
+        }
+      }
+    }
+  }
+}
