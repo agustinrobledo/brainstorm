@@ -14,7 +14,7 @@ Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force (Join-Path $stage 'fonts') | Out-Null
 Copy-Item target\release\brain-app.exe (Join-Path $stage 'Brainstorm.exe')
 Copy-Item target\release\brain-mcp.exe (Join-Path $stage 'brain-mcp.exe')
-Get-ChildItem crates\brain-app\assets\fonts -Recurse -Include *.otf, *.ttf | Copy-Item -Destination (Join-Path $stage 'fonts')
+Get-ChildItem crates\brain-app\assets\fonts -Recurse -Include *.otf, *.ttf, OFL.txt | Copy-Item -Destination (Join-Path $stage 'fonts')
 
 # ZipFile keeps the fonts folder even when it is empty, which Compress-Archive drops.
 $zip = Join-Path $root "target\Brainstorm-$version-windows-x64.zip"
