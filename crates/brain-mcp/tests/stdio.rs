@@ -64,7 +64,7 @@ fn full_session() {
     assert_eq!(
         names,
         [
-            "search", "get_node", "get_neighborhood", "list_nodes", "list_boards", "create_board", "create_note", "add_link", "add_image", "add_file", "create_group", "update_node", "set_cover",
+            "search", "get_node", "get_neighborhood", "list_nodes", "list_boards", "create_board", "create_note", "create_shape", "add_link", "add_image", "add_file", "create_group", "update_node", "set_cover",
             "connect", "disconnect", "delete_node"
         ]
     );
@@ -507,4 +507,33 @@ fn inbox_puts_a_node_in_the_inbox_whatever_board_or_near_says() {
     assert_eq!(boards.as_array().unwrap().len(), 1, "the inbox is not a board");
     let after = s.call("create_note", json!({"title": "Back on the board", "body": ""}));
     assert_eq!(after["board"], "Brainstorm", "the next call follows the open board again");
+}
+
+#[test]
+fn shapes_and_colors_are_made_and_changed_through_the_tools() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Session::start(home.path());
+
+    let shape = s.call("create_shape", json!({"form": "diamond", "title": "Ship it?", "color": "orange", "x": 10, "y": 20, "w": 200}));
+    assert_eq!((shape["kind"].as_str(), shape["form"].as_str(), shape["color"].as_str(), shape["title"].as_str()), (Some("shape"), Some("diamond"), Some("orange"), Some("Ship it?")));
+    let id = shape["id"].as_str().unwrap().to_owned();
+
+    let note = s.call("create_note", json!({"title": "N", "body": "", "color": "pink"}));
+    assert_eq!(note["color"], "pink");
+    assert_eq!(s.call("create_note", json!({"title": "Plain", "body": ""}))["color"], "auto");
+
+    let changed = s.call("update_node", json!({"id": id, "form": "ellipse", "color": "auto", "title": "Done"}));
+    assert_eq!((changed["form"].as_str(), changed["color"].as_str(), changed["title"].as_str()), (Some("ellipse"), Some("auto"), Some("Done")));
+
+    let fail = |s: &mut Session, tool: &str, args: Value| {
+        let r = s.request("tools/call", json!({"name": tool, "arguments": args}));
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        r["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    assert!(fail(&mut s, "create_shape", json!({"form": "star", "title": ""})).contains("is not one of rect, rounded, ellipse, diamond"));
+    assert!(fail(&mut s, "create_shape", json!({"form": "rect", "title": "", "x": 1})).contains("both x and y"));
+    assert!(fail(&mut s, "update_node", json!({"id": note["id"], "form": "rect"})).contains("only a shape has a form"));
+    assert!(fail(&mut s, "update_node", json!({"id": id, "body": "text"})).contains("a shape has no body"));
+    let group = s.call("create_group", json!({"title": "G", "node_ids": [note["id"]]}));
+    assert!(fail(&mut s, "update_node", json!({"id": group["id"], "color": "blue"})).contains("only a note or a shape has a color"));
 }

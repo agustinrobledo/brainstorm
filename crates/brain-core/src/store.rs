@@ -1,6 +1,6 @@
 use crate::{
     Board, BoardId, INBOX, VIEW_SLOTS, View, CLAIM_TIMEOUT_SECS, Edge, FILE_SIZE, Graph, IMAGE_SIZE, Job, LINK_SIZE,
-    NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect, Shot, mentions,
+    NOTE_SIZE, Form, Hue, Node, NodeId, NodeKind, Origin, Rect, SHAPE_SIZE, Shot, mentions,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::types::Value;
@@ -23,7 +23,7 @@ pub struct Store {
 }
 
 /// Bumped with every schema change; `migrate` walks a database up to it.
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 /// The name of the board that takes the nodes of a database from before boards.
 pub const FIRST_BOARD: &str = "Brainstorm";
@@ -94,10 +94,40 @@ fn nodes_v6_ddl(name: &str) -> String {
     )
 }
 
-const NODE_COLUMNS: [&str; 21] = [
+fn nodes_v9_ddl(name: &str) -> String {
+    format!(
+        "CREATE TABLE {name} (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('note','link','image','file','group','shape')),
+    board TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    title_is_placeholder INTEGER NOT NULL DEFAULT 0,
+    body TEXT NOT NULL DEFAULT '',
+    source TEXT,
+    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+    shot_state TEXT CHECK (shot_state IN ('pending','capturing','ready','failed','no_picture')),
+    shot_detail TEXT,
+    shot_claimed_at INTEGER,
+    aspect REAL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    cover TEXT,
+    origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user','claude')),
+    content TEXT,
+    pdf INTEGER NOT NULL DEFAULT 0,
+    form TEXT CHECK (form IN ('rect','rounded','ellipse','diamond')),
+    color TEXT CHECK (color IN ('yellow','blue','purple','orange','pink','green')),
+    CHECK ((kind = 'shape') = (form IS NOT NULL))
+);"
+    )
+}
+
+/// The columns a snapshot row holds, in order. New ones go last: a row saved
+/// before they existed is shorter, and `Snapshot::from_json` pads it.
+const NODE_COLUMNS: [&str; 23] = [
     "id", "kind", "board", "title", "title_is_placeholder", "body", "source", "x", "y", "w", "h",
     "shot_state", "shot_detail", "shot_claimed_at", "aspect", "created_at", "updated_at", "cover", "origin",
-    "content", "pdf",
+    "content", "pdf", "form", "color",
 ];
 
 const EDGES_DDL: &str = "
@@ -170,6 +200,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         if at < 8 {
             migrate_to_v8(&tx)?;
         }
+        if at < 9 {
+            migrate_to_v9(&tx)?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(tx.commit()?)
     })();
@@ -215,7 +248,7 @@ fn migrate_to_v2(tx: &Transaction) -> Result<()> {
 
     // The columns a v1 table has: every one but those later versions added.
     let columns =
-        NODE_COLUMNS.iter().filter(|c| !["board", "cover", "origin", "content", "pdf"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
+        NODE_COLUMNS.iter().filter(|c| !["board", "cover", "origin", "content", "pdf", "form", "color"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
     tx.execute_batch(&nodes_ddl("nodes_new"))?;
     tx.execute(&format!("INSERT INTO nodes_new (board, {columns}) SELECT ?1, {columns} FROM nodes"), [&first.0])?;
     tx.execute_batch(
@@ -260,7 +293,7 @@ fn migrate_to_v5(tx: &Transaction) -> Result<()> {
 fn migrate_to_v6(tx: &Transaction) -> Result<()> {
     tx.execute_batch("DROP TABLE IF EXISTS nodes_fts;")?;
     tx.execute_batch(&nodes_v6_ddl("nodes_new"))?;
-    let columns = NODE_COLUMNS.iter().filter(|c| !["content", "pdf"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
+    let columns = NODE_COLUMNS.iter().filter(|c| !["content", "pdf", "form", "color"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
     tx.execute_batch(&format!(
         "INSERT INTO nodes_new ({columns}) SELECT {columns} FROM nodes;
          DROP TABLE nodes; ALTER TABLE nodes_new RENAME TO nodes;
@@ -300,6 +333,25 @@ fn migrate_to_v8(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+/// Shapes and colors. SQLite cannot widen a CHECK, so `nodes` is rebuilt, and
+/// dropping it drops the full-text triggers, so the index is made again as v6 did.
+fn migrate_to_v9(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("DROP TABLE IF EXISTS nodes_fts;")?;
+    tx.execute_batch(&nodes_v9_ddl("nodes_new"))?;
+    let columns = NODE_COLUMNS.iter().filter(|c| !["form", "color"].contains(*c)).copied().collect::<Vec<_>>().join(", ");
+    tx.execute_batch(&format!(
+        "INSERT INTO nodes_new ({columns}) SELECT {columns} FROM nodes;
+         DROP TABLE nodes; ALTER TABLE nodes_new RENAME TO nodes;
+         CREATE INDEX nodes_by_board ON nodes (board);"
+    ))?;
+    tx.execute_batch(FTS_DDL)?;
+    tx.execute_batch(
+        "INSERT INTO nodes_fts (id, title, body, source, content) \
+         SELECT id, title, body, COALESCE(source, ''), COALESCE(content, '') FROM nodes",
+    )?;
+    Ok(())
+}
+
 /// How long a deleted node waits in the trash.
 pub const TRASH_DAYS: i64 = 30;
 /// How many daily backups are kept. Fewer days than the trash keeps, so
@@ -314,7 +366,8 @@ pub struct Trashed {
     pub deleted_at: i64,
 }
 
-/// An empty note holds nothing to miss: it is deleted, not kept.
+/// An empty note holds nothing to miss: it is deleted, not kept. An empty
+/// shape is a drawing, so it stays.
 fn worth_keeping(n: &Node) -> bool {
     n.kind != NodeKind::Note || !n.title.trim().is_empty() || !n.body.trim().is_empty() || n.cover.is_some()
 }
@@ -449,6 +502,13 @@ impl Snapshot {
             edges: json.edges,
         })
     }
+}
+
+/// A saved row with the columns added since it was taken left empty.
+fn padded(row: &[Value]) -> Vec<Value> {
+    let mut row = row.to_vec();
+    row.resize(NODE_COLUMNS.len(), Value::Null);
+    row
 }
 
 /// One change Claude made, from the MCP server or from Ask Claude in the app.
@@ -833,7 +893,7 @@ impl Store {
              ON CONFLICT (id) DO UPDATE SET {updates}"
         );
         for row in &snapshot.rows {
-            tx.execute(&upsert, params_from_iter(row.iter()))?;
+            tx.execute(&upsert, params_from_iter(padded(row)))?;
         }
         // Back on the canvas, out of the trash. One whose board is gone stays in it.
         for id in snapshot.present() {
@@ -930,6 +990,22 @@ impl Store {
             params![id.0, title, body, x, y, NOTE_SIZE.0, NOTE_SIZE.1, t, self.board.0],
         )?;
         self.sync_mentions(&id)?;
+        Ok(self.node(&id)?.expect("just inserted"))
+    }
+
+    /// A shape of `form` with `title` centered on it. `at` is the top-left corner.
+    pub fn create_shape(&self, form: Form, title: &str, at: Option<(f32, f32)>) -> Result<Node> {
+        let id = NodeId::new();
+        let (x, y) = match at {
+            Some(p) => p,
+            None => self.free_spot()?,
+        };
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO nodes (id, kind, board, title, form, x, y, w, h, created_at, updated_at) \
+             VALUES (?1, 'shape', ?9, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![id.0, title, form.as_str(), x, y, SHAPE_SIZE.0, SHAPE_SIZE.1, t, self.board.0],
+        )?;
         Ok(self.node(&id)?.expect("just inserted"))
     }
 
@@ -1088,6 +1164,32 @@ impl Store {
         Ok(())
     }
 
+    /// Colors a note or shape, or hands the choice back to the app with `None`.
+    pub fn set_color(&self, id: &NodeId, color: Option<Hue>) -> Result<()> {
+        let node = self.node(id)?.with_context(|| format!("node {id} not found"))?;
+        if !matches!(node.kind, NodeKind::Note | NodeKind::Shape { .. }) {
+            bail!("only a note or a shape has a color");
+        }
+        let n = self.conn.execute(
+            "UPDATE nodes SET color = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id.0, color.map(Hue::as_str), now()],
+        )?;
+        ensure_found(n, id)
+    }
+
+    /// Redraws a shape with another outline.
+    pub fn set_form(&self, id: &NodeId, form: Form) -> Result<()> {
+        let node = self.node(id)?.with_context(|| format!("node {id} not found"))?;
+        if !matches!(node.kind, NodeKind::Shape { .. }) {
+            bail!("only a shape has a form");
+        }
+        let n = self.conn.execute(
+            "UPDATE nodes SET form = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id.0, form.as_str(), now()],
+        )?;
+        ensure_found(n, id)
+    }
+
     /// Gives a note `picture` as its cover, copied into `shots/` as the
     /// note's own, or takes its cover away. The old picture's file stays,
     /// so an undo finds it.
@@ -1199,7 +1301,7 @@ impl Store {
         for (deleted_at, json) in rows {
             let snapshot = Snapshot::from_json(&json)?;
             let Some(row) = snapshot.rows.first() else { continue };
-            let node = decode.query_row(params_from_iter(row.iter()), row_to_node)?;
+            let node = decode.query_row(params_from_iter(padded(row)), row_to_node)?;
             trashed.push(Trashed { node, deleted_at });
         }
         Ok(trashed)
@@ -1358,7 +1460,7 @@ impl Store {
 }
 
 const SELECT_NODE: &str = "SELECT id, kind, title, body, source, x, y, w, h, shot_state, shot_detail, \
-                           aspect, created_at, updated_at, board, cover, origin, content, pdf FROM nodes";
+                           aspect, created_at, updated_at, board, cover, origin, content, pdf, form, color FROM nodes";
 
 fn row_to_edge(r: &Row) -> rusqlite::Result<Edge> {
     Ok(Edge { from: NodeId(r.get(0)?), to: NodeId(r.get(1)?), label: r.get(2)?, mention: r.get(3)? })
@@ -1372,6 +1474,7 @@ fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
         "image" => NodeKind::Image { url: r.get(4)?, shot: shot_of(r)? },
         "file" => NodeKind::File { path: PathBuf::from(r.get::<_, String>(4)?), shot: shot_of(r)? },
         "group" => NodeKind::Group,
+        "shape" => NodeKind::Shape { form: parsed(r, 19, "form", Form::parse)?.expect("a shape row has a form") },
         other => {
             let error = format!("unknown node kind {other:?}").into();
             return Err(rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, error));
@@ -1393,6 +1496,16 @@ fn row_to_node(r: &Row) -> rusqlite::Result<Node> {
         },
         content: r.get(17)?,
         pdf: r.get(18)?,
+        color: parsed(r, 20, "color", Hue::parse)?,
+    })
+}
+
+/// A nullable text column read through `parse`; a value it does not know is an error.
+fn parsed<T>(r: &Row, at: usize, what: &str, parse: fn(&str) -> Option<T>) -> rusqlite::Result<Option<T>> {
+    let Some(text) = r.get::<_, Option<String>>(at)? else { return Ok(None) };
+    parse(&text).map(Some).ok_or_else(|| {
+        let error = format!("unknown {what} {text:?}").into();
+        rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, error)
     })
 }
 
@@ -1708,11 +1821,11 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
     fn a_database_from_a_newer_binary_opens_and_keeps_its_version() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(dir.path()).unwrap();
-        s.conn.execute_batch("PRAGMA user_version = 8;").unwrap();
+        s.conn.execute_batch(&format!("PRAGMA user_version = {};", SCHEMA_VERSION + 1)).unwrap();
         drop(s);
 
         let s = Store::open(dir.path()).unwrap();
-        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION + 1);
         assert_eq!(s.create_note("Still works", "", None).unwrap().title, "Still works");
     }
 
@@ -2231,5 +2344,102 @@ INSERT INTO edges (src, dst, label) VALUES ('n1', 'l1', 'reads');
         assert_eq!(s.search("str caf", 10).unwrap()[0].node.id, body.id, "every word, each a prefix");
         assert_eq!(s.search("brain", 10).unwrap()[0].node.id, inside.id, "inside a word, as a fallback");
         assert!(s.search("\" * (", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_v8_database_gains_shapes_and_colors_and_keeps_its_nodes_and_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        let note = s.create_note("Kept", "ownership", None).unwrap();
+        // Back to the v8 table: no form or color, and a kind CHECK without shapes.
+        let old = NODE_COLUMNS[..21].join(", ");
+        s.conn
+            .execute_batch(&format!(
+                "{} INSERT INTO nodes_old ({old}) SELECT {old} FROM nodes;
+                 DROP TABLE nodes_fts; DROP TABLE nodes; ALTER TABLE nodes_old RENAME TO nodes;
+                 CREATE INDEX nodes_by_board ON nodes (board);",
+                nodes_v6_ddl("nodes_old")
+            ))
+            .and_then(|()| s.conn.execute_batch(FTS_DDL))
+            .and_then(|()| s.conn.execute_batch("INSERT INTO nodes_fts (id, title, body, source, content) SELECT id, title, body, '', '' FROM nodes; PRAGMA user_version = 8;"))
+            .unwrap();
+        assert!(s.conn.execute("INSERT INTO nodes (id, kind, board, x, y, w, h, created_at, updated_at) VALUES ('s', 'shape', 'b', 0, 0, 1, 1, 1, 1)", []).is_err());
+        drop(s);
+
+        let s = Store::open(dir.path()).unwrap();
+        assert_eq!(s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 9);
+        assert_eq!(s.graph().unwrap().nodes, vec![note.clone()]);
+        assert_eq!(s.node(&note.id).unwrap().unwrap().color, None);
+        assert_eq!(s.search("ownership", 5).unwrap()[0].node.id, note.id, "the old text is still searchable");
+        let shape = s.create_shape(Form::Ellipse, "searchable shape", None).unwrap();
+        assert_eq!(s.search("searchable", 5).unwrap()[0].node.id, shape.id, "new rows reach the index through the rebuilt triggers");
+    }
+
+    #[test]
+    fn a_shape_keeps_its_form_title_and_place() {
+        let (_d, s) = store();
+        let shape = s.create_shape(Form::Diamond, "Decide", Some((30.0, 40.0))).unwrap();
+        assert_eq!(shape.kind, NodeKind::Shape { form: Form::Diamond });
+        assert_eq!((shape.title.as_str(), shape.body.as_str(), shape.color), ("Decide", "", None));
+        assert_eq!(shape.rect, Rect { x: 30.0, y: 40.0, w: 160.0, h: 96.0 });
+        assert_eq!(s.node(&shape.id).unwrap().unwrap(), shape);
+
+        let before = shape.updated_at;
+        s.set_form(&shape.id, Form::Rounded).unwrap();
+        let after = s.node(&shape.id).unwrap().unwrap();
+        assert_eq!(after.kind, NodeKind::Shape { form: Form::Rounded });
+        assert!(after.updated_at >= before);
+    }
+
+    #[test]
+    fn a_color_round_trips_and_none_clears_it() {
+        let (_d, s) = store();
+        let note = s.create_note("N", "", None).unwrap();
+        let shape = s.create_shape(Form::Rect, "S", None).unwrap();
+        s.set_color(&note.id, Some(Hue::Orange)).unwrap();
+        s.set_color(&shape.id, Some(Hue::Green)).unwrap();
+        assert_eq!(s.node(&note.id).unwrap().unwrap().color, Some(Hue::Orange));
+        assert_eq!(s.node(&shape.id).unwrap().unwrap().color, Some(Hue::Green));
+        s.set_color(&note.id, None).unwrap();
+        assert_eq!(s.node(&note.id).unwrap().unwrap().color, None);
+
+        let group = s.create_group("G", Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }).unwrap();
+        assert!(s.set_color(&group.id, Some(Hue::Pink)).is_err(), "a frame takes no color");
+    }
+
+    #[test]
+    fn only_a_shape_has_a_form_to_change() {
+        let (_d, s) = store();
+        let note = s.create_note("N", "", None).unwrap();
+        assert_eq!(s.set_form(&note.id, Form::Ellipse).unwrap_err().to_string(), "only a shape has a form");
+        assert_eq!(s.node(&note.id).unwrap().unwrap().kind, NodeKind::Note);
+    }
+
+    #[test]
+    fn an_empty_shape_goes_to_the_trash_where_an_empty_note_does_not() {
+        let (_d, s) = store();
+        let shape = s.create_shape(Form::Rect, "", None).unwrap();
+        s.delete_node(&shape.id).unwrap();
+        assert_eq!(trashed_ids(&s), vec![shape.id.clone()]);
+        let back = s.untrash(&shape.id, s.board()).unwrap();
+        assert_eq!(back.kind, NodeKind::Shape { form: Form::Rect });
+    }
+
+    #[test]
+    fn a_trash_snapshot_saved_before_colors_still_comes_back() {
+        let (_d, s) = store();
+        let note = s.create_note("Old", "from before", None).unwrap();
+        let mut snapshot = s.snapshot(std::slice::from_ref(&note.id)).unwrap();
+        snapshot.rows[0].truncate(21);
+        s.conn.execute("DELETE FROM nodes WHERE id = ?1", [&note.id.0]).unwrap();
+        s.conn
+            .execute("INSERT INTO trash (id, deleted_at, snapshot) VALUES (?1, ?2, ?3)", params![note.id.0, now(), snapshot.to_json().unwrap()])
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&snapshot.to_json().unwrap()).unwrap();
+        assert_eq!(json["rows"][0].as_array().unwrap().len(), 21, "the saved row has no form or color");
+
+        assert_eq!(trashed_ids(&s), vec![note.id.clone()]);
+        let back = s.untrash(&note.id, s.board()).unwrap();
+        assert_eq!((back.title.as_str(), back.color), ("Old", None));
     }
 }

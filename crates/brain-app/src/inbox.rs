@@ -54,6 +54,7 @@ pub fn title(node: &Node) -> String {
         NodeKind::Image { url: None, .. } => "Image".to_owned(),
         NodeKind::File { path, .. } => path.file_name().map_or_else(|| "File".to_owned(), |n| n.to_string_lossy().into_owned()),
         NodeKind::Group => "Untitled group".to_owned(),
+        NodeKind::Shape { .. } => "Untitled shape".to_owned(),
         NodeKind::Note => match node.body.lines().map(str::trim).find(|l| !l.is_empty()) {
             Some(line) => line.to_owned(),
             None => "Untitled note".to_owned(),
@@ -63,7 +64,7 @@ pub fn title(node: &Node) -> String {
 
 pub fn icon_of(kind: &NodeKind) -> &'static str {
     match kind {
-        NodeKind::Note | NodeKind::Group => ICON_TEXT_T,
+        NodeKind::Note | NodeKind::Group | NodeKind::Shape { .. } => ICON_TEXT_T,
         NodeKind::Link { .. } => ICON_LINK,
         NodeKind::Image { .. } => ICON_IMAGE,
         NodeKind::File { .. } => ICON_FILE,
@@ -112,6 +113,7 @@ mod tests {
             origin: Default::default(),
             content: None,
             pdf: false,
+            color: None,
         }
     }
 

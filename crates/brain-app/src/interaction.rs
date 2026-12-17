@@ -98,7 +98,7 @@ pub fn drag_set(nodes: &[Node], selection: &BTreeSet<NodeId>) -> BTreeSet<NodeId
 /// only; the rest of its frame is canvas.
 fn grab_area(node: &Node) -> Rect {
     match node.kind {
-        NodeKind::Note | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
+        NodeKind::Note | NodeKind::Shape { .. } | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
             node.rect
         }
         NodeKind::Group => Rect { h: node.rect.h.min(GROUP_HEADER), ..node.rect },
@@ -109,7 +109,7 @@ fn grab_area(node: &Node) -> Rect {
 /// group only when the whole frame is enclosed.
 pub fn marquee_hits(node: &Node, area: Rect) -> bool {
     match node.kind {
-        NodeKind::Note | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
+        NodeKind::Note | NodeKind::Shape { .. } | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
             intersects(node.rect, area)
         }
         NodeKind::Group => area.encloses(node.rect),
@@ -121,7 +121,7 @@ pub fn marquee_hits(node: &Node, area: Rect) -> bool {
 pub fn resized(kind: &NodeKind, origin: Rect, dx: f32, dy: f32) -> Rect {
     let w = (origin.w + dx).max(MIN_NODE_SIZE.0);
     match kind {
-        NodeKind::Note | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
+        NodeKind::Note | NodeKind::Shape { .. } | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
             Rect { w, ..origin }
         }
         NodeKind::Group => Rect { w, h: (origin.h + dy).max(MIN_NODE_SIZE.1), ..origin },
@@ -187,6 +187,7 @@ mod tests {
             cover: None,
             content: None,
             pdf: false,
+            color: None,
         }
     }
 

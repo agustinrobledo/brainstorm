@@ -2701,7 +2701,7 @@ fn source_of(n: &Node) -> Source {
             NodeKind::Link { url, .. } => Some(url.clone()),
             NodeKind::Image { url, .. } => url.clone(),
             NodeKind::File { path, .. } => Some(path.display().to_string()),
-            NodeKind::Note | NodeKind::Group => None,
+            NodeKind::Note | NodeKind::Group | NodeKind::Shape { .. } => None,
         },
     }
 }

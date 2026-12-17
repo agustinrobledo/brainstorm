@@ -20,7 +20,7 @@ pub fn image_size(path: &Path) -> Option<(f32, f32)> {
     (size.width > 0 && size.height > 0).then(|| (size.width as f32, size.height as f32))
 }
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -151,6 +151,69 @@ pub enum NodeKind {
     /// A frame. It owns every node whose rect lies fully inside its rect,
     /// computed when needed rather than stored.
     Group,
+    /// A FigJam-style outline. Its only text is `title`, centered on it; `body` stays empty.
+    Shape { form: Form },
+}
+
+/// The outline a shape is drawn with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Form {
+    Rect,
+    Rounded,
+    Ellipse,
+    Diamond,
+}
+
+impl Form {
+    pub const ALL: [Form; 4] = [Form::Rect, Form::Rounded, Form::Ellipse, Form::Diamond];
+
+    /// The name the database and the MCP tools use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Form::Rect => "rect",
+            Form::Rounded => "rounded",
+            Form::Ellipse => "ellipse",
+            Form::Diamond => "diamond",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.as_str() == s)
+    }
+}
+
+/// One of the six colors a note or shape can be given. Order matters: it matches
+/// the hues the app draws (`style::STICKY_HUES` = [95, 250, 300, 55, 355, 150]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hue {
+    Yellow,
+    Blue,
+    Purple,
+    Orange,
+    Pink,
+    Green,
+}
+
+impl Hue {
+    pub const ALL: [Hue; 6] = [Hue::Yellow, Hue::Blue, Hue::Purple, Hue::Orange, Hue::Pink, Hue::Green];
+
+    /// The name the database and the MCP tools use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Hue::Yellow => "yellow",
+            Hue::Blue => "blue",
+            Hue::Purple => "purple",
+            Hue::Orange => "orange",
+            Hue::Pink => "pink",
+            Hue::Green => "green",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|h| h.as_str() == s)
+    }
 }
 
 /// What a capture worker does for a claimed node, picked by the node's kind.
@@ -190,6 +253,8 @@ pub struct Node {
     /// A link whose address served a PDF, whatever its path says. The card
     /// tags it from this, since the url alone cannot tell.
     pub pdf: bool,
+    /// The color of a note or shape. `None` is automatic: the app picks a hue from the id.
+    pub color: Option<Hue>,
 }
 
 impl Node {
@@ -314,6 +379,8 @@ pub fn group_rect_around(rects: &[Rect]) -> Option<Rect> {
 }
 
 pub const NOTE_SIZE: (f32, f32) = (280.0, 180.0);
+/// A new shape: wider than tall, like the ones FigJam starts with.
+pub const SHAPE_SIZE: (f32, f32) = (160.0, 96.0);
 pub const LINK_SIZE: (f32, f32) = (320.0, 260.0);
 /// A pending image has no aspect yet; a ready one is this wide and as tall as its aspect needs.
 pub const IMAGE_SIZE: (f32, f32) = (320.0, 200.0);
@@ -461,7 +528,7 @@ mod tests {
 
     fn node(id: &str, kind: NodeKind, rect: Rect) -> Node {
         let id = NodeId(id.into());
-        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0, cover: None, origin: Default::default(), content: None, pdf: false }
+        Node { id, board: Default::default(), kind, title: String::new(), body: String::new(), rect, created_at: 0, updated_at: 0, cover: None, origin: Default::default(), content: None, pdf: false, color: None }
     }
 
     #[test]

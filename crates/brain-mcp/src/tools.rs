@@ -1,6 +1,9 @@
 use crate::Ctx;
 use anyhow::{Context as _, Result, bail};
-use brain_core::{Board, BoardId, Edge, FILE_SIZE, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Shot, group_rect_around};
+use brain_core::{
+    Board, BoardId, Edge, FILE_SIZE, Form, Hue, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect, SHAPE_SIZE, Shot,
+    group_rect_around,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -116,6 +119,7 @@ impl Registry {
         });
         let near = json!({"type": "string", "description": "Node id to place the new node beside, in free space (it prefers the right). Use the main node it relates to. The new node goes on that node's board."});
         let board = json!({"type": "string", "description": "Board name (case-insensitive) or id. Omit to use the board the user has open in the app. Ignored when `near` is given."});
+        let color = json!({"type": "string", "enum": ["yellow", "blue", "purple", "orange", "pink", "green"], "description": "Fill color. Omit to let the app pick one."});
         let inbox = json!({"type": "boolean", "description": "Put the node in the user's inbox to sort later instead of on a board. Use when it is not clear where it belongs. Ignores near and board."});
         Self {
             tools: vec![
@@ -149,12 +153,35 @@ impl Registry {
                     json!({"type": "object", "properties": {
                         "title": {"type": "string"},
                         "body": {"type": "string", "description": "Markdown."},
+                        "color": color.clone(),
                         "connect_to": connect_to.clone(),
                         "near": near.clone(),
                         "board": board.clone(),
                         "inbox": inbox.clone()
                     }, "required": ["title", "body"]}), create_note)
                     .with(Effect::Nodes(|c| format!("Created {}", c.made()))),
+                tool(
+                    "create_shape",
+                    concat!(
+                        "Add a shape to the canvas, like a FigJam shape: a rectangle, rounded rectangle, ellipse or diamond with a short label centered inside. ",
+                        "Use shapes for diagrams and flows, with connect_to for the arrows: a diamond for a decision, an ellipse for a start or an end, a rectangle for a step. ",
+                        "The text is only a few words; anything longer belongs in a note. A shape has no body. ",
+                        "Give it x and y to put it at an exact spot, or near, board or inbox as with a note."
+                    ),
+                    json!({"type": "object", "properties": {
+                        "form": {"type": "string", "enum": ["rect", "rounded", "ellipse", "diamond"]},
+                        "title": {"type": "string", "description": "The text inside the shape. May be empty."},
+                        "color": color.clone(),
+                        "x": {"type": "number", "description": "Left edge on the board. Give both x and y, or neither."},
+                        "y": {"type": "number", "description": "Top edge on the board."},
+                        "w": {"type": "number", "description": "Width. Defaults to 160."},
+                        "h": {"type": "number", "description": "Height. Defaults to 96."},
+                        "connect_to": connect_to.clone(),
+                        "near": near.clone(),
+                        "board": board.clone(),
+                        "inbox": inbox.clone()
+                    }, "required": ["form", "title"]}), create_shape)
+                    .with(Effect::Nodes(|c| format!("Created shape {}", c.made()))),
                 tool("add_link", "Save a web page as a link node. The page screenshot, title and readable text are captured in the background (read the text with get_node); a YouTube video gets its thumbnail and title, a tweet its text, and a PDF a thumbnail and its text. Put why it matters in `note` (markdown), and connect it to the ideas it supports.",
                     json!({"type": "object", "properties": {
                         "url": {"type": "string"},
@@ -194,12 +221,14 @@ impl Registry {
                         "board": {"type": "string", "description": "Board name (case-insensitive) or id the nodes must be on. Optional: defaults to the nodes' board."}
                     }, "required": ["title", "node_ids"]}), create_group)
                     .with(Effect::Nodes(grouped)),
-                tool("update_node", "Edit a node on any board. `body` replaces the whole body; `append` adds a new paragraph to the end (prefer it when extending an existing note). Writing `[[Exact Title]]` in the body links to the node with that title on the same board automatically; removing it removes that edge.",
+                tool("update_node", "Edit a node on any board. On a shape only `title` (its text), `color` and `form` apply. `body` replaces the whole body; `append` adds a new paragraph to the end (prefer it when extending an existing note). Writing `[[Exact Title]]` in the body links to the node with that title on the same board automatically; removing it removes that edge.",
                     json!({"type": "object", "properties": {
                         "id": {"type": "string"},
                         "title": {"type": "string"},
                         "body": {"type": "string"},
-                        "append": {"type": "string"}
+                        "append": {"type": "string"},
+                        "color": {"type": "string", "enum": ["yellow", "blue", "purple", "orange", "pink", "green", "auto"], "description": "Notes and shapes only. `auto` hands the choice back to the app."},
+                        "form": {"type": "string", "enum": ["rect", "rounded", "ellipse", "diamond"], "description": "Shapes only: the outline."}
                     }, "required": ["id"]}), update_node)
                     .with(Effect::Nodes(|c| format!("Edited {}", c.made()))),
                 tool("set_cover", "Give a note a cover: a picture shown edge to edge above its title, on its card and at the top of its page, like a book's cover. `path` is a local image file, copied into the brain. Omit `path` to take the cover away.",
@@ -332,12 +361,35 @@ fn kind_source(n: &Node) -> (&'static str, Option<String>) {
         NodeKind::Image { url, .. } => ("image", url.clone()),
         NodeKind::File { path, .. } => ("file", Some(path.to_string_lossy().into_owned())),
         NodeKind::Group => ("group", None),
+        NodeKind::Shape { .. } => ("shape", None),
     }
+}
+
+/// `auto` and nothing both leave the color to the app.
+fn parse_color(color: Option<&str>) -> Result<Option<Hue>> {
+    match color {
+        None | Some("auto") => Ok(None),
+        Some(name) => {
+            let all: Vec<&str> = Hue::ALL.iter().map(|h| h.as_str()).collect();
+            Hue::parse(name).map(Some).with_context(|| format!("color {name:?} is not one of {} (or auto)", all.join(", ")))
+        }
+    }
+}
+
+fn parse_form(form: &str) -> Result<Form> {
+    let all: Vec<&str> = Form::ALL.iter().map(|f| f.as_str()).collect();
+    Form::parse(form).with_context(|| format!("form {form:?} is not one of {}", all.join(", ")))
 }
 
 fn brief(boards: &[Board], n: &Node) -> Value {
     let (kind, source) = kind_source(n);
     let mut v = json!({"id": n.id, "kind": kind, "title": n.title, "source": source, "board": board_name(boards, &n.board)});
+    if let NodeKind::Shape { form } = n.kind {
+        v["form"] = json!(form);
+    }
+    if matches!(n.kind, NodeKind::Note | NodeKind::Shape { .. }) {
+        v["color"] = n.color.map_or(json!("auto"), |h| json!(h));
+    }
     if matches!(&n.kind, NodeKind::File { path, .. } if !path.exists()) {
         v["missing"] = json!(true);
     }
@@ -380,6 +432,7 @@ fn full(ctx: &Ctx, n: &Node) -> Result<Value> {
             v["preview"] = json!(preview(shot));
         }
         NodeKind::Group => v["children"] = json!(ctx.store.graph_of(&n.board)?.nodes.iter().filter(|c| n.frames(c)).map(|c| &c.id).collect::<Vec<_>>()),
+        NodeKind::Shape { .. } => {}
         NodeKind::Note => {
             if let Some(cover) = &n.cover {
                 v["cover"] = json!(cover);
@@ -586,6 +639,7 @@ fn create_board(ctx: &mut Ctx, a: CreateBoard) -> Result<Value> {
 struct CreateNote {
     title: String,
     body: String,
+    color: Option<String>,
     #[serde(flatten)]
     place: Placement,
 }
@@ -596,10 +650,54 @@ fn claude(ctx: &Ctx, node: Node) -> Result<Node> {
 }
 
 fn create_note(ctx: &mut Ctx, a: CreateNote) -> Result<Value> {
+    let color = parse_color(a.color.as_deref())?;
     let at = place(ctx, &a.place, NOTE_SIZE)?;
     let node = claude(ctx, ctx.store.create_note(&a.title, &a.body, at)?)?;
+    colored(ctx, &node, color)?;
     attach(ctx, &node, &a.place.connect_to)?;
-    full(ctx, &node)
+    full(ctx, &require(ctx, &node.id.0)?)
+}
+
+fn colored(ctx: &Ctx, node: &Node, color: Option<Hue>) -> Result<()> {
+    if color.is_some() {
+        ctx.store.set_color(&node.id, color)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct CreateShape {
+    form: String,
+    title: String,
+    color: Option<String>,
+    x: Option<f32>,
+    y: Option<f32>,
+    w: Option<f32>,
+    h: Option<f32>,
+    #[serde(flatten)]
+    place: Placement,
+}
+
+fn create_shape(ctx: &mut Ctx, a: CreateShape) -> Result<Value> {
+    let form = parse_form(&a.form)?;
+    let color = parse_color(a.color.as_deref())?;
+    let (w, h) = (a.w.unwrap_or(SHAPE_SIZE.0), a.h.unwrap_or(SHAPE_SIZE.1));
+    if w <= 0.0 || h <= 0.0 {
+        bail!("w and h must be positive");
+    }
+    let spot = place(ctx, &a.place, (w, h))?;
+    let at = match (a.x, a.y) {
+        (Some(x), Some(y)) => Some((x, y)),
+        (None, None) => spot,
+        _ => bail!("give both x and y, or neither"),
+    };
+    let node = claude(ctx, ctx.store.create_shape(form, &a.title, at)?)?;
+    if (w, h) != SHAPE_SIZE {
+        ctx.store.set_rect(&node.id, Rect { w, h, ..node.rect })?;
+    }
+    colored(ctx, &node, color)?;
+    attach(ctx, &node, &a.place.connect_to)?;
+    full(ctx, &require(ctx, &node.id.0)?)
 }
 
 #[derive(Deserialize)]
@@ -714,6 +812,8 @@ struct UpdateNode {
     title: Option<String>,
     body: Option<String>,
     append: Option<String>,
+    color: Option<String>,
+    form: Option<String>,
 }
 
 fn update_node(ctx: &mut Ctx, a: UpdateNode) -> Result<Value> {
@@ -727,7 +827,19 @@ fn update_node(ctx: &mut Ctx, a: UpdateNode) -> Result<Value> {
         (None, Some(extra)) => Some(format!("{}\n\n{}", node.body.trim_end(), extra)),
         (None, None) => None,
     };
+    // Parsed before anything is written, so a bad color leaves the node as it was.
+    let color = a.color.as_deref().map(|c| parse_color(Some(c))).transpose()?;
+    let form = a.form.as_deref().map(parse_form).transpose()?;
+    if body.is_some() && matches!(node.kind, NodeKind::Shape { .. }) {
+        bail!("a shape has no body; put its text in title");
+    }
     ctx.store.update_text(&node.id, a.title.as_deref(), body.as_deref())?;
+    if let Some(color) = color {
+        ctx.store.set_color(&node.id, color)?;
+    }
+    if let Some(form) = form {
+        ctx.store.set_form(&node.id, form)?;
+    }
     ctx.store.use_board(&node.board)?;
     full(ctx, &require(ctx, &a.id)?)
 }

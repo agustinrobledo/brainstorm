@@ -138,7 +138,7 @@ pub fn render(
     let content = div().size_full().flex().flex_col().when(detail < 1.0, |el| el.opacity(detail));
     let content = match &node.kind {
         NodeKind::Group => unreachable!("a group is a frame, drawn above"),
-        NodeKind::Note => content.children(cover_view(&t)).child(text_section(&t, &c, cx).flex_1()),
+        NodeKind::Note | NodeKind::Shape { .. } => content.children(cover_view(&t)).child(text_section(&t, &c, cx).flex_1()),
         NodeKind::Link { url, shot } => {
             let failed = matches!(shot, Shot::Failed { .. });
             let picture = link_preview(url, shot, &t, &c);

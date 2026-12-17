@@ -393,7 +393,7 @@ impl CardKind {
             Shot::Pending | Shot::Capturing | Shot::NoPicture | Shot::Failed { .. } => None,
         };
         match kind {
-            NodeKind::Note => Self::Note,
+            NodeKind::Note | NodeKind::Shape { .. } => Self::Note,
             NodeKind::Group => Self::Group,
             NodeKind::Link { shot: Shot::NoPicture, .. } => Self::TextLink,
             NodeKind::Link { shot, .. } => Self::Link { aspect: aspect(shot).unwrap_or(PENDING_ASPECT) },
