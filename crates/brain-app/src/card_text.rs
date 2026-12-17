@@ -744,6 +744,7 @@ pub fn marker_gutter(marker: Marker) -> f32 {
 
 fn face(marks: &Marks, base: FontWeight, family: &SharedString) -> gpui::Font {
     let mut f = font(family.clone());
+    f.features = style::features();
     f.weight = if marks.strong { weight::HEAVY } else { base };
     if marks.emphasis {
         f.style = FontStyle::Italic;
