@@ -173,7 +173,7 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
         .inset_0()
         .occlude()
         .on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| canvas.set_board_menu(Menu::Closed, window, cx)))
-        .child(
+        .child(crate::toolbar::popover_enter(
             div()
                 .absolute()
                 .left(px(LEFT))
@@ -195,7 +195,11 @@ fn menu(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
                 .child(separator2)
                 .child(menu_heading(if canvas.has_selection() { "Export the selection" } else { "Export the board" }, false, &c))
                 .children(exports),
-        )
+            "board-menu-enter",
+            // It drops out of the top bar.
+            |el, d| el.top(len(top_bar::HEIGHT - d)),
+            cx,
+        ))
 }
 
 fn confirm_delete(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {

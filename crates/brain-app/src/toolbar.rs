@@ -190,3 +190,26 @@ pub fn on_row<E: InteractiveElement + Styled>(el: E, color: Hsla, highlight: Hig
         Highlight::Pointer => el.text_color(color).group_hover(MENU_ROW_GROUP, move |s| s.text_color(on)),
     }
 }
+
+/// How far a popover travels as it enters, out of the bar that opened it.
+const POPOVER_RISE: f32 = 4.;
+
+/// A popover entering: it fades in over `motion::SMALL` while `offset` moves it
+/// the last few px out of its bar, called with how far it still has to go.
+/// Closing stays instant. Each `id` plays once each time the popover opens,
+/// since its state goes when it is no longer drawn.
+pub fn popover_enter(
+    el: Div,
+    id: impl Into<gpui::ElementId>,
+    offset: impl Fn(Div, f32) -> Div + 'static,
+    cx: &gpui::App,
+) -> gpui::AnyElement {
+    use gpui::{AnimationExt as _, IntoElement as _};
+    if cx.reduce_motion() {
+        return el.into_any_element();
+    }
+    el.with_animation(id, gpui::Animation::new(style::motion::SMALL).with_easing(style::motion::small), move |el, t| {
+        offset(el.opacity(t), POPOVER_RISE * (1.0 - t))
+    })
+    .into_any_element()
+}

@@ -209,7 +209,7 @@ pub fn render(
             .when(arrange.open, |el| el.bg(c.neutral_3))
             .child("Arrange");
         let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
-        let menu = arrange.open.then(|| surface(&c, room, Side::Left).w(px(MENU_WIDTH)).child(arrange_menu(arrange.count, &c, cx)));
+        let menu = arrange.open.then(|| toolbar::popover_enter(surface(&c, room, Side::Left).w(px(MENU_WIDTH)).child(arrange_menu(arrange.count, &c, cx)), "arrange-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx));
         (button, menu)
     });
     let center = ask.map(|appearance| {
@@ -242,7 +242,7 @@ pub fn render(
     let views_list = shown(Popover::Views).then(|| {
         let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
         let list = views::list(saved, renaming, &c, cx).id("views-popover").flex_1().min_h_0().overflow_y_scrollbar();
-        surface(&c, room, Side::Right).w(px(VIEWS_WIDTH)).child(list)
+        toolbar::popover_enter(surface(&c, room, Side::Right).w(px(VIEWS_WIDTH)).child(list), "views-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx)
     });
     let zoom_out = control("zoom-out", &c, cx, |canvas, window, cx| {
         canvas.zoom_by(1.0 / ZOOM_STEP, window, cx)
@@ -293,18 +293,18 @@ pub fn render(
                 .child(activity)
                 .child(inbox_button)
                 .child(trash_button)
-                .when(shown(Popover::Shortcuts), |el| el.child(shortcuts_popover(&c, room)))
+                .when(shown(Popover::Shortcuts), |el| el.child(toolbar::popover_enter(shortcuts_popover(&c, room), "shortcuts-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx)))
                 .when(shown(Popover::Activity), |el| {
                     let list = activity::list(rows, &c, cx).id("activity-popover").flex_1().min_h_0().overflow_y_scrollbar();
-                    el.child(surface(&c, room, Side::Left).child(list))
+                    el.child(toolbar::popover_enter(surface(&c, room, Side::Left).child(list), "activity-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx))
                 })
                 .when(shown(Popover::Inbox), |el| {
                     let list = inbox::list(waiting, &c, cx).id("inbox-popover").flex_1().min_h_0().overflow_y_scrollbar();
-                    el.child(surface(&c, room, Side::Left).child(list))
+                    el.child(toolbar::popover_enter(surface(&c, room, Side::Left).child(list), "inbox-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx))
                 })
                 .when(shown(Popover::Trash), |el| {
                     let list = trash::list(deleted, &c, cx).id("trash-popover").flex_1().min_h_0().overflow_y_scrollbar();
-                    el.child(surface(&c, room, Side::Left).child(list))
+                    el.child(toolbar::popover_enter(surface(&c, room, Side::Left).child(list), "trash-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx))
                 })
         }))
         // The side wrappers share the leftover room equally, so this group sits
@@ -445,7 +445,7 @@ fn scroll_body(id: &'static str) -> Scrollable<Stateful<Div>> {
 }
 
 /// Every shortcut.
-fn shortcuts_popover(c: &Colors, max_height: Pixels) -> impl IntoElement {
+fn shortcuts_popover(c: &Colors, max_height: Pixels) -> Div {
     surface(c, max_height, Side::Left).w(px(SHORTCUTS_WIDTH)).child(
         scroll_body("shortcuts-popover")
             .child(div().text_style(text::M).font_weight(weight::MEDIUM).child("Shortcuts"))

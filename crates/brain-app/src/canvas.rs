@@ -2088,8 +2088,12 @@ impl Canvas {
         self.selection = created.into_iter().collect();
     }
 
+    /// Glides out to everything, as the minimap and views do, so the user
+    /// sees where the overview came from.
     fn fit_all(&mut self, _: &FitAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
+        let mut to = self.camera;
+        to.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
+        self.glide_to(to, window, cx);
         cx.notify();
     }
 
@@ -2123,9 +2127,13 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Glides back to 100% around the middle of the window.
     pub fn reset_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let factor = 1.0 / self.camera.zoom;
-        self.zoom_by(factor, window, cx);
+        let viewport = window.viewport_size();
+        let mut to = self.camera;
+        to.zoom_around(point(viewport.width / 2., viewport.height / 2.), 1.0 / to.zoom);
+        self.glide_to(to, window, cx);
+        cx.notify();
     }
 
     pub fn fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -359,7 +359,10 @@ fn scroll_pans_cmd_scroll_zooms_around_the_cursor_and_space_drag_pans(cx: &mut T
     assert_eq!(camera.zoom, MAX_ZOOM);
     assert_eq!(camera.to_screen(anchor), at(400., 300.));
 
+    // Back to 100% is a glide, not a jump.
     b.cx.simulate_keystrokes("secondary-0");
+    assert_ne!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera::default());
+    b.wait(3000);
     assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera), Camera::default());
 
     b.cx.simulate_event(KeyDownEvent {
