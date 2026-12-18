@@ -647,21 +647,58 @@ pub fn oklch(l: f32, c: f32, h_deg: f32) -> Hsla {
     gpui::Rgba { r: encode(linear[0]), g: encode(linear[1]), b: encode(linear[2]), a: 1.0 }.into()
 }
 
-const STICKY_HUES: [f32; 6] = [95.0, 250.0, 300.0, 55.0, 355.0, 150.0];
+/// The six hues a note or shape can be colored, in `brain_core::Hue` order.
+pub const STICKY_HUES: [f32; 6] = [95.0, 250.0, 300.0, 55.0, 355.0, 150.0];
 
-/// The pastel fill of a title-only note: one of `STICKY_HUES`, fixed by the
-/// node's id so it stays the same across runs.
-pub fn sticky(id: &brain_core::NodeId, c: &Colors) -> Hsla {
-    // FNV-1a: std's hashers are seeded per process.
-    let hash = id.0.bytes().fold(0xcbf29ce484222325_u64, |h, byte| (h ^ u64::from(byte)).wrapping_mul(0x100000001b3));
-    let hue = STICKY_HUES[(hash % STICKY_HUES.len() as u64) as usize];
+/// The hue in degrees that colors `node`: the one the user chose, else one
+/// fixed by its id so it stays the same across runs.
+pub fn hue_of(node: &brain_core::Node) -> f32 {
+    match node.color {
+        Some(hue) => hue_degrees(hue),
+        None => {
+            // FNV-1a: std's hashers are seeded per process.
+            let hash = node.id.0.bytes().fold(0xcbf29ce484222325_u64, |h, byte| (h ^ u64::from(byte)).wrapping_mul(0x100000001b3));
+            STICKY_HUES[(hash % STICKY_HUES.len() as u64) as usize]
+        }
+    }
+}
+
+pub fn hue_degrees(hue: brain_core::Hue) -> f32 {
+    let at = brain_core::Hue::ALL.iter().position(|h| *h == hue).expect("ALL lists every hue");
+    STICKY_HUES[at]
+}
+
+/// The pastel fill of a title-only note or a shape.
+pub fn sticky(node: &brain_core::Node, c: &Colors) -> Hsla {
+    swatch(hue_of(node), c)
+}
+
+/// The pastel fill at `hue` degrees.
+pub fn swatch(hue: f32, c: &Colors) -> Hsla {
     if c.dark { oklch(0.32, 0.055, hue) } else { oklch(0.93, 0.06, hue) }
+}
+
+/// The dot that stands for `hue` degrees in a color picker. Brighter than the
+/// fill, because six dark fills side by side are too close to tell apart.
+pub fn chip(hue: f32) -> Hsla {
+    oklch(0.78, 0.13, hue)
+}
+
+/// The soft tint behind a colored note that has a body.
+pub fn tint(hue: f32, c: &Colors) -> Hsla {
+    if c.dark { oklch(0.27, 0.02, hue) } else { oklch(0.975, 0.02, hue) }
 }
 
 pub const ICON_TRAY: &str = "icons/tray.svg";
 pub const ICON_MAP_TRIFOLD: &str = "icons/map-trifold.svg";
 pub const ICON_LIST: &str = "icons/list.svg";
 pub const ICON_CARET_RIGHT: &str = "icons/caret-right.svg";
+pub const ICON_CURSOR: &str = "icons/cursor.svg";
+pub const ICON_NOTE: &str = "icons/note.svg";
+pub const ICON_SQUARE: &str = "icons/square.svg";
+pub const ICON_SQUARE_ROUNDED: &str = "icons/square-rounded.svg";
+pub const ICON_CIRCLE: &str = "icons/circle.svg";
+pub const ICON_DIAMOND: &str = "icons/diamond.svg";
 
 const ICONS: &[(&str, &[u8])] = &[
     (ICON_ARROW_UP_RIGHT, include_bytes!("../assets/icons/arrow-up-right.svg")),
@@ -698,6 +735,12 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_MAP_TRIFOLD, include_bytes!("../assets/icons/map-trifold.svg")),
     (ICON_LIST, include_bytes!("../assets/icons/list.svg")),
     (ICON_CARET_RIGHT, include_bytes!("../assets/icons/caret-right.svg")),
+    (ICON_CURSOR, include_bytes!("../assets/icons/cursor.svg")),
+    (ICON_NOTE, include_bytes!("../assets/icons/note.svg")),
+    (ICON_SQUARE, include_bytes!("../assets/icons/square.svg")),
+    (ICON_SQUARE_ROUNDED, include_bytes!("../assets/icons/square-rounded.svg")),
+    (ICON_CIRCLE, include_bytes!("../assets/icons/circle.svg")),
+    (ICON_DIAMOND, include_bytes!("../assets/icons/diamond.svg")),
 ];
 
 impl AssetSource for Assets {
@@ -742,15 +785,31 @@ mod tests {
     }
 
     #[test]
-    fn a_sticky_keeps_its_color_per_id_and_ids_can_differ() {
+    fn a_sticky_keeps_its_color_per_id_and_an_explicit_color_wins() {
         let c = colors_for(ThemeMode::Light, Backdrop::DEFAULT, Accent::from_preference(None));
-        let id = |s: &str| brain_core::NodeId(s.to_owned());
-        assert_eq!(sticky(&id("a"), &c), sticky(&id("a"), &c));
+        let node = |id: &str, color| brain_core::Node {
+            id: brain_core::NodeId(id.to_owned()),
+            board: Default::default(),
+            kind: brain_core::NodeKind::Note,
+            title: String::new(),
+            body: String::new(),
+            rect: brain_core::Rect { x: 0., y: 0., w: 1., h: 1. },
+            created_at: 0,
+            updated_at: 0,
+            cover: None,
+            origin: Default::default(),
+            content: None,
+            pdf: false,
+            color,
+        };
+        assert_eq!(sticky(&node("a", None), &c), sticky(&node("a", None), &c));
         let distinct: std::collections::HashSet<u32> =
-            (0..40).map(|i| sticky(&id(&format!("node-{i}")), &c).h.to_bits()).collect();
+            (0..40).map(|i| sticky(&node(&format!("node-{i}"), None), &c).h.to_bits()).collect();
         assert!(distinct.len() > 1, "forty ids all drew one hue");
         let dark = colors_for(ThemeMode::Dark, Backdrop::DEFAULT, Accent::from_preference(None));
-        assert!(sticky(&id("a"), &dark).l < sticky(&id("a"), &c).l);
+        assert!(sticky(&node("a", None), &dark).l < sticky(&node("a", None), &c).l);
+        assert_eq!(hue_of(&node("a", Some(brain_core::Hue::Blue))), 250.0);
+        assert_eq!(hue_of(&node("zzz", Some(brain_core::Hue::Green))), 150.0);
     }
 
     #[test]

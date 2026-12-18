@@ -384,6 +384,8 @@ pub enum CardKind {
     /// `thumb` is the Quick Look thumbnail's aspect, once there is one.
     File { thumb: Option<f32> },
     Group,
+    /// A shape is as large as the user drew it; only its title is laid out.
+    Shape,
 }
 
 impl CardKind {
@@ -393,7 +395,8 @@ impl CardKind {
             Shot::Pending | Shot::Capturing | Shot::NoPicture | Shot::Failed { .. } => None,
         };
         match kind {
-            NodeKind::Note | NodeKind::Shape { .. } => Self::Note,
+            NodeKind::Note => Self::Note,
+            NodeKind::Shape { .. } => Self::Shape,
             NodeKind::Group => Self::Group,
             NodeKind::Link { shot: Shot::NoPicture, .. } => Self::TextLink,
             NodeKind::Link { shot, .. } => Self::Link { aspect: aspect(shot).unwrap_or(PENDING_ASPECT) },
@@ -406,7 +409,7 @@ impl CardKind {
     pub fn has_body(self) -> bool {
         match self {
             Self::Note | Self::Link { .. } | Self::TextLink => true,
-            Self::Image { .. } | Self::File { .. } | Self::Group => false,
+            Self::Image { .. } | Self::File { .. } | Self::Group | Self::Shape => false,
         }
     }
 }
@@ -430,7 +433,7 @@ pub struct LayoutKey {
 
 /// Claude's cards carry a sparkle beside the counter, as wide as the counter's text is tall.
 pub fn shows_sparkle(origin: Origin, kind: CardKind) -> bool {
-    origin == Origin::Claude && kind != CardKind::Group
+    origin == Origin::Claude && !matches!(kind, CardKind::Group | CardKind::Shape)
 }
 
 pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
@@ -446,6 +449,7 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
             ("Untitled", key.prominence.title(), TITLE_LINES)
         }
         CardKind::Image { .. } => ("", CAPTION, TITLE_LINES),
+        CardKind::Shape => ("", key.prominence.title(), TITLE_LINES),
         CardKind::Group => ("Untitled", GROUP_TITLE, 1),
     };
     let mut blocks = if key.kind.has_body() { parse(&key.body) } else { vec![] };
@@ -467,7 +471,7 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
         CardKind::Note => MAX_NOTE_HEIGHT - 2.0 * space::M - title.height - space::XS,
         CardKind::Link { .. } => LINK_BODY_LINES * text::S.line,
         CardKind::TextLink => TEXT_LINK_BODY_LINES * text::S.line,
-        CardKind::Image { .. } | CardKind::File { .. } | CardKind::Group => 0.0,
+        CardKind::Image { .. } | CardKind::File { .. } | CardKind::Group | CardKind::Shape => 0.0,
     };
     let body = measure.body(&blocks, content, body_room);
     let with_body = if body.height == 0.0 { 0.0 } else { space::XS + body.height };
@@ -502,7 +506,7 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
             (preview, Some(preview + footer))
         }
         // A frame is as tall as the user made it.
-        CardKind::Group => (0.0, None),
+        CardKind::Group | CardKind::Shape => (0.0, None),
     };
     CardLayout { title, body, progress, preview, height }
 }

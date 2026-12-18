@@ -56,16 +56,18 @@ impl Camera {
         self.offset += anchor - self.to_screen(fixed);
     }
 
-    /// Frames every rect in the viewport, never zooming past 100%.
-    pub fn fit(&mut self, rects: impl IntoIterator<Item = Rect>, viewport: Size<Pixels>) {
+    /// Frames every rect in the viewport, never zooming past 100%, clear of the
+    /// `left` strip a rail covers.
+    pub fn fit(&mut self, rects: impl IntoIterator<Item = Rect>, viewport: Size<Pixels>, left: f32) {
         let Some(all) = rects.into_iter().reduce(union) else {
             *self = Self::default();
             return;
         };
-        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+        let (vw, vh) = (f32::from(viewport.width) - left, f32::from(viewport.height));
         let zoom = ((vw - FIT_PADDING * 2.0) / all.w).min((vh - FIT_PADDING * 2.0) / all.h);
         self.zoom = zoom.clamp(MIN_ZOOM, 1.0);
-        self.center_on(all, viewport);
+        let (cx, cy) = all.center();
+        self.offset = point(px(left + vw / 2. - cx * self.zoom), px(vh / 2. - cy * self.zoom));
     }
 
     /// Brings `r` fully into the part of the viewport that is not under the
@@ -313,9 +315,18 @@ mod tests {
             Rect { x: 0., y: 0., w: 100., h: 100. },
             Rect { x: 1900., y: 900., w: 100., h: 100. },
         ];
-        cam.fit(rects, size(px(1000.), px(800.)));
+        cam.fit(rects, size(px(1000.), px(800.)), 0.0);
         assert_eq!(cam.zoom, 0.42);
         assert_eq!(cam.to_screen(World { x: 1000., y: 500. }), point(px(500.), px(400.)));
+    }
+
+    #[test]
+    fn fit_keeps_clear_of_the_left_strip() {
+        let mut cam = Camera::default();
+        let rects = [Rect { x: 0., y: 0., w: 100., h: 100. }, Rect { x: 1900., y: 900., w: 100., h: 100. }];
+        cam.fit(rects, size(px(1000.), px(800.)), 100.0);
+        assert!(f32::from(cam.rect_to_screen(rects[0]).left()) >= 100.0);
+        assert!(f32::from(cam.rect_to_screen(rects[1]).right()) <= 1000.0);
     }
 
     #[test]
@@ -355,7 +366,7 @@ mod tests {
     #[test]
     fn fit_with_no_nodes_resets() {
         let mut cam = Camera { offset: point(px(5.), px(5.)), zoom: 2.0 };
-        cam.fit([], size(px(1000.), px(800.)));
+        cam.fit([], size(px(1000.), px(800.)), 0.0);
         assert_eq!(cam, Camera::default());
     }
 }

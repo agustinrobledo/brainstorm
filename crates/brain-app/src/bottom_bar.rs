@@ -41,6 +41,10 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
         "Create",
         &[
             ("New note", "⌘N"),
+            ("Note tool, then click or drag", "N"),
+            ("Rectangle, rounded, ellipse, diamond", "R U O D"),
+            ("Connector tool", "C"),
+            ("Back to select", "V"),
             ("New note right here", "Double-click"),
             ("Paste a link or image", "⌘V"),
             ("Add files", "Drop"),

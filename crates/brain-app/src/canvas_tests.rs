@@ -3508,3 +3508,115 @@ fn distributing_three_notes_evens_their_gaps(cx: &mut TestAppContext) {
     let (ra, rm, rz) = (rect_of(&b, &a), rect_of(&b, &m), rect_of(&b, &z));
     assert_eq!(rm.x - (ra.x + ra.w), rz.x - (rm.x + rm.w));
 }
+
+fn shape_at(b: &Bench, i: usize) -> Node {
+    b.other.graph().unwrap().nodes.into_iter().filter(|n| matches!(n.kind, NodeKind::Shape { .. })).nth(i).expect("a shape exists")
+}
+
+fn tool(b: &mut Bench) -> Tool {
+    b.canvas.read_with(b.cx, |c, _| c.tool)
+}
+
+#[gpui::test]
+fn a_tool_key_then_a_click_places_a_default_sized_shape_and_spends_the_tool(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.cx.simulate_keystrokes("r");
+    assert_eq!(tool(&mut b), Tool::Shape(Form::Rect));
+    b.click(at(400., 300.), NONE);
+    let shape = shape_at(&b, 0);
+    assert_eq!(shape.kind, NodeKind::Shape { form: Form::Rect });
+    assert_eq!(shape.rect, Rect { x: 320., y: 252., w: 160., h: 96. });
+    b.assert_selected(&[&shape.id]);
+    assert_eq!(tool(&mut b), Tool::Select);
+}
+
+#[gpui::test]
+fn dragging_with_the_ellipse_tool_makes_an_ellipse_of_that_rect(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.cx.simulate_keystrokes("o");
+    b.drag(at(500., 400.), at(300., 250.));
+    let shape = shape_at(&b, 0);
+    assert_eq!(shape.kind, NodeKind::Shape { form: Form::Ellipse });
+    assert_eq!(shape.rect, Rect { x: 300., y: 250., w: 200., h: 150. });
+}
+
+#[gpui::test]
+fn the_note_tool_makes_a_note_where_it_is_clicked(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.cx.simulate_keystrokes("n");
+    b.click(at(600., 400.), NONE);
+    let notes: Vec<Node> = b.other.graph().unwrap().nodes.into_iter().filter(|n| n.kind == NodeKind::Note).collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!((notes[0].rect.x, notes[0].rect.y, notes[0].rect.w), (460., 310., 280.));
+    assert_eq!(tool(&mut b), Tool::Select);
+}
+
+#[gpui::test]
+fn letters_typed_into_a_shapes_title_do_not_pick_tools(cx: &mut TestAppContext) {
+    let mut b = open(cx, |_| {});
+    b.cx.simulate_keystrokes("d");
+    b.click(at(400., 300.), NONE);
+    b.cx.simulate_keystrokes("r o v c escape");
+    assert_eq!(tool(&mut b), Tool::Select);
+    assert_eq!(shape_at(&b, 0).title, "rovc");
+}
+
+#[gpui::test]
+fn escape_drops_the_tool_before_anything_else(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("c");
+    assert_eq!(tool(&mut b), Tool::Connector);
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(tool(&mut b), Tool::Select);
+    b.assert_selected(&[&b.other.graph().unwrap().nodes[0].id]);
+}
+
+#[gpui::test]
+fn the_selection_bar_colors_every_selected_node_and_undo_restores_automatic(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_keystrokes("secondary-a");
+    b.cx.run_until_parked();
+    let blue = b.cx.debug_bounds("color-blue").expect("the bar is drawn over the selection");
+    b.click(blue.center(), NONE);
+    let colors = |b: &Bench| b.other.graph().unwrap().nodes.into_iter().map(|n| n.color).collect::<Vec<_>>();
+    assert_eq!(colors(&b), [Some(Hue::Blue), Some(Hue::Blue)]);
+    b.cx.simulate_keystrokes("secondary-z");
+    assert_eq!(colors(&b), [None, None]);
+}
+
+#[gpui::test]
+fn the_selection_bar_changes_a_shapes_form(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_shape(Form::Rect, "", Some((100., 200.))).unwrap();
+    });
+    b.click(at(150., 250.), NONE);
+    b.cx.run_until_parked();
+    let diamond = b.cx.debug_bounds("form-diamond").expect("a shape offers forms");
+    b.click(diamond.center(), NONE);
+    assert_eq!(shape_at(&b, 0).kind, NodeKind::Shape { form: Form::Diamond });
+}
+
+#[gpui::test]
+fn a_shape_resizes_freely_down_to_48(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_shape(Form::Ellipse, "", Some((100., 200.))).unwrap();
+    });
+    b.click(at(150., 250.), NONE);
+    b.drag(at(255., 295.), at(295., 345.));
+    assert_eq!(shape_at(&b, 0).rect, Rect { x: 100., y: 200., w: 200., h: 146. });
+    b.drag(at(295., 340.), at(0., 0.));
+    let rect = shape_at(&b, 0).rect;
+    assert_eq!((rect.w, rect.h), (48., 48.));
+}
+
+#[gpui::test]
+fn fitting_keeps_content_clear_of_the_tool_rail(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_keystrokes("secondary-0");
+    let left = b.canvas.read_with(b.cx, |c, _| {
+        let first = c.graph.nodes.iter().map(|n| n.rect).reduce(crate::camera::union).unwrap();
+        f32::from(c.camera.rect_to_screen(first).left())
+    });
+    assert!(left >= tool_rail::INSET, "{left} is under the rail");
+}

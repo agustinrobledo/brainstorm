@@ -119,6 +119,9 @@ pub fn render(
         let frame = group_frame(placed, lit, detail, &t, &c);
         return glowing(frame, &chrome, Vec::new(), &c);
     }
+    if let NodeKind::Shape { form } = node.kind {
+        return crate::shape::render(node, form, bounds, &chrome, editor, &c);
+    }
 
     let mut shadows = style::shadow_card(&c);
     if lit {
@@ -128,7 +131,13 @@ pub fn render(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .bg(if is_sticky(node) { style::sticky(&node.id, &c) } else { c.popup })
+        .bg(if is_sticky(node) {
+            style::sticky(node, &c)
+        } else if node.kind == NodeKind::Note && node.color.is_some() {
+            style::tint(style::hue_of(node), &c)
+        } else {
+            c.popup
+        })
         .shadow(shadows.clone())
         // Clicks inside the editor belong to its inputs, not to the canvas gestures.
         .when(editor.is_some(), |el| el.occlude());
@@ -137,8 +146,8 @@ pub fn render(
     }
     let content = div().size_full().flex().flex_col().when(detail < 1.0, |el| el.opacity(detail));
     let content = match &node.kind {
-        NodeKind::Group => unreachable!("a group is a frame, drawn above"),
-        NodeKind::Note | NodeKind::Shape { .. } => content.children(cover_view(&t)).child(text_section(&t, &c, cx).flex_1()),
+        NodeKind::Group | NodeKind::Shape { .. } => unreachable!("a group and a shape are drawn above"),
+        NodeKind::Note => content.children(cover_view(&t)).child(text_section(&t, &c, cx).flex_1()),
         NodeKind::Link { url, shot } => {
             let failed = matches!(shot, Shot::Failed { .. });
             let picture = link_preview(url, shot, &t, &c);
@@ -167,7 +176,7 @@ fn is_sticky(node: &Node) -> bool {
 /// canvas gives. A shadow, so it sits outside the card where the selection
 /// ring cannot cover it, shifts no layout and takes no presses. `base` is the
 /// card's own shadows, which the animation must restate.
-fn glowing(el: Div, chrome: &Chrome, mut base: Vec<BoxShadow>, c: &Colors) -> AnyElement {
+pub(crate) fn glowing(el: Div, chrome: &Chrome, mut base: Vec<BoxShadow>, c: &Colors) -> AnyElement {
     let color = c.color_1;
     let glow = move |opacity: f32| BoxShadow {
         color: color.opacity(opacity),

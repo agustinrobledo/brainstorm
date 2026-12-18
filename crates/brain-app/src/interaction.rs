@@ -1,6 +1,7 @@
 use crate::align::Guide;
 use crate::camera::World;
 use crate::minimap::Map;
+use crate::tool_rail::Tool;
 use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Rect};
 use gpui::{Pixels, Point};
 use std::collections::BTreeSet;
@@ -36,6 +37,12 @@ pub enum Interaction {
         start: World,
         origin: Rect,
     },
+    /// Dragging out the rect of a note or shape about to be made.
+    Placing {
+        tool: Tool,
+        start: World,
+        current: World,
+    },
     /// Dragging on the minimap; `map` is held as it was at the press, so the
     /// map does not slide under the pointer as the view moves.
     Steering {
@@ -55,6 +62,8 @@ impl Interaction {
 }
 
 pub const MIN_NODE_SIZE: (f32, f32) = (160.0, 80.0);
+/// The least a shape is drawn or resized to, so it can still be held and read.
+pub const MIN_SHAPE_SIZE: f32 = 48.0;
 /// Screen-pixel sizes of the handles; divide by zoom to get world units.
 pub const RESIZE_HANDLE: f32 = 16.0;
 pub const CONNECT_HANDLE_RADIUS: f32 = 6.0;
@@ -117,14 +126,17 @@ pub fn marquee_hits(node: &Node, area: Rect) -> bool {
 }
 
 /// `origin` after its resize grip moved by (`dx`, `dy`). A card's height
-/// follows its content, so only a group takes the vertical part.
+/// follows its content, so only a group or a shape takes the vertical part.
 pub fn resized(kind: &NodeKind, origin: Rect, dx: f32, dy: f32) -> Rect {
     let w = (origin.w + dx).max(MIN_NODE_SIZE.0);
     match kind {
-        NodeKind::Note | NodeKind::Shape { .. } | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
+        NodeKind::Note | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
             Rect { w, ..origin }
         }
         NodeKind::Group => Rect { w, h: (origin.h + dy).max(MIN_NODE_SIZE.1), ..origin },
+        NodeKind::Shape { .. } => {
+            Rect { w: (origin.w + dx).max(MIN_SHAPE_SIZE), h: (origin.h + dy).max(MIN_SHAPE_SIZE), ..origin }
+        }
     }
 }
 
@@ -250,6 +262,9 @@ mod tests {
         let origin = Rect { x: 10., y: 20., w: 300., h: 200. };
         assert_eq!(resized(&NodeKind::Note, origin, 40., 70.), Rect { w: 340., ..origin });
         assert_eq!(resized(&NodeKind::Group, origin, 40., 70.), Rect { w: 340., h: 270., ..origin });
+        let shape = NodeKind::Shape { form: brain_core::Form::Ellipse };
+        assert_eq!(resized(&shape, origin, 40., 70.), Rect { w: 340., h: 270., ..origin });
+        assert_eq!(resized(&shape, origin, -900., -900.), Rect { w: 48., h: 48., ..origin });
         assert_eq!(
             resized(&NodeKind::Group, origin, -900., -900.),
             Rect { w: MIN_NODE_SIZE.0, h: MIN_NODE_SIZE.1, ..origin }
