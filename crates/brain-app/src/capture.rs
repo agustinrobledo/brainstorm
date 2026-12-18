@@ -127,7 +127,7 @@ fn open_window(cx: &mut App) -> anyhow::Result<()> {
         ..Default::default()
     };
     let opened = cx.open_window(options, |window, cx| {
-        style::follow_saved_appearance(window, cx);
+        style::wear_saved_theme(window, cx);
         cx.new(|cx| CaptureView::new(store, window, cx))
     });
     cx.spawn(async move |cx| match opened.await {

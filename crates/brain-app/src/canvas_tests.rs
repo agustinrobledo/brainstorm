@@ -858,20 +858,44 @@ fn switching_the_theme_mode_reapplies_the_theme_colors(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn system_appearance_follows_the_window_and_an_explicit_choice_overrides_it(
-    cx: &mut TestAppContext,
-) {
-    use crate::style::{Appearance, apply_appearance};
+fn picking_a_theme_dresses_the_app_in_its_colors_and_mode(cx: &mut TestAppContext) {
+    use crate::backdrop::{Backdrop, Theme, apply};
+    use crate::style::colors;
     use gpui_component::{ActiveTheme as _, ThemeMode};
     let b = open(cx, |_| {});
-    // The test platform's windows have the light appearance.
-    for (choice, mode) in [
-        (Appearance::Dark, ThemeMode::Dark),
-        (Appearance::System, ThemeMode::Light),
-        (Appearance::Light, ThemeMode::Light),
-    ] {
-        b.cx.update(|window, cx| apply_appearance(choice, window, cx));
-        b.cx.update(|_, cx| assert_eq!(cx.theme().mode, mode, "{choice:?}"));
+    // (theme, window mode, page as rgb (Sepia's is not one), are the cards dark)
+    let expected = [
+        (Theme::Sepia, ThemeMode::Dark, 0, true),
+        (Theme::Mat, ThemeMode::Dark, 0x24664c, false),
+        (Theme::Blueprint, ThemeMode::Dark, 0x1d3fcf, false),
+        (Theme::Default, ThemeMode::Light, 0xffffff, false),
+    ];
+    for (theme, mode, page, dark_cards) in expected {
+        b.cx.update(|window, cx| apply(Backdrop { theme, ..Backdrop::DEFAULT }, window, cx));
+        b.cx.run_until_parked();
+        b.cx.update(|_, cx| {
+            let c = colors(cx);
+            assert_eq!(cx.theme().mode, mode, "{theme:?}");
+            assert_eq!(c.dark, dark_cards, "{theme:?}");
+            if theme != Theme::Sepia {
+                assert_eq!(c.canvas, gpui::rgb(page).into(), "{theme:?}");
+            }
+            assert_eq!(cx.theme().background, c.neutral_1, "{theme:?}");
+        });
+    }
+}
+
+#[gpui::test]
+fn settings_offer_four_themes_and_no_light_dark_choice(cx: &mut TestAppContext) {
+    let b = open(cx, |_| {});
+    b.canvas.update(b.cx, |c, cx| c.toggle_settings(cx));
+    b.cx.run_until_parked();
+    let tiles = ["swatch Default", "swatch Sepia", "swatch Mat", "swatch Blueprint"];
+    let xs: Vec<f32> =
+        tiles.map(|t| f32::from(b.cx.debug_bounds(t).unwrap_or_else(|| panic!("{t} is drawn")).origin.x)).into();
+    assert!(xs.windows(2).all(|w| w[0] < w[1]), "tiles run in that order: {xs:?}");
+    for gone in ["theme-system", "theme-light", "theme-dark"] {
+        assert!(b.cx.debug_bounds(gone).is_none(), "{gone}");
     }
 }
 

@@ -315,16 +315,14 @@ fn light(accent: Accent) -> Colors {
 }
 
 pub fn colors(cx: &App) -> Colors {
-    colors_for(cx.theme().mode, crate::backdrop::chosen(cx), accent(cx))
+    colors_for(crate::backdrop::chosen(cx), accent(cx))
 }
 
-/// The colors the app has in `mode`: Original in light, the backdrop's dark
-/// theme in dark. Only Original follows the system accent.
-pub fn colors_for(mode: ThemeMode, backdrop: crate::backdrop::Backdrop, accent: Accent) -> Colors {
+/// The colors the backdrop's theme gives the app. Only Default follows the
+/// system accent.
+pub fn colors_for(backdrop: crate::backdrop::Backdrop, accent: Accent) -> Colors {
     let mut c = light(accent);
-    if mode.is_dark() {
-        backdrop.dark_theme.dress(&mut c);
-    }
+    backdrop.theme.dress(&mut c);
     c
 }
 
@@ -422,91 +420,27 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
     apply(cx);
 }
 
-/// What the user picked in Appearance. `System` follows macOS, live.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Appearance {
-    System,
-    Light,
-    Dark,
-}
-
-struct ChosenAppearance(Appearance);
-impl Global for ChosenAppearance {}
-
-
-pub fn appearance(cx: &App) -> Appearance {
-    cx.try_global::<ChosenAppearance>().map_or(Appearance::System, |c| c.0)
-}
-
-/// Applies the appearance and backdrop saved last time (System, Sepia and Dots until
-/// picked) and keeps following macOS while it is System.
-pub fn follow_saved_appearance(window: &mut Window, cx: &mut App) {
-    cx.set_global(ChosenAppearance(saved_appearance()));
-    crate::backdrop::load(cx);
-    resolve(window, cx);
-    window
-        .observe_window_appearance(|window, cx| {
-            if appearance(cx) == Appearance::System {
-                resolve(window, cx);
-            }
-        })
-        .detach();
-}
-
-/// Picks an appearance and remembers it for the next launch.
-pub fn choose_appearance(choice: Appearance, window: &mut Window, cx: &mut App) {
-    apply_appearance(choice, window, cx);
-    let file = appearance_file();
-    let text = match choice {
-        Appearance::System => "system",
-        Appearance::Light => "light",
-        Appearance::Dark => "dark",
-    };
-    let saved = std::fs::create_dir_all(brain_core::data_dir())
-        .and_then(|()| std::fs::write(&file, text));
-    if let Err(e) = saved {
-        eprintln!("brain: saving the appearance to {}: {e}", file.display());
-    }
-}
-
-/// Picks an appearance for this session only.
-pub fn apply_appearance(choice: Appearance, window: &Window, cx: &mut App) {
-    cx.set_global(ChosenAppearance(choice));
+/// Applies the theme and pattern saved last time (Default with dots until
+/// picked). The theme carries its own mode, so nothing follows macOS after
+/// the first launch, which reads the window's appearance once to carry an old
+/// System choice over.
+pub fn wear_saved_theme(window: &Window, cx: &mut App) {
+    let system_dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
+    crate::backdrop::load(system_dark, cx);
     resolve(window, cx);
 }
 
-/// Settles the mode from Appearance (Light is Original, Dark the chosen dark
-/// theme, System follows macOS), picks up the system accent and dresses the
-/// theme in the backdrop.
-pub fn resolve(window: &Window, cx: &mut App) {
+/// Settles the window's mode from the chosen theme, picks up the system
+/// accent and dresses the app in the theme's colors.
+pub fn resolve(_window: &Window, cx: &mut App) {
     cx.set_global(SystemAccent(Accent::from_preference(system_accent())));
-    let mode = match appearance(cx) {
-        Appearance::Light => ThemeMode::Light,
-        Appearance::Dark => ThemeMode::Dark,
-        Appearance::System => match window.appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
-            WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
-        },
-    };
+    let mode = crate::backdrop::chosen(cx).theme.mode();
     if cx.theme().mode != mode {
         set_mode(mode, cx);
     } else {
-        // Same mode, but another dark theme changes the canvas and neutrals.
+        // Same mode, but another theme changes the canvas and neutrals.
         apply(cx);
     }
-}
-
-fn saved_appearance() -> Appearance {
-    match std::fs::read_to_string(appearance_file()).as_deref().map(str::trim) {
-        Ok("light") => Appearance::Light,
-        Ok("dark") => Appearance::Dark,
-        _ => Appearance::System,
-    }
-}
-
-/// Next to the brain's database, so `BRAIN_HOME` keeps it apart too.
-fn appearance_file() -> PathBuf {
-    brain_core::data_dir().join("appearance")
 }
 
 fn apply(cx: &mut App) {
@@ -594,9 +528,6 @@ pub const ICON_MINUS: &str = "icons/minus.svg";
 pub const ICON_PLUS: &str = "icons/plus.svg";
 pub const ICON_CORNERS_OUT: &str = "icons/corners-out.svg";
 pub const ICON_MAGNIFYING_GLASS: &str = "icons/magnifying-glass.svg";
-pub const ICON_SUN: &str = "icons/sun.svg";
-pub const ICON_MOON: &str = "icons/moon.svg";
-pub const ICON_CIRCLE_HALF: &str = "icons/circle-half.svg";
 pub const ICON_SLIDERS: &str = "icons/sliders-horizontal.svg";
 pub const ICON_CHECK: &str = "icons/check.svg";
 pub const ICON_FILE: &str = "icons/file.svg";
@@ -717,10 +648,7 @@ const ICONS: &[(&str, &[u8])] = &[
     (ICON_PLUS, include_bytes!("../assets/icons/plus.svg")),
     (ICON_CORNERS_OUT, include_bytes!("../assets/icons/corners-out.svg")),
     (ICON_MAGNIFYING_GLASS, include_bytes!("../assets/icons/magnifying-glass.svg")),
-    (ICON_SUN, include_bytes!("../assets/icons/sun.svg")),
     (ICON_WARNING_CIRCLE, include_bytes!("../assets/icons/warning-circle.svg")),
-    (ICON_MOON, include_bytes!("../assets/icons/moon.svg")),
-    (ICON_CIRCLE_HALF, include_bytes!("../assets/icons/circle-half.svg")),
     (ICON_SLIDERS, include_bytes!("../assets/icons/sliders-horizontal.svg")),
     (ICON_CHECK, include_bytes!("../assets/icons/check.svg")),
     (ICON_FILE, include_bytes!("../assets/icons/file.svg")),
@@ -772,7 +700,9 @@ impl AssetSource for Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backdrop::Backdrop;
+    use crate::backdrop::{Backdrop, Theme};
+
+    const SEPIA: Backdrop = Backdrop { theme: Theme::Sepia, ..Backdrop::DEFAULT };
 
     #[test]
     fn the_window_buttons_have_artwork() {
@@ -786,7 +716,7 @@ mod tests {
     #[test]
     fn the_system_accent_colors_selection_and_white_reads_on_it_except_on_yellow() {
         let light = |pref| {
-            let c = colors_for(ThemeMode::Light, Backdrop::DEFAULT, Accent::from_preference(pref));
+            let c = colors_for(Backdrop::DEFAULT, Accent::from_preference(pref));
             (c.color_1, c.on_color_1)
         };
         assert_eq!(light(None), (hex(0x007aff), hex(0xffffff)), "blue when unset");
@@ -794,7 +724,7 @@ mod tests {
         assert_eq!(light(Some(-1)), (hex(0x8e8e93), hex(0xffffff)));
         assert_eq!(light(Some(2)), (hex(0xffcc00), hex(0x1c2026)));
         assert_eq!(light(Some(42)), (hex(0x007aff), hex(0xffffff)), "unknown values fall back to blue");
-        let night = |pref| colors_for(ThemeMode::Dark, Backdrop::DEFAULT, Accent::from_preference(pref)).color_1;
+        let night = |pref| colors_for(SEPIA, Accent::from_preference(pref)).color_1;
         assert_eq!(night(Some(6)), night(None), "a dark theme brings its own accent");
     }
 
@@ -811,7 +741,7 @@ mod tests {
 
     #[test]
     fn a_sticky_keeps_its_color_per_id_and_an_explicit_color_wins() {
-        let c = colors_for(ThemeMode::Light, Backdrop::DEFAULT, Accent::from_preference(None));
+        let c = colors_for(Backdrop::DEFAULT, Accent::from_preference(None));
         let node = |id: &str, color| brain_core::Node {
             id: brain_core::NodeId(id.to_owned()),
             board: Default::default(),
@@ -831,7 +761,7 @@ mod tests {
         let distinct: std::collections::HashSet<u32> =
             (0..40).map(|i| sticky(&node(&format!("node-{i}"), None), &c).h.to_bits()).collect();
         assert!(distinct.len() > 1, "forty ids all drew one hue");
-        let dark = colors_for(ThemeMode::Dark, Backdrop::DEFAULT, Accent::from_preference(None));
+        let dark = colors_for(SEPIA, Accent::from_preference(None));
         assert!(sticky(&node("a", None), &dark).l < sticky(&node("a", None), &c).l);
         assert_eq!(hue_of(&node("a", Some(brain_core::Hue::Blue))), 250.0);
         assert_eq!(hue_of(&node("zzz", Some(brain_core::Hue::Green))), 150.0);
