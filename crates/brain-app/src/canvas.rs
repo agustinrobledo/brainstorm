@@ -3224,7 +3224,6 @@ impl Render for Canvas {
                         .absolute()
                         .inset_0()
                         .opacity(1.0 - cover)
-                        .child(crate::edge_fade::edges(cx))
                         .children(map)
                         .child(rail)
                         .children(bar)

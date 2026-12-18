@@ -274,7 +274,7 @@ pub fn render(
         .child(gear)
         .tooltip(toolbar::tooltip("Settings", Some("⌘,"), &c));
 
-    // Spans the bottom edge; `edge_fade` draws the canvas color behind it.
+    // Spans the bottom edge with no fill: cards pass under it, and its groups have fills.
     // It has no listeners, so presses between the groups still reach the canvas.
     div()
         .absolute()

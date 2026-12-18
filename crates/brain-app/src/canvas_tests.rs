@@ -578,11 +578,11 @@ fn the_slash_menu_filters_as_you_type_and_enter_picks(cx: &mut TestAppContext) {
 fn clicking_a_slash_menu_row_picks_it_and_typing_continues_in_the_block(cx: &mut TestAppContext) {
     let mut b = new_note_body(cx);
     b.cx.simulate_input("/");
-    // The page's rows start at (601, 104): the title is 35 tall, then 5 apart
+    // The page's rows start at (601, 114): the title is 35 tall, then 5 apart
     // the first block's row, 43 with the 21 that keeps it off the title. The
     // menu hangs 5 below that, inside 5 of padding: the "Basic" heading (27)
     // over the first row (42), 5 apart from the second, "Heading 1".
-    b.click(at(646., 292.), NONE);
+    b.click(at(646., 302.), NONE);
     b.cx.simulate_input("Big");
     b.cx.simulate_keystrokes("escape");
     assert_eq!(stored_body(&b), "# Big");
@@ -593,7 +593,7 @@ fn clicking_a_task_s_box_in_the_editor_checks_it(cx: &mut TestAppContext) {
     let mut b = new_note_body(cx);
     b.cx.simulate_input("[] milk");
     // The box sits past the 21-wide grip gutter, under the title row.
-    b.click(at(625., 168.), NONE);
+    b.click(at(625., 178.), NONE);
     b.cx.simulate_keystrokes("escape");
     assert_eq!(stored_body(&b), "- [x] milk");
 }
@@ -1464,7 +1464,7 @@ fn title_bounds(b: &mut Bench) -> Bounds<Pixels> {
 /// Where the title row sits in the open page of the 1920 by 1080 test window:
 /// 45 em of text and the page's padding, centered, under the top bar.
 fn page_title() -> Bounds<Pixels> {
-    Bounds::new(at(601., 104.), size(px(691.), px(35.)))
+    Bounds::new(at(601., 114.), size(px(691.), px(35.)))
 }
 
 #[gpui::test]
@@ -1593,7 +1593,7 @@ fn the_page_s_text_is_full_size_whatever_the_zoom(cx: &mut TestAppContext) {
     b.settle(OPEN);
     assert_eq!(title_bounds(&mut b), page_title(), "a title line is 35 tall, not the card's 13");
     let row = b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).row_bounds(0));
-    assert_eq!(row, Bounds::new(at(601., 144.), size(px(691.), px(43.))));
+    assert_eq!(row, Bounds::new(at(601., 154.), size(px(691.), px(43.))));
 }
 
 #[gpui::test]
@@ -2247,8 +2247,10 @@ fn a_scroll_during_the_reveal_cancels_it_and_keeps_the_users_camera(cx: &mut Tes
 
 #[gpui::test]
 fn thoughts_that_land_in_view_leave_the_camera_alone(cx: &mut TestAppContext) {
+    // Well clear of the bars, so the thought lands in view too.
     let mut b = open(cx, |s| {
-        two_notes(s);
+        s.create_note("A", "", Some((200., 200.))).unwrap();
+        s.create_note("B", "", Some((600., 200.))).unwrap();
     });
     thinking_with(&mut b, |_| Ok(thoughts(&["Objection"])));
     ask_about_everything(&mut b, "What is missing?");

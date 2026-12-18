@@ -15,8 +15,8 @@ use gpui::{
 };
 use gpui_component::TitleBar;
 
-/// XXS of room above and below a control.
-pub const HEIGHT: f32 = space::XXS * 2. + CONTROL_HEIGHT;
+/// XS of room above and below a control: as tall as a unified macOS title bar.
+pub const HEIGHT: f32 = space::XS * 2. + CONTROL_HEIGHT;
 
 /// The traffic lights' size and where macOS draws the first one.
 const LIGHT: f32 = 14.;
@@ -99,7 +99,7 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
     #[cfg(target_os = "windows")]
     let bar = div().on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, _, _| canvas.press_on_title_bar = true));
 
-    // No edge or fill of its own: `edge_fade` draws the background.
+    // No edge or fill of its own: cards pass under it, and its controls have fills.
     let title_bar = TitleBar::new().h(len(HEIGHT)).border_b_0().bg(transparent_black());
     let title_bar = if cfg!(target_os = "macos") {
         // The padding replaces the room gpui-component keeps for the traffic

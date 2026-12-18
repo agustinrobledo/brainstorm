@@ -284,8 +284,8 @@ mod tests {
 
     #[test]
     fn the_page_is_a_reading_column_between_the_bars_and_narrows_with_the_window() {
-        assert_eq!(page(size(px(1920.), px(1080.))), Bounds::new(point(px(591.), px(73.)), size(px(737.), px(933.))));
-        assert_eq!(page(size(px(500.), px(400.))), Bounds::new(point(px(31.), px(73.)), size(px(438.), px(253.))));
+        assert_eq!(page(size(px(1920.), px(1080.))), Bounds::new(point(px(591.), px(83.)), size(px(737.), px(923.))));
+        assert_eq!(page(size(px(500.), px(400.))), Bounds::new(point(px(31.), px(83.)), size(px(438.), px(243.))));
     }
 
     #[test]

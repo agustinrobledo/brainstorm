@@ -11,7 +11,6 @@ mod card_text;
 mod camera;
 mod canvas;
 mod capture;
-mod edge_fade;
 mod edges;
 mod editor;
 mod history;
