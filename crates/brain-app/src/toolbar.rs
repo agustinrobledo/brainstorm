@@ -101,7 +101,8 @@ pub fn shortcut(keys: impl Into<SharedString>, c: &Colors) -> Stateful<Div> {
 
 /// A menu row's trailing note, such as when it happened: Body XS, secondary.
 pub fn row_note(note: impl Into<SharedString>, c: &Colors) -> Stateful<Div> {
-    on_row_text("row-note", div().flex_none().ml(len(space::S)).text_style(text::XS), c.neutral_7, Highlight::Pointer, c).child(note.into())
+    // Tabular, so "9m" becomes "10m" without the title beside it reflowing by a sliver.
+    on_row_text("row-note", div().flex_none().ml(len(space::S)).text_style(text::XS).font_features(style::tabular()), c.neutral_7, Highlight::Pointer, c).child(note.into())
 }
 
 /// A tooltip for a control: `label`, then its shortcut. gpui-component's

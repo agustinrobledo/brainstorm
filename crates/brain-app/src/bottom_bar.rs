@@ -168,15 +168,37 @@ pub fn render(
 
     let count = waiting.len();
     let inbox_button = control("inbox", &c, cx, |canvas, _, cx| canvas.toggle_inbox(cx))
+        .debug_selector(|| "inbox-button".into())
         .when(shown(Popover::Inbox), |el| el.bg(c.neutral_3))
-        .child(icon(ICON_TRAY, c.neutral_10))
+        // The count rides on the icon, as the dots do, so it moves nothing
+        // beside it as items arrive.
+        .child(div().relative().flex_none().child(icon(ICON_TRAY, c.neutral_10)).when(count > 0, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .top(len(-COUNT_BADGE / 2.))
+                    .left(len(text::S.size - COUNT_BADGE / 2.))
+                    .h(len(COUNT_BADGE))
+                    .min_w(len(COUNT_BADGE))
+                    .px(len(space::XXS / 2.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(c.color_1)
+                    .text_color(c.on_color_1)
+                    .text_size(len(COUNT_BADGE * 0.72))
+                    .line_height(len(COUNT_BADGE))
+                    .font_weight(weight::MEDIUM)
+                    .font_features(style::tabular())
+                    .child(if count > 99 { "99+".to_owned() } else { count.to_string() }),
+            )
+        }))
         .when(!compact, |el| el.child("Inbox"))
-        .when(count > 0, |el| {
-            el.child(div().text_style(text::XS).text_color(c.neutral_7).font_features(style::tabular()).child(count.to_string()))
-        })
         .tooltip(toolbar::tooltip("Inbox", Some("⌘I"), &c));
 
     let trash_button = control("trash", &c, cx, |canvas, _, cx| canvas.toggle_trash(cx))
+        .debug_selector(|| "trash-button".into())
         .when(shown(Popover::Trash), |el| el.bg(c.neutral_3))
         .child(icon(ICON_TRASH, c.neutral_10))
         .when(!compact, |el| el.child("Trash"))
@@ -196,14 +218,23 @@ pub fn render(
         mark.into_any_element()
     };
     let ask_button = ask_button
+        .debug_selector(|| "ask-claude-button".into())
         .when(matches!(thinking, Thinking::Choosing(_)), |el| el.bg(c.neutral_3))
         .child(mark)
-        .child(match thinking {
-            Thinking::Running { .. } => "Thinking…",
-            Thinking::Organizing { .. } => "Organizing…",
-            _ => "Ask Claude",
+        .child({
+            // Every label in one column, the others with no height and unseen,
+            // so the button is as wide as its widest state in each of them.
+            let shown = match thinking {
+                Thinking::Running { .. } => "Thinking…",
+                Thinking::Organizing { .. } => "Organizing…",
+                _ => "Ask Claude",
+            };
+            div().flex().flex_col().children(["Ask Claude", "Thinking…", "Organizing…"].map(|label| {
+                div().whitespace_nowrap().when(label != shown, |el| el.h_0().overflow_hidden().opacity(0.)).child(label)
+            }))
         })
-        .when(!running && !compact, |el| el.child(shortcut("⌘J", &c)));
+        // Kept, unseen, while Claude works, so the button keeps its width.
+        .when(!compact, |el| el.child(shortcut("⌘J", &c).when(running, |el| el.opacity(0.))));
     let arrange_button = arrange.map(|arrange| {
         let button = control("arrange", &c, cx, |canvas, _, cx| canvas.toggle_arrange(cx))
             .when(arrange.open, |el| el.bg(c.neutral_3))
@@ -348,6 +379,8 @@ pub fn render(
 }
 
 /// The dot on the Activity button while there is activity not yet looked at.
+/// The inbox count's badge: as tall as it is at least wide.
+const COUNT_BADGE: f32 = 14.0;
 const UNSEEN_DOT: f32 = 6.;
 
 /// How far in from the popover's right edge the scrollbar thumb reaches
