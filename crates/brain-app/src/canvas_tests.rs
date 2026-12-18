@@ -440,7 +440,7 @@ fn cmd_k_filters_and_enter_centers_and_selects_the_match(cx: &mut TestAppContext
         (c.palette.is_some(), c.camera, window.viewport_size())
     });
     assert!(!palette_open);
-    let center = at(f32::from(viewport.width) / 2., f32::from(viewport.height) / 2.);
+    let center = at(tool_rail::INSET + (f32::from(viewport.width) - tool_rail::INSET) / 2., f32::from(viewport.height) / 2.);
     assert_eq!(camera.to_screen(World { x: 5140., y: 4034. }), center);
     let zebra = b.other.graph().unwrap().nodes.remove(2).id;
     b.assert_selected(&[&zebra]);
@@ -1938,7 +1938,7 @@ fn opening_a_link_leaves_the_note_for_the_one_it_names(cx: &mut TestAppContext) 
     });
     assert_ne!(camera, start);
     let (x, y) = gpui_rect.center();
-    assert_eq!(camera.to_screen(World { x, y }), at(f32::from(viewport.width) / 2., f32::from(viewport.height) / 2.), "landed on it");
+    assert_eq!(camera.to_screen(World { x, y }), at(tool_rail::INSET + (f32::from(viewport.width) - tool_rail::INSET) / 2., f32::from(viewport.height) / 2.), "landed on it");
     let gpui = b.other.graph().unwrap().nodes.into_iter().find(|n| n.title == "GPUI").unwrap().id;
     assert_eq!(open, Some(gpui));
     assert_eq!(hello(&b).body, "first [[GPUI]]", "the note it left was saved");

@@ -43,7 +43,7 @@ impl Map {
         let all = union(content, shows);
         let zoom = ((WIDTH - INSET * 2.) / all.w).min((HEIGHT - INSET * 2.) / all.h);
         let mut camera = Camera { offset: point(px(0.), px(0.)), zoom };
-        camera.center_on(all, frame.size);
+        camera.center_on(all, frame.size, 0.0);
         camera.offset += frame.origin;
         Self { frame, camera }
     }
@@ -75,7 +75,7 @@ pub fn shown(camera: Camera, viewport: Size<Pixels>) -> Rect {
 
 /// `camera` moved to show `p` in the middle of `viewport`, at the same zoom.
 pub fn centered(mut camera: Camera, p: World, viewport: Size<Pixels>) -> Camera {
-    camera.center_on(Rect { x: p.x, y: p.y, w: 0., h: 0. }, viewport);
+    camera.center_on(Rect { x: p.x, y: p.y, w: 0., h: 0. }, viewport, 0.0);
     camera
 }
 

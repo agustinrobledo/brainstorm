@@ -2,7 +2,7 @@ use crate::align::Guide;
 use crate::camera::World;
 use crate::minimap::Map;
 use crate::tool_rail::Tool;
-use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Rect};
+use brain_core::{Form, GROUP_HEADER, Node, NodeId, NodeKind, Rect};
 use gpui::{Pixels, Point};
 use std::collections::BTreeSet;
 
@@ -114,6 +114,23 @@ fn grab_area(node: &Node) -> Rect {
     }
 }
 
+/// Whether a press at `p` takes hold of the node: inside its grab area, and for
+/// an ellipse or a diamond inside the outline, so its bounding corners are canvas.
+fn grabs(node: &Node, p: World) -> bool {
+    if !contains(grab_area(node), p) {
+        return false;
+    }
+    let NodeKind::Shape { form } = node.kind else { return true };
+    let r = node.rect;
+    let (a, b) = (r.w / 2.0, r.h / 2.0);
+    let (dx, dy) = ((p.x - r.x - a).abs() / a, (p.y - r.y - b).abs() / b);
+    match form {
+        Form::Ellipse => dx * dx + dy * dy <= 1.0,
+        Form::Diamond => dx + dy <= 1.0,
+        Form::Rect | Form::Rounded => true,
+    }
+}
+
 /// Whether a marquee over `area` selects the node: a card when touched, a
 /// group only when the whole frame is enclosed.
 pub fn marquee_hits(node: &Node, area: Rect) -> bool {
@@ -173,7 +190,7 @@ pub fn hit_test(
     nodes
         .iter()
         .rev()
-        .find(|n| contains(grab_area(n), p))
+        .find(|n| grabs(n, p))
         .map_or(Hit::Empty, |n| Hit::Node(n.id.clone()))
 }
 
@@ -282,6 +299,22 @@ mod tests {
         assert_eq!(hit(150., 75.), Hit::Node(id("b")));
         assert_eq!(hit(50., 25.), Hit::Node(id("a")));
         assert_eq!(hit(500., 500.), Hit::Empty);
+    }
+
+    #[test]
+    fn a_press_in_an_ellipse_corner_misses_it_and_reaches_the_node_beneath() {
+        let shape = |id, form| sized(id, NodeKind::Shape { form }, Rect { x: 0., y: 0., w: 200., h: 100. });
+        let ellipse = [shape("e", Form::Ellipse)];
+        let hit = |nodes: &[Node], x, y| hit_test(nodes, World { x, y }, 1.0, |_| false);
+        assert_eq!(hit(&ellipse, 100., 50.), Hit::Node(id("e")));
+        assert_eq!(hit(&ellipse, 5., 5.), Hit::Empty);
+        let diamond = [shape("d", Form::Diamond)];
+        assert_eq!(hit(&diamond, 100., 50.), Hit::Node(id("d")));
+        assert_eq!(hit(&diamond, 30., 15.), Hit::Empty);
+        let rounded = [shape("r", Form::Rounded)];
+        assert_eq!(hit(&rounded, 5., 5.), Hit::Node(id("r")));
+        let stacked = [node("under", 0., 0.), shape("e", Form::Ellipse)];
+        assert_eq!(hit(&stacked, 5., 5.), Hit::Node(id("under")));
     }
 
     #[test]

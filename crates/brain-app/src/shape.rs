@@ -3,12 +3,13 @@
 //! selection mark along that path.
 
 use crate::editor::Editor;
-use crate::node_view::{Chrome, glowing};
+use crate::node_view::{Chrome, glow_opacity, glowing};
+use crate::style::motion;
 use crate::style::{self, Colors, Typography as _, len, oklch, text, weight};
 use brain_core::{Form, Node};
 use gpui::{
     AnyElement, Bounds, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels,
-    Styled as _, Window, canvas, div, point, prelude::FluentBuilder as _, px, relative,
+    Styled as _, Window, AnimationExt as _, canvas, div, point, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::input::Input;
 
@@ -26,6 +27,10 @@ fn text_room(form: Form) -> f32 {
 /// Four cubic beziers come closest to a circle with handles this far along the radius.
 const KAPPA: f32 = 0.5523;
 const OUTLINE_WIDTH: f32 = 1.5;
+const HALO_RINGS: u32 = 10;
+const HALO_STEP: f32 = 1.2;
+/// A ring is a thin stroke, so the glow's strength is scaled up to read as the card glow does.
+const HALO_ALPHA: f32 = 0.28;
 const SELECTION_REACH: f32 = 5.0;
 const SELECTION_WIDTH: f32 = 2.5;
 
@@ -83,10 +88,15 @@ fn edge(hue: f32, c: &Colors) -> Hsla {
 
 /// An ellipse or diamond as a painted path: a soft drop, the fill, a hairline
 /// edge, and the selection mark along the outline.
-fn painted(form: Form, fill_color: Hsla, hue: f32, lit: bool, c: Colors) -> gpui::Canvas<()> {
+fn painted(form: Form, fill_color: Hsla, hue: f32, lit: bool, glow: f32, c: Colors) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| {},
         move |b, _, window, _| {
+            // The Claude glow as rings of the outline, widening and fading.
+            for ring in 1..=HALO_RINGS {
+                let share = 1.0 - (ring - 1) as f32 / HALO_RINGS as f32;
+                stroke(window, form, grown(b, ring as f32 * HALO_STEP), c.color_1.opacity(glow * share * HALO_ALPHA), HALO_STEP * 1.5);
+            }
             let lift = Bounds::new(b.origin + point(px(0.), px(5.)), b.size);
             fill(window, form, lift, c.shadow.opacity(if c.dark { 0.35 } else { 0.12 }));
             fill(window, form, b, fill_color);
@@ -141,7 +151,15 @@ pub fn render(node: &Node, form: Form, bounds: Bounds<Pixels>, chrome: &Chrome, 
         .when(editor.is_some(), |el| el.occlude());
 
     if outlined(form) {
-        return placed.child(painted(form, fill_color, hue, lit, *c)).child(text).into_any_element();
+        let c = *c;
+        let shape = if chrome.reading {
+            painted(form, fill_color, hue, lit, 0.0, c)
+                .with_animation("reading", motion::pulse(), move |_, t| painted(form, fill_color, hue, lit, glow_opacity(true, 0.0, t), c))
+                .into_any_element()
+        } else {
+            painted(form, fill_color, hue, lit, glow_opacity(false, chrome.fresh, 0.0), c).into_any_element()
+        };
+        return placed.child(shape).child(text).into_any_element();
     }
     let radius = if form == Form::Rounded { style::RADII.card } else { RECT_RADIUS };
     let mut shadows = style::shadow_card(c);

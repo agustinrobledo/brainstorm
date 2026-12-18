@@ -189,15 +189,21 @@ pub(crate) fn glowing(el: Div, chrome: &Chrome, mut base: Vec<BoxShadow>, c: &Co
         return el
             .with_animation("reading", motion::pulse(), move |el, t| {
                 let mut shadows = base.clone();
-                shadows.push(glow(READING_GLOW_MIN + (READING_GLOW_MAX - READING_GLOW_MIN) * t));
+                shadows.push(glow(glow_opacity(true, 0.0, t)));
                 el.shadow(shadows)
             })
             .into_any_element();
     }
     if chrome.fresh > 0.0 {
-        base.push(glow(READING_GLOW_MAX * chrome.fresh));
+        base.push(glow(glow_opacity(false, chrome.fresh, 0.0)));
     }
     el.shadow(base).into_any_element()
+}
+
+/// How strong the glow is: while Claude reads, along the pulse at `t`; once it
+/// has changed the card, `fresh` of the steady strength.
+pub(crate) fn glow_opacity(reading: bool, fresh: f32, t: f32) -> f32 {
+    if reading { READING_GLOW_MIN + (READING_GLOW_MAX - READING_GLOW_MIN) * t } else { READING_GLOW_MAX * fresh }
 }
 
 const READING_GLOW_MIN: f32 = 0.15;

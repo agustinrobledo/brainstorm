@@ -1460,7 +1460,7 @@ impl Canvas {
             self.switch_board(&node.board, window, cx);
         }
         if let Some(node) = self.node(id) {
-            self.camera.center_on(node.rect, window.viewport_size());
+            self.camera.center_on(node.rect, window.viewport_size(), crate::tool_rail::INSET);
             self.selection = BTreeSet::from([id.clone()]);
             self.raise(std::slice::from_ref(id));
         }
@@ -1925,7 +1925,7 @@ impl Canvas {
         let rects = self.graph.nodes.iter().filter(|n| sources.contains(&n.id) || created.contains(&n.id)).map(|n| n.rect);
         let Some(all) = rects.reduce(crate::camera::union) else { return };
         let mut to = self.camera;
-        if to.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT) {
+        if to.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT, crate::tool_rail::INSET) {
             self.glide_to(to, window, cx);
         }
     }
