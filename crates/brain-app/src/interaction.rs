@@ -1,7 +1,8 @@
 use crate::align::Guide;
 use crate::camera::World;
 use crate::minimap::Map;
-use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Rect};
+use crate::tool_rail::Tool;
+use brain_core::{Form, GROUP_HEADER, Node, NodeId, NodeKind, Rect};
 use gpui::{Pixels, Point};
 use std::collections::BTreeSet;
 
@@ -36,6 +37,12 @@ pub enum Interaction {
         start: World,
         origin: Rect,
     },
+    /// Dragging out the rect of a note or shape about to be made.
+    Placing {
+        tool: Tool,
+        start: World,
+        current: World,
+    },
     /// Dragging on the minimap; `map` is held as it was at the press, so the
     /// map does not slide under the pointer as the view moves.
     Steering {
@@ -55,6 +62,8 @@ impl Interaction {
 }
 
 pub const MIN_NODE_SIZE: (f32, f32) = (160.0, 80.0);
+/// The least a shape is drawn or resized to, so it can still be held and read.
+pub const MIN_SHAPE_SIZE: f32 = 48.0;
 /// Screen-pixel sizes of the handles; divide by zoom to get world units.
 pub const RESIZE_HANDLE: f32 = 16.0;
 pub const CONNECT_HANDLE_RADIUS: f32 = 6.0;
@@ -98,10 +107,27 @@ pub fn drag_set(nodes: &[Node], selection: &BTreeSet<NodeId>) -> BTreeSet<NodeId
 /// only; the rest of its frame is canvas.
 fn grab_area(node: &Node) -> Rect {
     match node.kind {
-        NodeKind::Note | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
+        NodeKind::Note | NodeKind::Shape { .. } | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
             node.rect
         }
         NodeKind::Group => Rect { h: node.rect.h.min(GROUP_HEADER), ..node.rect },
+    }
+}
+
+/// Whether a press at `p` takes hold of the node: inside its grab area, and for
+/// an ellipse or a diamond inside the outline, so its bounding corners are canvas.
+fn grabs(node: &Node, p: World) -> bool {
+    if !contains(grab_area(node), p) {
+        return false;
+    }
+    let NodeKind::Shape { form } = node.kind else { return true };
+    let r = node.rect;
+    let (a, b) = (r.w / 2.0, r.h / 2.0);
+    let (dx, dy) = ((p.x - r.x - a).abs() / a, (p.y - r.y - b).abs() / b);
+    match form {
+        Form::Ellipse => dx * dx + dy * dy <= 1.0,
+        Form::Diamond => dx + dy <= 1.0,
+        Form::Rect | Form::Rounded => true,
     }
 }
 
@@ -109,7 +135,7 @@ fn grab_area(node: &Node) -> Rect {
 /// group only when the whole frame is enclosed.
 pub fn marquee_hits(node: &Node, area: Rect) -> bool {
     match node.kind {
-        NodeKind::Note | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
+        NodeKind::Note | NodeKind::Shape { .. } | NodeKind::Link { .. } | NodeKind::Image { .. } | NodeKind::File { .. } => {
             intersects(node.rect, area)
         }
         NodeKind::Group => area.encloses(node.rect),
@@ -117,7 +143,7 @@ pub fn marquee_hits(node: &Node, area: Rect) -> bool {
 }
 
 /// `origin` after its resize grip moved by (`dx`, `dy`). A card's height
-/// follows its content, so only a group takes the vertical part.
+/// follows its content, so only a group or a shape takes the vertical part.
 pub fn resized(kind: &NodeKind, origin: Rect, dx: f32, dy: f32) -> Rect {
     let w = (origin.w + dx).max(MIN_NODE_SIZE.0);
     match kind {
@@ -125,6 +151,9 @@ pub fn resized(kind: &NodeKind, origin: Rect, dx: f32, dy: f32) -> Rect {
             Rect { w, ..origin }
         }
         NodeKind::Group => Rect { w, h: (origin.h + dy).max(MIN_NODE_SIZE.1), ..origin },
+        NodeKind::Shape { .. } => {
+            Rect { w: (origin.w + dx).max(MIN_SHAPE_SIZE), h: (origin.h + dy).max(MIN_SHAPE_SIZE), ..origin }
+        }
     }
 }
 
@@ -161,7 +190,7 @@ pub fn hit_test(
     nodes
         .iter()
         .rev()
-        .find(|n| contains(grab_area(n), p))
+        .find(|n| grabs(n, p))
         .map_or(Hit::Empty, |n| Hit::Node(n.id.clone()))
 }
 
@@ -187,6 +216,7 @@ mod tests {
             cover: None,
             content: None,
             pdf: false,
+            color: None,
         }
     }
 
@@ -249,6 +279,9 @@ mod tests {
         let origin = Rect { x: 10., y: 20., w: 300., h: 200. };
         assert_eq!(resized(&NodeKind::Note, origin, 40., 70.), Rect { w: 340., ..origin });
         assert_eq!(resized(&NodeKind::Group, origin, 40., 70.), Rect { w: 340., h: 270., ..origin });
+        let shape = NodeKind::Shape { form: brain_core::Form::Ellipse };
+        assert_eq!(resized(&shape, origin, 40., 70.), Rect { w: 340., h: 270., ..origin });
+        assert_eq!(resized(&shape, origin, -900., -900.), Rect { w: 48., h: 48., ..origin });
         assert_eq!(
             resized(&NodeKind::Group, origin, -900., -900.),
             Rect { w: MIN_NODE_SIZE.0, h: MIN_NODE_SIZE.1, ..origin }
@@ -266,6 +299,22 @@ mod tests {
         assert_eq!(hit(150., 75.), Hit::Node(id("b")));
         assert_eq!(hit(50., 25.), Hit::Node(id("a")));
         assert_eq!(hit(500., 500.), Hit::Empty);
+    }
+
+    #[test]
+    fn a_press_in_an_ellipse_corner_misses_it_and_reaches_the_node_beneath() {
+        let shape = |id, form| sized(id, NodeKind::Shape { form }, Rect { x: 0., y: 0., w: 200., h: 100. });
+        let ellipse = [shape("e", Form::Ellipse)];
+        let hit = |nodes: &[Node], x, y| hit_test(nodes, World { x, y }, 1.0, |_| false);
+        assert_eq!(hit(&ellipse, 100., 50.), Hit::Node(id("e")));
+        assert_eq!(hit(&ellipse, 5., 5.), Hit::Empty);
+        let diamond = [shape("d", Form::Diamond)];
+        assert_eq!(hit(&diamond, 100., 50.), Hit::Node(id("d")));
+        assert_eq!(hit(&diamond, 30., 15.), Hit::Empty);
+        let rounded = [shape("r", Form::Rounded)];
+        assert_eq!(hit(&rounded, 5., 5.), Hit::Node(id("r")));
+        let stacked = [node("under", 0., 0.), shape("e", Form::Ellipse)];
+        assert_eq!(hit(&stacked, 5., 5.), Hit::Node(id("under")));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 /// The picture a node shows, for the kinds that have one.
 pub fn shot(kind: &NodeKind) -> Option<&Shot> {
     match kind {
-        NodeKind::Note | NodeKind::Group => None,
+        NodeKind::Note | NodeKind::Group | NodeKind::Shape { .. } => None,
         NodeKind::Link { shot, .. } | NodeKind::Image { shot, .. } | NodeKind::File { shot, .. } => {
             Some(shot)
         }
@@ -29,7 +29,7 @@ pub enum OpenTarget {
 /// What a cmd-click on the node opens outside the app.
 pub fn open_target(kind: &NodeKind) -> Option<OpenTarget> {
     match kind {
-        NodeKind::Note | NodeKind::Group => None,
+        NodeKind::Note | NodeKind::Group | NodeKind::Shape { .. } => None,
         NodeKind::Link { url, .. } => Some(OpenTarget::Url(url.clone())),
         NodeKind::File { path, .. } => Some(OpenTarget::Path(path.clone())),
         NodeKind::Image { shot, .. } => match shot {
@@ -64,6 +64,7 @@ mod tests {
             origin: Default::default(),
             content: None,
             pdf: false,
+            color: None,
         }
     }
 

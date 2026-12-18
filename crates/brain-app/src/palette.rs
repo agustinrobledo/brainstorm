@@ -195,7 +195,7 @@ pub fn display_title(node: &Node) -> String {
 /// Where a node's content comes from, for the kinds that point somewhere.
 fn source(node: &Node) -> Option<String> {
     match &node.kind {
-        NodeKind::Note | NodeKind::Group => None,
+        NodeKind::Note | NodeKind::Group | NodeKind::Shape { .. } => None,
         NodeKind::Link { url, .. } => Some(url.clone()),
         NodeKind::Image { url, .. } => url.clone(),
         NodeKind::File { path, .. } => Some(path.to_string_lossy().into_owned()),

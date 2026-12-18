@@ -4,7 +4,7 @@
 
 use crate::capture::chrome;
 use crate::process::command;
-use crate::{Edge, Graph, Node, NodeId, NodeKind, Rect, Shot, wiki_links};
+use crate::{Edge, Form, Graph, Hue, Node, NodeId, NodeKind, Rect, Shot, wiki_links};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::collections::HashMap;
@@ -81,6 +81,11 @@ pub fn to_markdown(graph: &Graph, name: &str, parent: &Path) -> Result<PathBuf> 
                 }
                 None
             }
+            NodeKind::Shape { .. } => {
+                item["type"] = json!("text");
+                item["text"] = json!(node.title);
+                None
+            }
             NodeKind::Note => Some(note_page(node, graph, &files, &mut attach)?),
             NodeKind::Link { url, shot } => {
                 let picture = match shot {
@@ -110,6 +115,9 @@ pub fn to_markdown(graph: &Graph, name: &str, parent: &Path) -> Result<PathBuf> 
             std::fs::write(folder.join(&file), page)?;
             item["type"] = json!("file");
             item["file"] = json!(file);
+        }
+        if let Some(hue) = node.color {
+            item["color"] = json!(canvas_color(hue));
         }
         canvas_nodes.push(item);
     }
@@ -197,7 +205,7 @@ fn connections(node: &Node, graph: &Graph, files: &HashMap<NodeId, String>) -> S
             let target = graph.nodes.iter().find(|n| n.id == e.to)?;
             let link = match &target.kind {
                 NodeKind::Image { shot: Shot::Ready { path, .. }, .. } => format!("![[{ATTACHMENTS}/{}]]", path.file_name()?.to_string_lossy()),
-                NodeKind::Group | NodeKind::Image { .. } => return None,
+                NodeKind::Group | NodeKind::Shape { .. } | NodeKind::Image { .. } => return None,
                 _ => format!("[[{}]]", files[&target.id]),
             };
             Some(match &e.label {
@@ -207,6 +215,40 @@ fn connections(node: &Node, graph: &Graph, files: &HashMap<NodeId, String>) -> S
         })
         .collect();
     if lines.is_empty() { String::new() } else { format!("\n## Connections\n\n{}\n", lines.join("\n")) }
+}
+
+/// Obsidian's preset color numbers.
+fn canvas_color(hue: Hue) -> &'static str {
+    match hue {
+        Hue::Pink => "1",
+        Hue::Orange => "2",
+        Hue::Yellow => "3",
+        Hue::Green => "4",
+        Hue::Blue => "5",
+        Hue::Purple => "6",
+    }
+}
+
+/// A light fill for each hue, close to what the app draws.
+fn pastel(hue: Hue) -> &'static str {
+    match hue {
+        Hue::Yellow => "#fdf1b0",
+        Hue::Blue => "#cfe2fa",
+        Hue::Purple => "#e2d5f7",
+        Hue::Orange => "#fbdab5",
+        Hue::Pink => "#f9d3e1",
+        Hue::Green => "#d1eecf",
+    }
+}
+
+/// The CSS that gives a shape its outline.
+fn outline(form: Form) -> &'static str {
+    match form {
+        Form::Rect => "border-radius:8px",
+        Form::Rounded => "border-radius:22px",
+        Form::Ellipse => "border-radius:50%",
+        Form::Diamond => "border-radius:0;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%)",
+    }
 }
 
 fn rect_of(graph: &Graph, id: &NodeId) -> Option<Rect> {
@@ -237,6 +279,7 @@ fn shown_title(node: &Node) -> String {
         NodeKind::Note => node.body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Untitled note").trim_start_matches('#').trim().to_owned(),
         NodeKind::Image { .. } => "Image".to_owned(),
         NodeKind::Group => "Group".to_owned(),
+        NodeKind::Shape { .. } => "Shape".to_owned(),
     }
 }
 
@@ -367,11 +410,21 @@ pub fn to_html(graph: &Graph) -> Result<String> {
     }
     html.push_str("</svg>");
     for node in graph.nodes.iter().filter(|n| n.kind != NodeKind::Group) {
-        let _ = write!(html, "<div class=\"card\" style=\"{}\">", place(node.rect));
+        let mut style = place(node.rect);
+        if let Some(hue) = node.color {
+            let _ = write!(style, ";background:{}", pastel(hue));
+        }
+        if let NodeKind::Shape { form } = node.kind {
+            let _ = write!(style, ";{}", outline(form));
+            let fill = if node.color.is_some() { "" } else { ";background:#fff" };
+            let _ = write!(html, "<div class=\"card shape\" style=\"{style}{fill}\"><div class=shape-text>{}</div></div>", escape(&node.title));
+            continue;
+        }
+        let _ = write!(html, "<div class=\"card\" style=\"{style}\">");
         let picture = |path: &Path, class: &str| format!("<img class={class} src=\"{}\">", file_url(path));
         let title = format!("<div class=title>{}</div>", escape(&shown_title(node)));
         match &node.kind {
-            NodeKind::Group => {}
+            NodeKind::Group | NodeKind::Shape { .. } => {}
             NodeKind::Note => {
                 if let Some(cover) = &node.cover {
                     html.push_str(&picture(cover, "cover"));
@@ -439,6 +492,8 @@ path{fill:none;stroke:#a3a3a0;stroke-width:1.5}\
 .cover,.shot,.image,.thumb{display:block;width:100%;flex:none;object-fit:cover;object-position:top}\
 .image{flex:1;min-height:0;object-fit:contain}.thumb{max-height:60%;object-fit:contain;background:#ededeb;padding:8px}\
 .shot{max-height:65%}\
+.shape{align-items:center;justify-content:center;padding:12px 24px;text-align:center;font-size:15px;font-weight:600;box-shadow:none;border:1px solid rgba(0,0,0,.08)}\
+.shape-text{overflow:hidden;overflow-wrap:anywhere}\
 .text{padding:14px 16px;min-height:0;overflow:hidden}\
 .title{font-size:15px;font-weight:600;line-height:1.4;margin-bottom:4px}\
 .body p,.body ul,.body ol,.body pre,.body blockquote,.body table{margin:0 0 8px}\
@@ -513,6 +568,7 @@ mod tests {
             origin: Origin::User,
             content: None,
             pdf: false,
+            color: None,
         }
     }
 
@@ -623,5 +679,30 @@ mod tests {
         let pdf = dir.path().join("b.pdf");
         to_picture(&graph, &pdf, Picture::Pdf).unwrap();
         assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn a_shape_is_a_canvas_text_and_a_color_is_obsidians_number() {
+        let mut shape = node("s", NodeKind::Shape { form: Form::Diamond }, "Ship it?", "", Rect { x: 10.0, y: 20.0, w: 160.0, h: 96.0 });
+        shape.color = Some(Hue::Pink);
+        let mut note = node("n", NodeKind::Note, "N", "", at(400.0, 0.0));
+        note.color = Some(Hue::Purple);
+        let graph = Graph { nodes: vec![shape, note, node("p", NodeKind::Note, "Plain", "", at(800.0, 0.0))], edges: vec![edge("n", "s", None, false)] };
+        let dir = tempfile::tempdir().unwrap();
+        let folder = to_markdown(&graph, "B", dir.path()).unwrap();
+
+        let canvas: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("B.canvas")).unwrap()).unwrap();
+        assert_eq!(canvas["nodes"][0], json!({"id": "s", "type": "text", "text": "Ship it?", "color": "1", "x": 10.0, "y": 20.0, "width": 160.0, "height": 96.0}));
+        assert_eq!(canvas["nodes"][1]["color"], "6");
+        assert_eq!(canvas["nodes"][2].get("color"), None);
+        assert!(!folder.join("Shape.md").exists(), "a shape has no page");
+    }
+
+    #[test]
+    fn a_shape_is_drawn_as_a_filled_outline_with_its_title_inside() {
+        let mut shape = node("s", NodeKind::Shape { form: Form::Ellipse }, "A <b>", "", at(0.0, 0.0));
+        shape.color = Some(Hue::Green);
+        let html = to_html(&Graph { nodes: vec![shape], edges: vec![] }).unwrap();
+        assert!(html.contains("<div class=\"card shape\" style=\"left:48px;top:48px;width:280px;height:180px;background:#d1eecf;border-radius:50%\"><div class=shape-text>A &lt;b&gt;</div></div>"), "{html}");
     }
 }

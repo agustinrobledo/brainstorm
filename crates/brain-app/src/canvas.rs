@@ -8,8 +8,10 @@ use crate::history::{History, Step};
 use crate::trip::{self, Trip};
 use crate::editor::{Editor, Field};
 use crate::interaction::{
-    Hit, Interaction, drag_set, hit_test, marquee_hits, rect_between, resized,
+    Hit, Interaction, MIN_SHAPE_SIZE, MIN_NODE_SIZE, drag_set, hit_test, marquee_hits, rect_between, resized,
 };
+use crate::tool_rail::{self, Tool};
+use crate::selection_bar;
 use crate::inbox::InboxDrag;
 use crate::kind;
 use crate::minimap::{self, Map};
@@ -29,7 +31,7 @@ use crate::style::{self, Typography as _, len, space, text};
 use crate::zoomed::zoomed;
 use anyhow::Result;
 use brain_core::{
-    export, Activity, Board, BoardId, Edge, Graph, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
+    export, Activity, Board, BoardId, Edge, Form, Graph, Hue, SHAPE_SIZE, IMAGE_SIZE, LINK_SIZE, NOTE_SIZE, Node, NodeId, NodeKind, Origin, Rect,
     Shot, Store, Trashed, VIEW_SLOTS, View, free_spot_near, group_rect_around, run_capture_worker,
 };
 use gpui::{
@@ -92,6 +94,11 @@ pub struct GoToView(pub u8);
 #[action(namespace = canvas, no_json)]
 pub struct SaveView(pub u8);
 
+/// Picks what a press on the canvas does.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = canvas, no_json)]
+pub struct PickTool(pub Tool);
+
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = canvas, no_json)]
 pub struct AlignSelection(pub Align);
@@ -108,6 +115,8 @@ const CONTEXT: &str = "Canvas";
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 const DRAG_THRESHOLD: f32 = 3.0;
+/// A press that moves less than this, in screen pixels, places a node at its default size.
+const PLACE_THRESHOLD: f32 = 4.0;
 /// How near, in screen pixels, a dragged selection's edge or center must come to another's to snap to it.
 const SNAP_REACH: f32 = 6.0;
 /// Clear space between nodes created side by side from one drop.
@@ -151,6 +160,8 @@ pub enum Popover {
     Inbox,
     Trash,
     Views,
+    /// The forms a shape can take, beside the tool rail.
+    Shapes,
 }
 
 pub fn bind_keys(cx: &mut App) {
@@ -185,6 +196,8 @@ pub fn bind_keys(cx: &mut App) {
     let boards = ["secondary-1", "secondary-2", "secondary-3", "secondary-4", "secondary-5", "secondary-6", "secondary-7", "secondary-8", "secondary-9"];
     let boards: Vec<_> = boards.into_iter().enumerate().map(|(ix, keys)| binding(keys, SwitchBoard(ix), Some(CONTEXT), cx)).collect();
     cx.bind_keys(boards);
+    let tools: Vec<_> = tool_rail::ENTRIES.iter().map(|e| binding(&e.key.to_ascii_lowercase(), PickTool(e.tool), Some(CONTEXT), cx)).collect();
+    cx.bind_keys(tools);
     let go = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
     // ⌃⌥ and not ⌥⇧ saves: see views.rs.
     let save = ["ctrl-alt-1", "ctrl-alt-2", "ctrl-alt-3", "ctrl-alt-4", "ctrl-alt-5", "ctrl-alt-6", "ctrl-alt-7", "ctrl-alt-8", "ctrl-alt-9"];
@@ -245,6 +258,10 @@ pub struct Canvas {
     /// Following a link: the camera belongs to it until it lands.
     trip: Option<Trip>,
     interaction: Interaction,
+    /// What a press on empty canvas does; back to `Select` after one use.
+    tool: Tool,
+    /// The form the rail's shape button makes.
+    last_form: Form,
     hovered: Option<NodeId>,
     space_held: bool,
     /// Set by a press on the title bar's own surface on Windows, which must
@@ -319,7 +336,7 @@ impl Canvas {
         let saved_views = store.views(store.board())?;
         let trash = store.trash()?;
         let mut camera = Camera::default();
-        camera.fit(graph.nodes.iter().map(|n| n.rect), window.viewport_size());
+        camera.fit(graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let _refocus = cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx));
@@ -368,6 +385,8 @@ impl Canvas {
             trip: None,
             glide: None,
             interaction: Interaction::Idle,
+            tool: Tool::Select,
+            last_form: Form::Rect,
             hovered: None,
             space_held: false,
             press_on_title_bar: false,
@@ -622,7 +641,7 @@ impl Canvas {
     }
 
     /// Opens `which`, or closes it when it is the one open.
-    fn toggle_popover(&mut self, which: Popover, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_popover(&mut self, which: Popover, cx: &mut Context<Self>) {
         self.set_popover((self.popover != Some(which)).then_some(which));
         cx.notify();
     }
@@ -914,7 +933,7 @@ impl Canvas {
             Some(camera) => *camera,
             None => {
                 let mut camera = Camera::default();
-                camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size());
+                camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
                 camera
             }
         };
@@ -975,7 +994,7 @@ impl Canvas {
         self.raised.clear();
         self.reload(window, cx);
         let mut camera = Camera::default();
-        camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size());
+        camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
         self.camera = self.cameras.get(self.store.board()).copied().unwrap_or(camera);
         self.focus.focus(window, cx);
         cx.notify();
@@ -1441,7 +1460,7 @@ impl Canvas {
             self.switch_board(&node.board, window, cx);
         }
         if let Some(node) = self.node(id) {
-            self.camera.center_on(node.rect, window.viewport_size());
+            self.camera.center_on(node.rect, window.viewport_size(), crate::tool_rail::INSET);
             self.selection = BTreeSet::from([id.clone()]);
             self.raise(std::slice::from_ref(id));
         }
@@ -1452,6 +1471,13 @@ impl Canvas {
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             self.close_settings(cx);
+        } else if self.tool != Tool::Select {
+            self.tool = Tool::Select;
+            self.close_popover(Popover::Shapes);
+            if matches!(self.interaction, Interaction::Placing { .. }) {
+                self.interaction = Interaction::Idle;
+            }
+            cx.notify();
         } else if self.trip.is_some() {
             self.end_trip(cx);
         } else if self.label_editor.take().is_some() {
@@ -1469,9 +1495,7 @@ impl Canvas {
             self.renaming_view = None;
             self.focus.focus(window, cx);
             cx.notify();
-        } else if self.close_popover(Popover::Views) || std::mem::take(&mut self.arrange_open) {
-            cx.notify();
-        } else if self.popover.take().is_some() {
+        } else if std::mem::take(&mut self.arrange_open) | self.popover.take().is_some() {
             cx.notify();
         } else if self.editing.is_some() {
             self.leave_editing(window, cx);
@@ -1488,6 +1512,11 @@ impl Canvas {
         if self.typing_in_field() || self.editing.is_some() {
             return;
         }
+        self.delete_selection(window, cx);
+    }
+
+    /// Deletes the selected edge, or else the selected nodes, as one undo step.
+    pub fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((from, to)) = self.selected_edge.take() {
             self.record(&[from.clone(), to.clone()], window, cx, |store| store.disconnect(&from, &to).map(|_| vec![]));
             return;
@@ -1896,7 +1925,7 @@ impl Canvas {
         let rects = self.graph.nodes.iter().filter(|n| sources.contains(&n.id) || created.contains(&n.id)).map(|n| n.rect);
         let Some(all) = rects.reduce(crate::camera::union) else { return };
         let mut to = self.camera;
-        if to.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT) {
+        if to.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT, crate::tool_rail::INSET) {
             self.glide_to(to, window, cx);
         }
     }
@@ -2045,7 +2074,7 @@ impl Canvas {
     }
 
     fn fit_all(&mut self, _: &FitAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size());
+        self.camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
         cx.notify();
     }
 
@@ -2200,6 +2229,19 @@ impl Canvas {
             return;
         }
         let p = self.camera.to_world(event.position);
+        match self.tool {
+            Tool::Note | Tool::Shape(_) => {
+                self.interaction = Interaction::Placing { tool: self.tool, start: p, current: p };
+                return;
+            }
+            Tool::Connector => {
+                if let Some(from) = self.node_at(p) {
+                    self.interaction = Interaction::Connecting { from, cursor: p };
+                }
+                return;
+            }
+            Tool::Select => {}
+        }
         match self.hit(p) {
             Hit::ConnectHandle(from) => {
                 self.interaction = Interaction::Connecting { from, cursor: p };
@@ -2238,6 +2280,89 @@ impl Canvas {
             self.raise(std::slice::from_ref(id));
             self.start_editing(id, window, cx);
         }
+    }
+
+    /// Makes `tool` the one a press uses. Picking a shape remembers its form for the rail.
+    pub fn pick_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_editing(window, cx);
+        self.close_popover(Popover::Shapes);
+        if let Tool::Shape(form) = tool {
+            self.last_form = form;
+        }
+        self.tool = tool;
+        self.interaction = Interaction::Idle;
+        cx.notify();
+    }
+
+    /// Makes the node a `Placing` gesture asked for: a click takes the kind's
+    /// default size centered on the point, a drag the rect swept out. The tool
+    /// is spent; the new node opens for its text.
+    fn place(&mut self, tool: Tool, start: World, end: World, window: &mut Window, cx: &mut Context<Self>) {
+        self.tool = Tool::Select;
+        let dragged = (end.x - start.x).hypot(end.y - start.y) * self.camera.zoom >= PLACE_THRESHOLD;
+        let (w, h) = if matches!(tool, Tool::Note) { NOTE_SIZE } else { SHAPE_SIZE };
+        let rect = if dragged {
+            let swept = rect_between(start, end);
+            let min_w = if matches!(tool, Tool::Note) { MIN_NODE_SIZE.0 } else { MIN_SHAPE_SIZE };
+            Rect { w: swept.w.max(min_w), h: swept.h.max(MIN_SHAPE_SIZE), ..swept }
+        } else {
+            Rect { x: start.x - w / 2.0, y: start.y - h / 2.0, w, h }
+        };
+        let created = self.record(&[], window, cx, |store| {
+            let at = Some((rect.x, rect.y));
+            let node = match tool {
+                Tool::Shape(form) => store.create_shape(form, "", at)?,
+                _ => store.create_note("", "", at)?,
+            };
+            store.set_rect(&node.id, rect)?;
+            Ok(vec![node.id])
+        });
+        if let Some(id) = created.first() {
+            self.raise(std::slice::from_ref(id));
+            self.start_editing(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Colors every selected note and shape, as one undo step.
+    pub fn apply_color(&mut self, color: Option<Hue>, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<NodeId> = self.selection.iter().cloned().collect();
+        self.record(&ids, window, cx, |store| ids.iter().try_for_each(|id| store.set_color(id, color)).map(|_| vec![]));
+    }
+
+    /// Gives every selected shape `form`, as one undo step.
+    pub fn apply_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<NodeId> = self
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| self.selection.contains(&n.id) && matches!(n.kind, NodeKind::Shape { .. }))
+            .map(|n| n.id.clone())
+            .collect();
+        self.record(&ids, window, cx, |store| ids.iter().try_for_each(|id| store.set_form(id, form)).map(|_| vec![]));
+    }
+
+    /// What the selection bar shows: only over notes and shapes, and only
+    /// while nothing is being dragged or edited.
+    fn selection_bar(&self) -> Option<selection_bar::Bar> {
+        if self.selection.is_empty()
+            || !matches!(self.interaction, Interaction::Idle)
+            || self.editing.is_some()
+            || self.label_editor.is_some()
+            || self.selected_edge.is_some()
+        {
+            return None;
+        }
+        let nodes: Vec<&Node> = self.graph.nodes.iter().filter(|n| self.selection.contains(&n.id)).collect();
+        if nodes.is_empty() || !nodes.iter().all(|n| matches!(n.kind, NodeKind::Note | NodeKind::Shape { .. })) {
+            return None;
+        }
+        let around = nodes.iter().map(|n| self.camera.rect_to_screen(n.rect)).reduce(|a, b| a.union(&b))?;
+        let first = nodes[0].color;
+        let color = nodes.iter().all(|n| n.color == first).then_some(first);
+        let forms: Vec<Form> = nodes.iter().filter_map(|n| if let NodeKind::Shape { form } = n.kind { Some(form) } else { None }).collect();
+        let form = forms.first().copied().filter(|f| forms.iter().all(|g| g == f));
+        Some(selection_bar::Bar { around, color, shapes: !forms.is_empty(), form })
     }
 
     fn new_note(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
@@ -2377,6 +2502,7 @@ impl Canvas {
                     node.rect = resized(&node.kind, *origin, p.x - start.x, p.y - start.y);
                 }
             }
+            Interaction::Placing { current, .. } => *current = p,
         }
         cx.notify();
     }
@@ -2411,7 +2537,11 @@ impl Canvas {
                     self.record(std::slice::from_ref(&id), window, cx, |store| store.set_rect(&id, rect).map(|_| vec![]));
                 }
             }
+            Interaction::Placing { tool, start, .. } => self.place(tool, start, p, window, cx),
             Interaction::Connecting { from, .. } => {
+                if self.tool == Tool::Connector {
+                    self.tool = Tool::Select;
+                }
                 if let Some(to) = self.node_at(p).filter(|to| *to != from) {
                     self.record(&[from.clone(), to.clone()], window, cx, |store| store.connect(&from, &to, None).map(|_| vec![]));
                 }
@@ -2609,7 +2739,9 @@ impl Canvas {
             Interaction::Panning { .. } | Interaction::Steering { .. } => CursorStyle::ClosedHand,
             Interaction::Resizing { .. } => CursorStyle::ResizeUpLeftDownRight,
             Interaction::Connecting { .. } => CursorStyle::Crosshair,
+            Interaction::Placing { .. } => CursorStyle::Crosshair,
             _ if self.space_held => CursorStyle::OpenHand,
+            _ if self.tool != Tool::Select => CursorStyle::Crosshair,
             _ => CursorStyle::Arrow,
         }
     }
@@ -2701,7 +2833,7 @@ fn source_of(n: &Node) -> Source {
             NodeKind::Link { url, .. } => Some(url.clone()),
             NodeKind::Image { url, .. } => url.clone(),
             NodeKind::File { path, .. } => Some(path.display().to_string()),
-            NodeKind::Note | NodeKind::Group => None,
+            NodeKind::Note | NodeKind::Group | NodeKind::Shape { .. } => None,
         },
     }
 }
@@ -2923,6 +3055,18 @@ impl Render for Canvas {
             _ => None,
         };
 
+        let placing = match &self.interaction {
+            Interaction::Placing { tool, start, current }
+                if (current.x - start.x).hypot(current.y - start.y) * camera.zoom >= PLACE_THRESHOLD =>
+            {
+                let form = if let Tool::Shape(form) = tool { Some(*form) } else { None };
+                Some(crate::shape::ghost(form, camera.rect_to_screen(rect_between(*start, *current)), &c))
+            }
+            _ => None,
+        };
+        let rail = tool_rail::render(self.tool, self.last_form, self.popover == Some(Popover::Shapes), &c, cx);
+        let bar = self.selection_bar().map(|bar| selection_bar::render(&bar, viewport.size, &c, cx));
+
         let mut root = div()
             .size_full()
             .relative()
@@ -2942,6 +3086,13 @@ impl Render for Canvas {
             .on_action(cx.listener(Self::organize_by_topic))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::new_note))
+            .on_action(cx.listener(|this, action: &PickTool, window, cx| {
+                // A letter typed into any field is the field's.
+                if this.editing.is_some() || this.typing_in_field() || this.renaming_view.is_some() {
+                    return cx.propagate();
+                }
+                this.pick_tool(action.0, window, cx);
+            }))
             .on_action(cx.listener(Self::fit_all))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.zoom_by(bottom_bar::ZOOM_STEP, window, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.zoom_by(1.0 / bottom_bar::ZOOM_STEP, window, cx)))
@@ -3035,6 +3186,7 @@ impl Render for Canvas {
             .children(handles)
             .children(guides)
             .children(marquee)
+            .children(placing)
             .when(self.graph.nodes.is_empty(), |el| {
                 el.child(
                     div()
@@ -3059,6 +3211,8 @@ impl Render for Canvas {
                         .opacity(1.0 - cover)
                         .child(crate::edge_fade::edges(cx))
                         .children(map)
+                        .child(rail)
+                        .children(bar)
                         .child(bottom_bar::render(
                             Popovers {
                                 open: self.popover,
