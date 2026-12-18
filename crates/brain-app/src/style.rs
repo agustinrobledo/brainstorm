@@ -147,20 +147,30 @@ pub struct Colors {
     pub error: Hsla,
     /// Text and icons on `color_1`.
     pub on_color_1: Hsla,
-    /// Popup and card surfaces: neutral-2 in dark, neutral-1 in light.
+    /// Popup and card surfaces.
     pub popup: Hsla,
-    /// Modal backdrop: neutral-1-transparent in dark, neutral-10-transparent in light.
+    /// Modal backdrop: the shadow color, transparent.
     pub backdrop: Hsla,
-    /// Shadow color: neutral-1 in dark, neutral-10 in light.
+    /// Shadow color.
     pub shadow: Hsla,
-    /// The canvas: neutral-1, or the chosen tint's page.
+    /// The page under the cards.
     pub canvas: Hsla,
     /// Marks drawn straight on the canvas (connections, their labels, group
     /// frames): at least 4.5:1 against `canvas`, since the labels are text.
     pub ink: Hsla,
     /// The backdrop pattern's marks (dots, grid lines).
     pub grain: Hsla,
-    /// Whether this is the dark mode's palette.
+    /// The accent as it reads on card surfaces (3:1): link text, a group's
+    /// name and the minimap's marks. `color_1` itself, unless the theme's
+    /// accent was chosen for its page and is lost on pale cards.
+    pub accent_ink: Hsla,
+    /// Text set straight on the page, outside any card: the board name.
+    /// The cards' text where the page is as light or as dark as they are.
+    pub page_text: Hsla,
+    /// Lightness and chroma of a note's or shape's pastel fill.
+    pub sticky: (f32, f32),
+    /// Whether the cards are dark: their rings, shadows, tints and shape
+    /// edges follow this, not the window's mode.
     pub dark: bool,
 }
 
@@ -172,30 +182,29 @@ fn hex(value: u32) -> Hsla {
     rgb(value).into()
 }
 
-/// One of the accent colors macOS offers: Apple's system color in light and
-/// dark, and what reads on it.
+/// One of the accent colors macOS offers: Apple's system color, and what
+/// reads on it. The dark themes bring accents of their own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Accent {
     light: u32,
-    dark: u32,
     on: u32,
 }
 
 const ON_ACCENT: u32 = 0xffffff;
-const BLUE: Accent = Accent { light: 0x007aff, dark: 0x0a84ff, on: ON_ACCENT };
+const BLUE: Accent = Accent { light: 0x007aff, on: ON_ACCENT };
 
 /// Each accent by its `AppleAccentColor` value. Blue, the default, is stored
 /// as no value at all.
 const ACCENTS: [(i64, Accent); 8] = [
-    (-1, Accent { light: 0x8e8e93, dark: 0x98989d, on: ON_ACCENT }),
-    (0, Accent { light: 0xff3b30, dark: 0xff453a, on: ON_ACCENT }),
-    (1, Accent { light: 0xff9500, dark: 0xff9f0a, on: ON_ACCENT }),
+    (-1, Accent { light: 0x8e8e93, on: ON_ACCENT }),
+    (0, Accent { light: 0xff3b30, on: ON_ACCENT }),
+    (1, Accent { light: 0xff9500, on: ON_ACCENT }),
     // White does not read on yellow.
-    (2, Accent { light: 0xffcc00, dark: 0xffd60a, on: 0x1c2026 }),
-    (3, Accent { light: 0x28cd41, dark: 0x32d74b, on: ON_ACCENT }),
+    (2, Accent { light: 0xffcc00, on: 0x1c2026 }),
+    (3, Accent { light: 0x28cd41, on: ON_ACCENT }),
     (4, BLUE),
-    (5, Accent { light: 0xaf52de, dark: 0xbf5af2, on: ON_ACCENT }),
-    (6, Accent { light: 0xff2d55, dark: 0xff375f, on: ON_ACCENT }),
+    (5, Accent { light: 0xaf52de, on: ON_ACCENT }),
+    (6, Accent { light: 0xff2d55, on: ON_ACCENT }),
 ];
 
 impl Accent {
@@ -253,7 +262,7 @@ fn system_accent() -> Option<i64> {
 }
 
 /// The preference value of the accent whose light color is nearest to
-/// `abgr`, a Windows color (0xAABBGGRR), so its designed light, dark and on
+/// `abgr`, a Windows color (0xAABBGGRR), so its designed light and on
 /// colors stand in for it. "Redmean" weighs the channels as the eye does.
 #[cfg(any(target_os = "windows", test))]
 fn nearest_accent(abgr: u32) -> i64 {
@@ -265,30 +274,6 @@ fn nearest_accent(abgr: u32) -> i64 {
     };
     let (value, _) = ACCENTS.iter().min_by(|(_, a), (_, b)| distance(a.light).total_cmp(&distance(b.light))).unwrap();
     *value
-}
-
-fn dark(accent: Accent) -> Colors {
-    let neutral_1 = hex(0x000000);
-    Colors {
-        neutral_1,
-        neutral_3: hex(0x272b31),
-        neutral_4: hex(0x393e43),
-        neutral_5: hex(0x52575d),
-        neutral_6: hex(0x7e848a),
-        neutral_7: hex(0xa6acb3),
-        neutral_8: hex(0xcad0d7),
-        neutral_10: hex(0xffffff),
-        color_1: hex(accent.dark),
-        error: hex(0xfc032d),
-        on_color_1: hex(accent.on),
-        popup: hex(0x1c2026),
-        backdrop: transparent(neutral_1),
-        shadow: neutral_1,
-        canvas: neutral_1,
-        ink: hex(0x7e848a),
-        grain: hex(0x393e43),
-        dark: true,
-    }
 }
 
 fn light(accent: Accent) -> Colors {
@@ -312,6 +297,9 @@ fn light(accent: Accent) -> Colors {
         canvas: hex(0xffffff),
         ink: hex(0x6e737a),
         grain: hex(0xe5e7eb),
+        accent_ink: hex(accent.light),
+        page_text: neutral_10,
+        sticky: (0.93, 0.06),
         dark: false,
     }
 }
@@ -320,10 +308,13 @@ pub fn colors(cx: &App) -> Colors {
     colors_for(cx.theme().mode, crate::backdrop::chosen(cx), accent(cx))
 }
 
-/// The colors `backdrop` would give the app in `mode`.
+/// The colors the app has in `mode`: Original in light, the backdrop's dark
+/// theme in dark. Only Original follows the system accent.
 pub fn colors_for(mode: ThemeMode, backdrop: crate::backdrop::Backdrop, accent: Accent) -> Colors {
-    let mut c = if mode.is_dark() { dark(accent) } else { light(accent) };
-    backdrop.dress(&mut c, mode.is_dark());
+    let mut c = light(accent);
+    if mode.is_dark() {
+        backdrop.dark_theme.dress(&mut c);
+    }
     c
 }
 
@@ -437,7 +428,7 @@ pub fn appearance(cx: &App) -> Appearance {
     cx.try_global::<ChosenAppearance>().map_or(Appearance::System, |c| c.0)
 }
 
-/// Applies the appearance and backdrop saved last time (System and Dots until
+/// Applies the appearance and backdrop saved last time (System, Sepia and Dots until
 /// picked) and keeps following macOS while it is System.
 pub fn follow_saved_appearance(window: &mut Window, cx: &mut App) {
     cx.set_global(ChosenAppearance(saved_appearance()));
@@ -474,8 +465,9 @@ pub fn apply_appearance(choice: Appearance, window: &Window, cx: &mut App) {
     resolve(window, cx);
 }
 
-/// Settles the mode from Appearance, picks up the system accent and dresses
-/// the theme in the backdrop.
+/// Settles the mode from Appearance (Light is Original, Dark the chosen dark
+/// theme, System follows macOS), picks up the system accent and dresses the
+/// theme in the backdrop.
 pub fn resolve(window: &Window, cx: &mut App) {
     cx.set_global(SystemAccent(Accent::from_preference(system_accent())));
     let mode = match appearance(cx) {
@@ -489,7 +481,7 @@ pub fn resolve(window: &Window, cx: &mut App) {
     if cx.theme().mode != mode {
         set_mode(mode, cx);
     } else {
-        // Same mode, but another backdrop changes the canvas and neutrals.
+        // Same mode, but another dark theme changes the canvas and neutrals.
         apply(cx);
     }
 }
@@ -533,9 +525,9 @@ fn apply(cx: &mut App) {
         theme.popover = c.popup;
         theme.popover_foreground = c.neutral_10;
         theme.danger = c.error;
-        theme.link = c.color_1;
-        theme.link_hover = c.color_1;
-        theme.link_active = c.color_1;
+        theme.link = c.accent_ink;
+        theme.link_hover = c.accent_ink;
+        theme.link_active = c.accent_ink;
         theme.overlay = c.backdrop;
         theme.title_bar = c.neutral_1;
         theme.title_bar_border = c.neutral_4;
@@ -675,7 +667,7 @@ pub fn sticky(node: &brain_core::Node, c: &Colors) -> Hsla {
 
 /// The pastel fill at `hue` degrees.
 pub fn swatch(hue: f32, c: &Colors) -> Hsla {
-    if c.dark { oklch(0.32, 0.055, hue) } else { oklch(0.93, 0.06, hue) }
+    oklch(c.sticky.0, c.sticky.1, hue)
 }
 
 /// The dot that stands for `hue` degrees in a color picker. Brighter than the
@@ -784,8 +776,8 @@ mod tests {
         assert_eq!(light(Some(-1)), (hex(0x8e8e93), hex(0xffffff)));
         assert_eq!(light(Some(2)), (hex(0xffcc00), hex(0x1c2026)));
         assert_eq!(light(Some(42)), (hex(0x007aff), hex(0xffffff)), "unknown values fall back to blue");
-        let dark = colors_for(ThemeMode::Dark, Backdrop::DEFAULT, Accent::from_preference(Some(6)));
-        assert_eq!(dark.color_1, hex(0xff375f));
+        let night = |pref| colors_for(ThemeMode::Dark, Backdrop::DEFAULT, Accent::from_preference(pref)).color_1;
+        assert_eq!(night(Some(6)), night(None), "a dark theme brings its own accent");
     }
 
     #[test]

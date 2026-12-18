@@ -54,7 +54,7 @@ pub fn detail(zoom: f32) -> f32 {
 const MIN_LABEL_ROOM: f32 = 40.;
 
 /// A node's title at a fixed screen size, for when the canvas is too far out
-/// to read the card itself. A group's name sits on a chip of the canvas color
+/// to read the card itself. A group's name sits on a chip of the card surface
 /// so it reads over the cards it frames; a card outside any group shows its
 /// title small inside its block. Cards in a group show nothing: the group's
 /// name stands for them. `shown` fades it in as the cards' content fades out.
@@ -76,7 +76,7 @@ pub fn far_label(node: &Node, bounds: Bounds<Pixels>, shown: f32, dimmed: bool, 
         .text_color(c.neutral_10)
         .opacity(shown * if dimmed { style::DIM_OPACITY } else { 1.0 });
     let label = if group {
-        label.px(len(space::XXS)).rounded(len(style::RADII.xs)).bg(c.canvas).text_style(text::M).font_weight(weight::MEDIUM)
+        label.px(len(space::XXS)).rounded(len(style::RADII.xs)).bg(c.popup).text_style(text::M).font_weight(weight::MEDIUM)
     } else {
         label.max_h(bounds.size.height - px(inset * 2.)).text_style(text::XS).font_weight(weight::MEDIUM)
     };
@@ -240,8 +240,8 @@ fn group_frame(placed: Div, lit: bool, detail: f32, t: &Parts, c: &Colors) -> Di
                 .min_w_0()
                 .px(len(space::XS))
                 .rounded_full()
-                .bg(c.popup.blend(c.color_1.opacity(GROUP_TITLE_TINT)))
-                .text_color(c.color_1)
+                .bg(c.popup.blend(c.accent_ink.opacity(GROUP_TITLE_TINT)))
+                .text_color(c.accent_ink)
                 .child(title_view(&t.layout.title, t.node, c).min_w_0()),
         ),
     };
@@ -489,7 +489,7 @@ fn highlights(line: &Line, c: &Colors) -> Vec<(Range<usize>, HighlightStyle)> {
             h.background_color = Some(c.neutral_3);
         }
         if marks.link {
-            h.color = Some(c.color_1);
+            h.color = Some(c.accent_ink);
         }
         out.push((range, h));
     }

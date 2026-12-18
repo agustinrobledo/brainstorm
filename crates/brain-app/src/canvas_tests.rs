@@ -847,12 +847,12 @@ fn switching_the_theme_mode_reapplies_the_theme_colors(cx: &mut TestAppContext) 
     use gpui_component::{ActiveTheme as _, ThemeMode};
     let b = open(cx, two_notes_only);
     b.canvas.update(b.cx, |c, cx| c.toggle_settings(cx));
-    for (mode, canvas) in [(ThemeMode::Light, 0xffffff), (ThemeMode::Dark, 0x000000)] {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
         b.cx.update(|_, cx| crate::style::set_mode(mode, cx));
         b.cx.run_until_parked();
         b.cx.update(|_, cx| {
             assert_eq!(cx.theme().mode, mode);
-            assert_eq!(cx.theme().background, gpui::rgb(canvas).into());
+            assert_eq!(cx.theme().background, crate::style::colors(cx).neutral_1);
         });
     }
 }
