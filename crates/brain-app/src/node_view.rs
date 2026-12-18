@@ -418,11 +418,11 @@ const READING_GLOW_MIN: f32 = 0.15;
 const READING_GLOW_MAX: f32 = 0.6;
 const READING_GLOW_SPREAD: f32 = 3.0;
 
-/// A note's cover, edge to edge above its title and whole: the layout gave
-/// it the card's width at the picture's own shape.
+/// A note's cover, edge to edge above its title: the layout gave it the
+/// card's width at the picture's own shape, or a band of it for a tall one.
 fn cover_view(t: &Parts) -> Option<gpui::Img> {
     let path = t.node.cover.as_ref().filter(|_| t.layout.preview > 0.0)?;
-    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).rounded_t(len(style::RADII.card)))
+    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).object_fit(ObjectFit::Cover).rounded_t(len(style::RADII.card)))
 }
 
 /// A group: a see-through frame with its name in a header strip. No fill and

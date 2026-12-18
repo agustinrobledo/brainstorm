@@ -26,6 +26,8 @@ const TEXT_LINK_BODY_LINES: f32 = 10.0;
 pub const HOST_ROW_HEIGHT: f32 = 54.0;
 /// Width over height of a picture that has not arrived yet.
 const PENDING_ASPECT: f32 = 1.6;
+/// The tallest a note's cover stands on its card, as width / height.
+pub const COVER_ASPECT: f32 = 16.0 / 9.0;
 /// A picture squeezed shorter than this to fit is left out instead: a
 /// thumbnail that small reads as a glitch.
 const BODY_IMAGE_MIN_HEIGHT: f32 = 3.0 * text::S.line;
@@ -496,11 +498,14 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
     let footer = space::XXS + text_height + HOST_ROW_HEIGHT + space::M;
     let roomy = |height: f32, min: f32| if key.editing { height.max(min) } else { height };
     let (preview, height) = match key.kind {
-        // The cover spans the card edge to edge, whole: its height follows the
-        // card's width. The text under it keeps its own room.
+        // The cover spans the card edge to edge: at its own shape when it is
+        // wide, and a taller one is a band of COVER_ASPECT, cropped about its
+        // center, so a portrait cover does not stretch the card. The text
+        // under it keeps its own room.
         CardKind::Note => {
             let cover = key.cover.as_deref().map_or(0.0, |path| {
-                key.width / brain_core::image_aspect(std::path::Path::new(path)).unwrap_or(PENDING_ASPECT)
+                let aspect = brain_core::image_aspect(std::path::Path::new(path)).unwrap_or(PENDING_ASPECT);
+                key.width / aspect.max(COVER_ASPECT)
             });
             (cover, Some(cover + roomy(text_height, NOTE_SIZE.1)))
         }

@@ -1070,7 +1070,14 @@ fn a_cover_adds_its_own_height_above_a_notes_text_and_goes_away_with_it(cx: &mut
     std::fs::write(&picked, png(200, 300)).unwrap();
     b.other.set_cover(&id, Some(&picked)).unwrap();
     b.wait(450);
-    assert_eq!(drawn_height(&mut b, &id), bare + width * 1.5, "edge to edge at its own shape");
+    let band = width / crate::card_text::COVER_ASPECT;
+    assert_eq!(drawn_height(&mut b, &id), bare + band, "a tall cover is a band, not its own shape");
+
+    let wide = b.other.dir().join("wide.png");
+    std::fs::write(&wide, png(400, 100)).unwrap();
+    b.other.set_cover(&id, Some(&wide)).unwrap();
+    b.wait(450);
+    assert_eq!(drawn_height(&mut b, &id), bare + width / 4.0, "a wide one keeps its own shape");
 
     b.other.set_cover(&id, None).unwrap();
     b.wait(450);

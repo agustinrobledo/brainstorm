@@ -44,9 +44,11 @@ pub const PAGE_TITLE: (TextStyle, FontWeight) = (text::L, weight::HEAVY);
 /// sheet's edges: the scroll clips at its padding box, not inside it. The left
 /// keeps room for the grips, so the text starts PAGE_PAD from the edge.
 const PAGE_PAD: f32 = space::L;
-/// The tallest a cover stands at the top of a page. A taller one is shown
-/// whole, centered on a strip of this height.
+/// The tallest a cover stands at the top of a page. A taller one is cropped
+/// about its center to a strip of this height.
 const PAGE_COVER_MAX_HEIGHT: f32 = 320.0;
+/// How strong "Add cover" shows until the page's head is pointed at.
+const COVER_ADD_REST: f32 = 0.5;
 /// The tallest a picture stands in a page. A portrait one, like a book cover,
 /// narrows to keep its shape.
 const PAGE_IMAGE_MAX_HEIGHT: f32 = 400.0;
@@ -333,8 +335,9 @@ impl BlockEditor {
             .child(label)
     }
 
-    /// The top of a page: the cover edge to edge, or a way to add one shown
-    /// on hover in the padding above the title, then the title.
+    /// The top of a page: the cover edge to edge, or a way to add one in the
+    /// padding above the title, then the title. The way to add one is always
+    /// there, quiet until the head is pointed at, so it can be found.
     fn page_head(&self, title: Div, c: &Colors, cx: &mut Context<Self>) -> Div {
         let head = div().flex_none().relative().flex().flex_col().group("page-head");
         let Some((path, aspect)) = self.cover.clone() else {
@@ -350,7 +353,7 @@ impl BlockEditor {
                 .h(len(PAGE_PAD))
                 .flex()
                 .items_center()
-                .opacity(0.)
+                .opacity(COVER_ADD_REST)
                 .group_hover("page-head", |el| el.opacity(1.))
                 .child(add);
             return head.child(shelf).child(title);
@@ -361,19 +364,24 @@ impl BlockEditor {
         if width <= 0.0 {
             return head.child(title);
         }
-        let floating = |el: gpui::Stateful<Div>| el.bg(c.popup).shadow(style::shadow_m(c)).hover(|el| el.bg(c.neutral_3));
+        // One floating bar on the cover's corner, its buttons plain on it.
+        let plain = |el: gpui::Stateful<Div>| el.hover(|el| el.bg(c.neutral_3));
         let controls = div()
             .absolute()
             .right(len(space::S))
             .bottom(len(space::S))
             .flex()
             .gap(len(space::XXS))
+            .p(len(space::XXS))
+            .rounded(len(style::RADII.s))
+            .bg(c.popup)
+            .shadow(style::shadow_m(c))
             .opacity(0.)
             .group_hover("page-cover", |el| el.opacity(1.))
-            .child(floating(self.cover_button("cover-change", style::ICON_PENCIL_SIMPLE, "Change", c, cx, |this, window, cx| {
+            .child(plain(self.cover_button("cover-change", style::ICON_PENCIL_SIMPLE, "Change", c, cx, |this, window, cx| {
                 this.prompt_for_cover(window, cx)
             })))
-            .child(floating(self.cover_button("cover-remove", style::ICON_TRASH, "Remove", c, cx, |_, _, cx| {
+            .child(plain(self.cover_button("cover-remove", style::ICON_TRASH, "Remove", c, cx, |_, _, cx| {
                 cx.emit(BlockEditorEvent::SetCover(None))
             })));
         let strip = div()
@@ -386,9 +394,10 @@ impl BlockEditor {
             .w(px(width))
             .h(px(height))
             .bg(c.neutral_3)
-            // Whole, filling the strip when it is the picture's own shape and
-            // centered on it when the picture is taller than the strip allows.
-            .child(img(path).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Contain))
+            // Edge to edge: at its own shape when it fits, and a picture taller
+            // than the strip allows is cropped about its center, never boxed
+            // in grey bars.
+            .child(img(path).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover))
             .child(controls);
         head.child(strip).child(title)
     }
