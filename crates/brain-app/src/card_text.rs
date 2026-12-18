@@ -532,6 +532,13 @@ pub fn text_width(text: &str, style: TextStyle, window: &Window, cx: &App) -> f3
     Measure { window, sans: style::family().into(), mono: cx.theme().mono_font_family.clone() }.width(text, style)
 }
 
+/// `text` broken between words to `width` in at most `max_lines` lines of
+/// the app's sans face; when clamped, the last line holds the rest of it, to
+/// be ellipsized.
+pub fn wrap_title(text: &str, width: f32, style: TextStyle, weight: FontWeight, max_lines: usize, window: &Window, cx: &App) -> Title {
+    Measure { window, sans: style::family().into(), mono: cx.theme().mono_font_family.clone() }.title(text, width, (style, weight), max_lines)
+}
+
 struct Measure<'a> {
     window: &'a Window,
     sans: SharedString,
