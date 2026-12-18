@@ -582,18 +582,10 @@ impl Canvas {
         if rows.is_empty() {
             return;
         }
-        let now = cx.background_executor().now();
         for row in rows {
             self.seen_activity = row.seq;
-            self.fresh.extend(row.after.present().into_iter().map(|id| (id, now)));
+            self.mark_fresh(row.after.present(), window, cx);
             self.history.push(Step { before: row.before, after: row.after, board: row.board, typing: None });
-        }
-        if self.fresh_timer.is_none() {
-            self.fresh_timer = Some(cx.spawn_in(window, async move |this, cx| {
-                while let Ok(Some(wait)) = this.update_in(cx, |this, _, cx| this.fresh_step(cx)) {
-                    cx.background_executor().timer(wait).await;
-                }
-            }));
         }
         if self.popover == Some(Popover::Activity) {
             self.load_activity();
@@ -601,6 +593,20 @@ impl Canvas {
             self.activity_unseen = true;
         }
         cx.notify();
+    }
+
+    /// Marks `ids` as just made or changed by Claude: cards arrive under the
+    /// mist, anything else glows.
+    fn mark_fresh(&mut self, ids: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.fresh.extend(ids.into_iter().map(|id| (id, now)));
+        if self.fresh_timer.is_none() {
+            self.fresh_timer = Some(cx.spawn_in(window, async move |this, cx| {
+                while let Ok(Some(wait)) = this.update_in(cx, |this, _, cx| this.fresh_step(cx)) {
+                    cx.background_executor().timer(wait).await;
+                }
+            }));
+        }
     }
 
     /// Drops the marks whose glow is over and repaints the rest. Returns how
@@ -1755,7 +1761,7 @@ impl Canvas {
             return;
         }
         let topics = if created.len() == 1 { "topic" } else { "topics" };
-        self.log_last_step(&format!("Organized {} notes into {} {topics}", moved.len(), created.len()));
+        self.log_last_step(&format!("Organized {} notes into {} {topics}", moved.len(), created.len()), window, cx);
         self.adopt(created.clone(), window, cx);
         self.reveal(&[], &created, window, cx);
     }
@@ -1886,7 +1892,7 @@ impl Canvas {
                     Some(e) => Err(anyhow::anyhow!(e)),
                     None => {
                         if !created.is_empty() {
-                            self.log_last_step(&format!("Answered “{label}”"));
+                            self.log_last_step(&format!("Answered “{label}”"), window, cx);
                         }
                         Ok(created)
                     }
@@ -1924,14 +1930,17 @@ impl Canvas {
         }));
     }
 
-    /// Logs the step `record` just pushed as Claude's. It is in `history`
-    /// already, so `absorb_activity` must not take it in again.
-    fn log_last_step(&mut self, summary: &str) {
+    /// Logs the step `record` just pushed as Claude's and marks what it left,
+    /// as `absorb_activity` would. It is in `history` already, so
+    /// `absorb_activity` must not take it in again.
+    fn log_last_step(&mut self, summary: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(step) = self.history.last() else { return };
         match self.store.log_activity(&step.board, summary, &step.before, &step.after) {
             Ok(seq) => self.seen_activity = seq,
             Err(e) => eprintln!("brain: logging activity: {e:#}"),
         }
+        let left = step.after.present();
+        self.mark_fresh(left, window, cx);
     }
 
     /// Brings the sources and the notes made from them into view, gliding
@@ -2088,8 +2097,12 @@ impl Canvas {
         self.selection = created.into_iter().collect();
     }
 
+    /// Glides out to everything, as the minimap and views do, so the user
+    /// sees where the overview came from.
     fn fit_all(&mut self, _: &FitAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
+        let mut to = self.camera;
+        to.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
+        self.glide_to(to, window, cx);
         cx.notify();
     }
 
@@ -2123,9 +2136,13 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Glides back to 100% around the middle of the window.
     pub fn reset_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let factor = 1.0 / self.camera.zoom;
-        self.zoom_by(factor, window, cx);
+        let viewport = window.viewport_size();
+        let mut to = self.camera;
+        to.zoom_around(point(viewport.width / 2., viewport.height / 2.), 1.0 / to.zoom);
+        self.glide_to(to, window, cx);
+        cx.notify();
     }
 
     pub fn fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3224,7 +3241,6 @@ impl Render for Canvas {
                         .absolute()
                         .inset_0()
                         .opacity(1.0 - cover)
-                        .child(crate::edge_fade::edges(cx))
                         .children(map)
                         .child(rail)
                         .children(bar)
