@@ -168,7 +168,7 @@ pub fn toggle(cx: &mut App) {
     }
 }
 
-/// Next to the appearance file, so `BRAIN_HOME` keeps it apart too.
+/// Next to the theme file, so `BRAIN_HOME` keeps it apart too.
 fn file() -> PathBuf {
     brain_core::data_dir().join("minimap")
 }

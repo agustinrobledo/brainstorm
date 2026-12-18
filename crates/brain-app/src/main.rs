@@ -111,8 +111,8 @@ fn open_main_window(cx: &mut App) {
         ..Default::default()
     };
     let opened = cx.open_window(options, |window, cx| {
-        // Following the system needs the window's appearance.
-        style::follow_saved_appearance(window, cx);
+        // The first launch after the old Appearance setting reads the window's appearance once.
+        style::wear_saved_theme(window, cx);
         minimap::load(cx);
         let store = Store::open_default().expect("opening the brain database");
         let view = cx.new(|cx| Canvas::new(store, window, cx).expect("loading the graph"));

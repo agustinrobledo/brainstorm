@@ -1,18 +1,19 @@
-//! The surface under the cards, in two independent choices. The dark theme
-//! is the one palette the app wears in dark mode; Original, the light
-//! theme, is `style::light`. Each theme lives in one mode only, so the table
-//! below is the whole of "theme": Sepia is warm graphite all the way
-//! through; Blueprint and Mat keep the app's blueprint blue and mat green
-//! for the page and pin pale cards on it, with an accent that reads on the
-//! page. The pattern, picked apart from the theme, only marks the page.
-//! Corners stay the app's.
+//! The surface under the cards, in two independent choices. The theme is
+//! the palette the app wears, picked like a color theme in a code editor:
+//! Default, the light theme, is `style::light`; Sepia, Mat and Blueprint are
+//! dark. Each theme lives in one mode only and the app never follows the
+//! system's, so the table below is the whole of "theme": Sepia is warm
+//! graphite all the way through; Blueprint and Mat keep the app's blueprint
+//! blue and mat green for the page and pin pale cards on it, with an accent
+//! that reads on the page. The pattern, picked apart from the theme, only
+//! marks the page. Corners stay the app's.
 //!
 //! Everything is drawn in world space, so it pans and zooms with the cards.
 
 use crate::camera::Camera;
 use crate::style::{Colors, oklch, transparent};
 use gpui::{App, Bounds, Global, Hsla, Pixels, Window, fill, point, px, rgb, size};
-use std::path::PathBuf;
+use gpui_component::ThemeMode;
 
 /// One grid cell, in world units.
 pub const STEP: f32 = 24.0;
@@ -24,12 +25,13 @@ const HEAVY_LINE: f32 = 0.7;
 /// A heavy grid line every this many cells.
 const HEAVY_EVERY: i64 = 4;
 
-/// The theme worn in dark mode.
+/// The palette the app wears, and with it the window's mode.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DarkTheme {
+pub enum Theme {
+    Default,
     Sepia,
-    Blueprint,
     Mat,
+    Blueprint,
 }
 
 /// Whether a theme's cards, bars and menus are darker or paler than its page.
@@ -39,7 +41,7 @@ enum Cards {
     Light,
 }
 
-/// Everything a dark theme is made of. The neutrals follow from the hue,
+/// Everything a themed palette is made of. The neutrals follow from the hue,
 /// chroma and surface lightness; the rest is chosen.
 struct Palette {
     hue: f32,
@@ -110,38 +112,50 @@ fn neutrals(cards: Cards, hue: f32, chroma: f32, surface: f32) -> Neutrals {
     }
 }
 
-impl DarkTheme {
-    pub const ALL: [DarkTheme; 3] = [DarkTheme::Sepia, DarkTheme::Blueprint, DarkTheme::Mat];
+impl Theme {
+    pub const ALL: [Theme; 4] = [Theme::Default, Theme::Sepia, Theme::Mat, Theme::Blueprint];
 
     pub fn label(self) -> &'static str {
         match self {
-            DarkTheme::Sepia => "Sepia",
-            DarkTheme::Blueprint => "Blueprint",
-            DarkTheme::Mat => "Mat",
+            Theme::Default => "Default",
+            Theme::Sepia => "Sepia",
+            Theme::Mat => "Mat",
+            Theme::Blueprint => "Blueprint",
         }
     }
 
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
-            DarkTheme::Sepia => "sepia",
-            DarkTheme::Blueprint => "blueprint",
-            DarkTheme::Mat => "mat",
+            Theme::Default => "default",
+            Theme::Sepia => "sepia",
+            Theme::Mat => "mat",
+            Theme::Blueprint => "blueprint",
+        }
+    }
+
+    /// The mode the window wears with this theme.
+    pub fn mode(self) -> ThemeMode {
+        match self {
+            Theme::Default => ThemeMode::Light,
+            Theme::Sepia | Theme::Mat | Theme::Blueprint => ThemeMode::Dark,
         }
     }
 
     /// The theme a saved word names. Original and Quiet were tints of either
     /// mode; they are Sepia now.
-    fn from_key(key: &str) -> Option<DarkTheme> {
+    fn from_key(key: &str) -> Option<Theme> {
         match key {
-            "original" | "quiet" => Some(DarkTheme::Sepia),
-            _ => DarkTheme::ALL.into_iter().find(|t| t.key() == key),
+            "original" | "quiet" => Some(Theme::Sepia),
+            _ => Theme::ALL.into_iter().find(|t| t.key() == key),
         }
     }
 
-    fn palette(self) -> Palette {
-        match self {
+    /// `None` for Default, which is `style::light` as it is.
+    fn palette(self) -> Option<Palette> {
+        Some(match self {
+            Theme::Default => return None,
             // Warm graphite, not espresso.
-            DarkTheme::Sepia => Palette {
+            Theme::Sepia => Palette {
                 hue: 70.0,
                 chroma: 0.014,
                 surface: 0.27,
@@ -155,7 +169,7 @@ impl DarkTheme {
                 claude: (0.76, 0.10),
             },
             // The blueprint blue, untouched, with white cards pinned on it.
-            DarkTheme::Blueprint => Palette {
+            Theme::Blueprint => Palette {
                 hue: 265.0,
                 chroma: 0.025,
                 surface: 0.975,
@@ -169,7 +183,7 @@ impl DarkTheme {
                 claude: (0.50, 0.15),
             },
             // The same on the mat green.
-            DarkTheme::Mat => Palette {
+            Theme::Mat => Palette {
                 hue: 160.0,
                 chroma: 0.015,
                 surface: 0.975,
@@ -182,14 +196,14 @@ impl DarkTheme {
                 sticky: (0.91, 0.045),
                 claude: (0.50, 0.12),
             },
-        }
+        })
     }
 
     /// Replaces `c`, the light theme's colors, with this theme's. `dark` says
     /// what the cards are, not what the window is: pale cards on a dark page
     /// get a light theme's rings, shadows and tints.
     pub fn dress(self, c: &mut Colors) {
-        let p = self.palette();
+        let Some(p) = self.palette() else { return };
         let n = neutrals(p.cards, p.hue, p.chroma, p.surface);
         let dark = p.cards == Cards::Dark;
         let shadow = if dark { p.page } else { n.text };
@@ -249,15 +263,15 @@ impl Pattern {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Backdrop {
-    pub dark_theme: DarkTheme,
+    pub theme: Theme,
     pub pattern: Pattern,
 }
 
 impl Backdrop {
-    pub const DEFAULT: Backdrop = Backdrop { dark_theme: DarkTheme::Sepia, pattern: Pattern::Dots };
+    pub const DEFAULT: Backdrop = Backdrop { theme: Theme::Default, pattern: Pattern::Dots };
 
     fn key(self) -> String {
-        format!("{} {}", self.dark_theme.key(), self.pattern.key())
+        format!("{} {}", self.theme.key(), self.pattern.key())
     }
 
     /// A saved choice: a theme word and a pattern word, as `key` writes them,
@@ -265,22 +279,45 @@ impl Backdrop {
     /// surface keeping its tint (with a grid) and the plain page its dots;
     /// later a tint of either mode, of which only Sepia, Blueprint and Mat
     /// are themes now.
-    fn parse(saved: &str) -> Backdrop {
-        let with = |dark_theme, pattern| Backdrop { dark_theme, pattern };
+    fn parse(saved: &str) -> Option<Backdrop> {
+        let with = |theme, pattern| Backdrop { theme, pattern };
         let saved = saved.trim();
-        let legacy = match saved {
-            "dots" | "quiet" => Some(with(DarkTheme::Sepia, Pattern::Dots)),
-            "drafting" => Some(with(DarkTheme::Sepia, Pattern::Grid)),
-            "blueprint" => Some(with(DarkTheme::Blueprint, Pattern::Grid)),
-            "mat" => Some(with(DarkTheme::Mat, Pattern::Grid)),
-            _ => DarkTheme::from_key(saved).map(|theme| with(theme, Pattern::Dots)),
+        match saved {
+            "dots" | "quiet" => return Some(with(Theme::Sepia, Pattern::Dots)),
+            "drafting" => return Some(with(Theme::Sepia, Pattern::Grid)),
+            "blueprint" => return Some(with(Theme::Blueprint, Pattern::Grid)),
+            "mat" => return Some(with(Theme::Mat, Pattern::Grid)),
+            _ => {}
+        }
+        if let Some(theme) = Theme::from_key(saved) {
+            return Some(with(theme, Pattern::Dots));
+        }
+        let (theme, pattern) = saved.split_once(' ')?;
+        Some(with(Theme::from_key(theme)?, Pattern::ALL.into_iter().find(|p| p.key() == pattern)?))
+    }
+
+    /// The choice an install made before there was one theme picker, from the
+    /// contents of its `appearance` and `backdrop` files. Light was Default;
+    /// Dark wore the backdrop's dark theme (Sepia if it named none); System
+    /// wore whichever the window showed, `system_dark`. With neither file
+    /// there is nothing to carry over.
+    fn migrate(appearance: Option<&str>, backdrop: Option<&str>, system_dark: bool) -> Backdrop {
+        if appearance.is_none() && backdrop.is_none() {
+            return Backdrop::DEFAULT;
+        }
+        let old = backdrop.and_then(Backdrop::parse);
+        let pattern = old.map_or(Pattern::Dots, |b| b.pattern);
+        let night = match appearance.map(str::trim) {
+            Some("light") => false,
+            Some("dark") => true,
+            _ => system_dark,
         };
-        legacy
-            .or_else(|| {
-                let (theme, pattern) = saved.split_once(' ')?;
-                Some(with(DarkTheme::from_key(theme)?, Pattern::ALL.into_iter().find(|p| p.key() == pattern)?))
-            })
-            .unwrap_or(Backdrop::DEFAULT)
+        let theme = match old {
+            Some(b) if night && b.theme != Theme::Default => b.theme,
+            _ if night => Theme::Sepia,
+            _ => Theme::Default,
+        };
+        Backdrop { theme, pattern }
     }
 }
 
@@ -295,27 +332,45 @@ pub fn chosen(cx: &App) -> Backdrop {
     cx.try_global::<Chosen>().map_or(Backdrop::DEFAULT, |c| c.0)
 }
 
-/// Picks up the backdrop saved last time (Sepia with dots until one is picked).
-pub fn load(cx: &mut App) {
-    let saved = std::fs::read_to_string(file()).unwrap_or_default();
-    cx.set_global(Chosen(Backdrop::parse(&saved)));
+/// Picks up the choice saved last time (Default with dots until one is
+/// picked). The first launch after the Appearance setting went away reads the
+/// old files once, and saves what they came to; `system_dark` is what the
+/// window shows then.
+pub fn load(system_dark: bool, cx: &mut App) {
+    let read = |name: &str| std::fs::read_to_string(brain_core::data_dir().join(name)).ok();
+    let backdrop = match read(FILE).as_deref().and_then(Backdrop::parse) {
+        Some(saved) => saved,
+        None => {
+            let migrated = Backdrop::migrate(read("appearance").as_deref(), read("backdrop").as_deref(), system_dark);
+            save(migrated);
+            migrated
+        }
+    };
+    cx.set_global(Chosen(backdrop));
 }
 
-/// Picks a backdrop, dresses the dark theme in it and remembers it for the
-/// next launch.
-pub fn choose(backdrop: Backdrop, window: &mut Window, cx: &mut App) {
+/// Wears `backdrop` for this session only.
+pub fn apply(backdrop: Backdrop, window: &Window, cx: &mut App) {
     cx.set_global(Chosen(backdrop));
     crate::style::resolve(window, cx);
-    let saved = std::fs::create_dir_all(brain_core::data_dir()).and_then(|()| std::fs::write(file(), backdrop.key()));
+}
+
+/// Picks a backdrop and remembers it for the next launch.
+pub fn choose(backdrop: Backdrop, window: &Window, cx: &mut App) {
+    apply(backdrop, window, cx);
+    save(backdrop);
+}
+
+fn save(backdrop: Backdrop) {
+    let file = brain_core::data_dir().join(FILE);
+    let saved = std::fs::create_dir_all(brain_core::data_dir()).and_then(|()| std::fs::write(&file, backdrop.key()));
     if let Err(e) = saved {
-        eprintln!("brain: saving the backdrop to {}: {e}", file().display());
+        eprintln!("brain: saving the theme to {}: {e}", file.display());
     }
 }
 
-/// Next to the appearance file, so `BRAIN_HOME` keeps it apart too.
-fn file() -> PathBuf {
-    brain_core::data_dir().join("backdrop")
-}
+/// In the brain's data directory, so `BRAIN_HOME` keeps it apart too.
+const FILE: &str = "theme";
 
 /// Paints `backdrop` over `bounds` as `camera` sees it.
 pub fn paint(backdrop: Backdrop, camera: &Camera, bounds: Bounds<Pixels>, c: &Colors, window: &mut Window) {
@@ -422,7 +477,6 @@ fn along(offset: f32, step: f32, (from, to): (f32, f32)) -> impl Iterator<Item =
 mod tests {
     use super::*;
     use crate::style::{Accent, colors_for};
-    use gpui_component::ThemeMode;
 
     fn contrast(a: Hsla, b: Hsla) -> f32 {
         let luminance = |c: Hsla| {
@@ -435,20 +489,13 @@ mod tests {
     }
 
     fn every_backdrop() -> impl Iterator<Item = Backdrop> {
-        DarkTheme::ALL
-            .into_iter()
-            .flat_map(|dark_theme| Pattern::ALL.into_iter().map(move |pattern| Backdrop { dark_theme, pattern }))
+        Theme::ALL.into_iter().flat_map(|theme| Pattern::ALL.into_iter().map(move |pattern| Backdrop { theme, pattern }))
     }
 
-    /// Original, then each dark theme, as the app wears them.
-    fn every_theme() -> Vec<(String, Colors)> {
+    /// Every theme, as the app wears it.
+    fn every_theme() -> Vec<(&'static str, Colors)> {
         let blue = Accent::from_preference(None);
-        let original = colors_for(ThemeMode::Light, Backdrop::DEFAULT, blue);
-        let dark = DarkTheme::ALL.map(|dark_theme| {
-            let backdrop = Backdrop { dark_theme, ..Backdrop::DEFAULT };
-            (dark_theme.label().to_owned(), colors_for(ThemeMode::Dark, backdrop, blue))
-        });
-        std::iter::once(("Original".to_owned(), original)).chain(dark).collect()
+        Theme::ALL.map(|theme| (theme.label(), colors_for(Backdrop { theme, ..Backdrop::DEFAULT }, blue))).into()
     }
 
     #[test]
@@ -458,8 +505,8 @@ mod tests {
             assert!(ratio(c.neutral_10, c.popup) >= 4.5, "{name}: card text");
             assert!(ratio(c.neutral_7, c.popup) >= 4.5, "{name}: muted text on a card");
             assert!(ratio(c.ink, c.canvas) >= 4.5, "{name}: connection labels on the page");
-            // Original wears the system's accent, which is Apple's to size.
-            if name != "Original" {
+            // Default wears the system's accent, which is Apple's to size.
+            if name != "Default" {
                 assert!(ratio(c.color_1, c.canvas) >= 3.0, "{name}: accent on the page");
                 assert!(ratio(c.on_color_1, c.color_1) >= 4.5, "{name}: text on the accent");
                 assert!(ratio(c.accent_ink, c.popup) >= 3.0, "{name}: accent on a card");
@@ -470,36 +517,61 @@ mod tests {
     }
 
     #[test]
-    fn pale_cards_on_a_dark_page_style_as_light_in_a_dark_window() {
+    fn the_themes_keep_their_order_modes_and_pages() {
+        assert_eq!(Theme::ALL.map(Theme::label), ["Default", "Sepia", "Mat", "Blueprint"]);
+        assert_eq!(Theme::ALL.map(Theme::key), ["default", "sepia", "mat", "blueprint"]);
+        assert_eq!(Theme::ALL.map(Theme::mode), [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Dark, ThemeMode::Dark]);
         let blue = Accent::from_preference(None);
-        let dress = |dark_theme| colors_for(ThemeMode::Dark, Backdrop { dark_theme, ..Backdrop::DEFAULT }, blue);
-        assert!(dress(DarkTheme::Sepia).dark);
-        for theme in [DarkTheme::Blueprint, DarkTheme::Mat] {
+        let dress = |theme| colors_for(Backdrop { theme, ..Backdrop::DEFAULT }, blue);
+        assert_eq!(dress(Theme::Default).canvas, hex(0xffffff));
+        assert!(!dress(Theme::Default).dark);
+        assert!(dress(Theme::Sepia).dark);
+        for theme in [Theme::Blueprint, Theme::Mat] {
             let c = dress(theme);
-            assert!(!c.dark, "{theme:?}");
+            assert!(!c.dark, "{theme:?}: pale cards style as light");
             assert!(contrast(c.popup, c.canvas) >= 4.5, "{theme:?}: a card against its page");
         }
-        assert_eq!(dress(DarkTheme::Blueprint).canvas, hex(0x1d3fcf));
-        assert_eq!(dress(DarkTheme::Mat).canvas, hex(0x24664c));
+        assert_eq!(dress(Theme::Blueprint).canvas, hex(0x1d3fcf));
+        assert_eq!(dress(Theme::Mat).canvas, hex(0x24664c));
     }
 
     #[test]
     fn a_saved_choice_reads_back_and_old_backdrops_carry_over() {
         for backdrop in every_backdrop() {
-            assert_eq!(Backdrop::parse(&backdrop.key()), backdrop);
+            assert_eq!(Backdrop::parse(&backdrop.key()), Some(backdrop));
         }
-        let with = |dark_theme, pattern| Backdrop { dark_theme, pattern };
-        assert_eq!(Backdrop::parse("dots"), with(DarkTheme::Sepia, Pattern::Dots));
-        assert_eq!(Backdrop::parse("sepia\n"), with(DarkTheme::Sepia, Pattern::Dots));
-        assert_eq!(Backdrop::parse("quiet"), with(DarkTheme::Sepia, Pattern::Dots));
-        assert_eq!(Backdrop::parse("blueprint"), with(DarkTheme::Blueprint, Pattern::Grid));
-        assert_eq!(Backdrop::parse("mat"), with(DarkTheme::Mat, Pattern::Grid));
-        assert_eq!(Backdrop::parse("drafting"), with(DarkTheme::Sepia, Pattern::Grid));
-        assert_eq!(Backdrop::parse("mat dots"), with(DarkTheme::Mat, Pattern::Dots));
-        assert_eq!(Backdrop::parse("blueprint none"), with(DarkTheme::Blueprint, Pattern::None));
-        assert_eq!(Backdrop::parse("original grid"), with(DarkTheme::Sepia, Pattern::Grid));
-        assert_eq!(Backdrop::parse("quiet none"), with(DarkTheme::Sepia, Pattern::None));
-        assert_eq!(Backdrop::parse(""), Backdrop::DEFAULT);
-        assert_eq!(Backdrop::parse("sepia plaid"), Backdrop::DEFAULT);
+        let with = |theme, pattern| Some(Backdrop { theme, pattern });
+        assert_eq!(Backdrop::parse("default grid"), with(Theme::Default, Pattern::Grid));
+        assert_eq!(Backdrop::parse("dots"), with(Theme::Sepia, Pattern::Dots));
+        assert_eq!(Backdrop::parse("sepia\n"), with(Theme::Sepia, Pattern::Dots));
+        assert_eq!(Backdrop::parse("quiet"), with(Theme::Sepia, Pattern::Dots));
+        assert_eq!(Backdrop::parse("blueprint"), with(Theme::Blueprint, Pattern::Grid));
+        assert_eq!(Backdrop::parse("mat"), with(Theme::Mat, Pattern::Grid));
+        assert_eq!(Backdrop::parse("drafting"), with(Theme::Sepia, Pattern::Grid));
+        assert_eq!(Backdrop::parse("mat dots"), with(Theme::Mat, Pattern::Dots));
+        assert_eq!(Backdrop::parse("blueprint none"), with(Theme::Blueprint, Pattern::None));
+        assert_eq!(Backdrop::parse("original grid"), with(Theme::Sepia, Pattern::Grid));
+        assert_eq!(Backdrop::parse("quiet none"), with(Theme::Sepia, Pattern::None));
+        assert_eq!(Backdrop::parse(""), None);
+        assert_eq!(Backdrop::parse("sepia plaid"), None);
+    }
+
+    #[test]
+    fn an_old_install_keeps_the_look_it_had_on_the_first_launch() {
+        let with = |theme, pattern| Backdrop { theme, pattern };
+        let migrate = Backdrop::migrate;
+        assert_eq!(migrate(None, None, false), Backdrop::DEFAULT);
+        assert_eq!(migrate(None, None, true), Backdrop::DEFAULT, "a fresh install is Default whatever the system");
+        assert_eq!(migrate(Some("light"), Some("mat grid"), true), with(Theme::Default, Pattern::Grid));
+        assert_eq!(migrate(Some("light\n"), None, true), with(Theme::Default, Pattern::Dots));
+        assert_eq!(migrate(Some("dark"), Some("blueprint none"), false), with(Theme::Blueprint, Pattern::None));
+        assert_eq!(migrate(Some("dark"), Some("mat"), false), with(Theme::Mat, Pattern::Grid));
+        assert_eq!(migrate(Some("dark"), None, false), with(Theme::Sepia, Pattern::Dots));
+        assert_eq!(migrate(Some("system"), Some("mat dots"), true), with(Theme::Mat, Pattern::Dots));
+        assert_eq!(migrate(Some("system"), Some("mat dots"), false), with(Theme::Default, Pattern::Dots));
+        assert_eq!(migrate(None, Some("blueprint grid"), true), with(Theme::Blueprint, Pattern::Grid), "no appearance file was System");
+        assert_eq!(migrate(None, Some("blueprint grid"), false), with(Theme::Default, Pattern::Grid));
+        assert_eq!(migrate(Some("system"), None, true), with(Theme::Sepia, Pattern::Dots));
+        assert_eq!(migrate(Some("dark"), Some("garbage"), false), with(Theme::Sepia, Pattern::Dots));
     }
 }

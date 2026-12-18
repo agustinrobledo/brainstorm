@@ -2,12 +2,12 @@
 //! button. Sections down the left: Appearance (theme and background), Claude
 //! (the CLI and the canvas's MCP connection) and Updates.
 
-use crate::backdrop::{self, Backdrop, DarkTheme, Pattern};
+use crate::backdrop::{self, Backdrop, Pattern, Theme};
 use crate::camera::Camera;
 use crate::canvas::Canvas;
 use crate::claude_link::{self, Account, Cli, Link, Status};
 use crate::style::{
-    self, Appearance, Colors, ICON_CIRCLE_HALF, ICON_MOON, ICON_SUN, ICON_X, Typography as _, len, motion, space, text, weight,
+    self, Colors, ICON_X, Typography as _, len, motion, space, text, weight,
 };
 use crate::toolbar::{control, icon, pressable};
 use crate::updater::{self, Update};
@@ -16,7 +16,6 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, canvas, div, ease_out_quint,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::{ActiveTheme as _, ThemeMode};
 use gpui_component::scroll::ScrollableElement as _;
 use std::path::PathBuf;
 
@@ -189,7 +188,7 @@ pub fn render(settings: &Settings, cx: &mut Context<Canvas>) -> impl IntoElement
         }));
 
     let body = match settings.section {
-        Section::Appearance => div().flex().flex_col().gap(len(space::M)).child(appearance(&c, cx)).child(backdrops(&c, cx)),
+        Section::Appearance => div().flex().flex_col().gap(len(space::M)).child(backdrops(&c, cx)),
         Section::Claude => claude(settings, &c, cx),
         Section::Updates => updates(&c, cx),
     };
@@ -458,47 +457,44 @@ fn updates(c: &Colors, cx: &mut Context<Canvas>) -> Div {
 /// How tall a backdrop's preview is.
 const SWATCH_HEIGHT: f32 = 40.;
 
-/// The dark themes, then the patterns: a row of tiles each, every tile a
-/// live preview of the canvas with that choice and the other one as it is
-/// now. A dark theme's tile is drawn in dark mode whatever the window is, and
-/// shows a card on its page.
+/// The themes, then the patterns: a row of tiles each, every tile a live
+/// preview of the canvas with that choice and the other one as it is now. A
+/// theme's tile is drawn in that theme's colors whatever is worn, and shows a
+/// card on its page.
 fn backdrops(c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let chosen = backdrop::chosen(cx);
     let mut themes = Vec::new();
-    for dark_theme in DarkTheme::ALL {
-        let pick = Backdrop { dark_theme, ..chosen };
-        themes.push(swatch(dark_theme.label(), pick, ThemeMode::Dark, true, chosen.dark_theme == dark_theme, c, cx));
+    for theme in Theme::ALL {
+        let pick = Backdrop { theme, ..chosen };
+        themes.push(swatch(theme.label(), pick, true, chosen.theme == theme, c, cx));
     }
-    let mode = cx.theme().mode;
     let mut patterns = Vec::new();
     for pattern in Pattern::ALL {
         let pick = Backdrop { pattern, ..chosen };
-        patterns.push(swatch(pattern.label(), pick, mode, false, chosen.pattern == pattern, c, cx));
+        patterns.push(swatch(pattern.label(), pick, false, chosen.pattern == pattern, c, cx));
     }
     let row = |tiles: Vec<gpui::AnyElement>| div().flex().gap(len(space::XXS)).children(tiles);
     div()
         .flex()
         .flex_col()
         .gap(len(space::XXS))
-        .child(heading("Dark theme", c))
+        .child(heading("Theme", c))
         .child(row(themes))
         .child(heading("Pattern", c))
         .child(row(patterns))
 }
 
 /// A tile that picks `pick`: its preview over its name, ringed in color-1
-/// when chosen. `mode` is the one the preview is drawn in, and `card` puts a
-/// card on the page.
+/// when chosen. `card` puts a card on the page.
 fn swatch(
     label: &'static str,
     pick: Backdrop,
-    mode: ThemeMode,
     card: bool,
     chosen: bool,
     c: &Colors,
     cx: &mut Context<Canvas>,
 ) -> gpui::AnyElement {
-    let look = style::colors_for(mode, pick, style::accent(cx));
+    let look = style::colors_for(pick, style::accent(cx));
     let preview = canvas(|_, _, _| {}, move |bounds, _, window, _| {
         let camera = Camera { offset: gpui::point(px(-7.), px(-5.)), zoom: 0.5 };
         backdrop::paint(pick, &camera, bounds, &look, window);
@@ -513,6 +509,7 @@ fn swatch(
         backdrop::choose(pick, window, cx);
         cx.notify();
     })
+    .debug_selector(|| format!("swatch {label}"))
     .flex_1()
     .min_w_0()
     .flex_col()
@@ -532,32 +529,4 @@ fn swatch(
     )
     .child(div().text_style(text::XS).text_center().truncate().child(label))
     .into_any_element()
-}
-
-/// A single-choice Toggle group: toolbar controls with XXS between them,
-/// the chosen appearance pressed (neutral-3).
-fn appearance(c: &Colors, cx: &mut Context<Canvas>) -> Div {
-    let chosen = style::appearance(cx);
-    let mut option = |id: &'static str, label: &'static str, path, choice: Appearance| {
-        control(id, c, cx, move |_, window, cx| {
-            style::choose_appearance(choice, window, cx);
-            cx.notify();
-        })
-        .flex_1()
-        .justify_center()
-        .when(chosen == choice, |el| el.bg(c.neutral_3))
-        .child(icon(path, c.neutral_10))
-        .child(label)
-    };
-    let options = [
-        option("theme-system", "System", ICON_CIRCLE_HALF, Appearance::System),
-        option("theme-light", "Light", ICON_SUN, Appearance::Light),
-        option("theme-dark", "Dark", ICON_MOON, Appearance::Dark),
-    ];
-    div()
-        .flex()
-        .flex_col()
-        .gap(len(space::XXS))
-        .child(heading("Appearance", c))
-        .child(div().flex().gap(len(space::XXS)).children(options))
 }

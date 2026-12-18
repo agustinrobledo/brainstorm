@@ -158,9 +158,8 @@ pub const MARK_FADE: Duration = Duration::from_millis(400);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backdrop::{Backdrop, DarkTheme};
+    use crate::backdrop::{Backdrop, Theme};
     use crate::style::{Accent, colors_for};
-    use gpui_component::ThemeMode;
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -222,18 +221,18 @@ mod tests {
     #[test]
     fn claude_wears_each_themes_lightness_and_chroma() {
         let blue = Accent::from_preference(None);
-        let of = |theme| colors_for(ThemeMode::Dark, Backdrop { dark_theme: theme, ..Backdrop::DEFAULT }, blue).claude;
-        assert_eq!(colors_for(ThemeMode::Light, Backdrop::DEFAULT, blue).claude, (0.58, 0.19));
-        assert_eq!(of(DarkTheme::Sepia), (0.76, 0.10));
-        assert_eq!(of(DarkTheme::Blueprint), (0.50, 0.15));
-        assert_eq!(of(DarkTheme::Mat), (0.50, 0.12));
+        let of = |theme| colors_for(Backdrop { theme, ..Backdrop::DEFAULT }, blue).claude;
+        assert_eq!(of(Theme::Default), (0.58, 0.19));
+        assert_eq!(of(Theme::Sepia), (0.76, 0.10));
+        assert_eq!(of(Theme::Blueprint), (0.50, 0.15));
+        assert_eq!(of(Theme::Mat), (0.50, 0.12));
     }
 
     #[test]
     fn the_mist_is_pale_on_light_cards_and_deeper_on_dark_ones() {
         let blue = Accent::from_preference(None);
-        let light = colors_for(ThemeMode::Light, Backdrop::DEFAULT, blue);
-        let dark = colors_for(ThemeMode::Dark, Backdrop::DEFAULT, blue);
+        let light = colors_for(Backdrop::DEFAULT, blue);
+        let dark = colors_for(Backdrop { theme: Theme::Sepia, ..Backdrop::DEFAULT }, blue);
         let (l, chroma) = mist_tone(&light);
         assert!((l - 0.80).abs() < 1e-5 && (chroma - 0.1045).abs() < 1e-5);
         let (l, chroma) = mist_tone(&dark);
@@ -242,7 +241,7 @@ mod tests {
 
     #[test]
     fn the_mist_veils_the_text_at_full_strength() {
-        let c = colors_for(ThemeMode::Light, Backdrop::DEFAULT, Accent::from_preference(None));
+        let c = colors_for(Backdrop::DEFAULT, Accent::from_preference(None));
         assert!(color_at(0.0, 0.0, &c).a >= 0.8);
         assert!(color_at(0.5, 0.5, &c).a >= 0.7);
     }
