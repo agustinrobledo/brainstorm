@@ -3000,7 +3000,7 @@ impl Render for Canvas {
                         .px(len(space::XS))
                         .py(len(space::XXS))
                         .rounded(len(style::RADII.xs))
-                        .bg(c.canvas)
+                        .bg(c.popup)
                         .border_1()
                         .border_color(c.color_1)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

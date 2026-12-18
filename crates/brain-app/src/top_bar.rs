@@ -112,7 +112,7 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
     let left = side()
         .gap(len(space::XXS))
         .when(cfg!(target_os = "macos"), |el| {
-            el.child(div().flex_none().h(len(text::S.size)).border_l_1().border_color(c.neutral_4))
+            el.child(div().flex_none().h(len(text::S.size)).border_l_1().border_color(c.page_text.opacity(0.1)))
         })
         // As wide as the window buttons, counted from the window's edge, keeps
         // the field centered in the window.

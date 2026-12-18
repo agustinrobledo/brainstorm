@@ -2,7 +2,7 @@
 //! button. Sections down the left: Appearance (theme and background), Claude
 //! (the CLI and the canvas's MCP connection) and Updates.
 
-use crate::backdrop::{self, Backdrop, Pattern, Tint};
+use crate::backdrop::{self, Backdrop, DarkTheme, Pattern};
 use crate::camera::Camera;
 use crate::canvas::Canvas;
 use crate::claude_link::{self, Account, Cli, Link, Status};
@@ -16,7 +16,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, canvas, div, ease_out_quint,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::ActiveTheme as _;
+use gpui_component::{ActiveTheme as _, ThemeMode};
 use gpui_component::scroll::ScrollableElement as _;
 use std::path::PathBuf;
 
@@ -458,36 +458,55 @@ fn updates(c: &Colors, cx: &mut Context<Canvas>) -> Div {
 /// How tall a backdrop's preview is.
 const SWATCH_HEIGHT: f32 = 40.;
 
-/// The page tints, then the patterns: a row of tiles each, every tile a live
-/// preview of the canvas with that choice and the other one as it is now.
+/// The dark themes, then the patterns: a row of tiles each, every tile a
+/// live preview of the canvas with that choice and the other one as it is
+/// now. A dark theme's tile is drawn in dark mode whatever the window is, and
+/// shows a card on its page.
 fn backdrops(c: &Colors, cx: &mut Context<Canvas>) -> Div {
     let chosen = backdrop::chosen(cx);
-    let mut tints = Vec::new();
-    for tint in Tint::ALL {
-        tints.push(swatch(tint.label(), Backdrop { tint, ..chosen }, chosen.tint == tint, c, cx));
+    let mut themes = Vec::new();
+    for dark_theme in DarkTheme::ALL {
+        let pick = Backdrop { dark_theme, ..chosen };
+        themes.push(swatch(dark_theme.label(), pick, ThemeMode::Dark, true, chosen.dark_theme == dark_theme, c, cx));
     }
+    let mode = cx.theme().mode;
     let mut patterns = Vec::new();
     for pattern in Pattern::ALL {
-        patterns.push(swatch(pattern.label(), Backdrop { pattern, ..chosen }, chosen.pattern == pattern, c, cx));
+        let pick = Backdrop { pattern, ..chosen };
+        patterns.push(swatch(pattern.label(), pick, mode, false, chosen.pattern == pattern, c, cx));
     }
     let row = |tiles: Vec<gpui::AnyElement>| div().flex().gap(len(space::XXS)).children(tiles);
     div()
         .flex()
         .flex_col()
         .gap(len(space::XXS))
-        .child(heading("Page", c))
-        .child(row(tints))
+        .child(heading("Dark theme", c))
+        .child(row(themes))
         .child(heading("Pattern", c))
         .child(row(patterns))
 }
 
 /// A tile that picks `pick`: its preview over its name, ringed in color-1
-/// when chosen.
-fn swatch(label: &'static str, pick: Backdrop, chosen: bool, c: &Colors, cx: &mut Context<Canvas>) -> gpui::AnyElement {
-    let look = style::colors_for(cx.theme().mode, pick, style::accent(cx));
+/// when chosen. `mode` is the one the preview is drawn in, and `card` puts a
+/// card on the page.
+fn swatch(
+    label: &'static str,
+    pick: Backdrop,
+    mode: ThemeMode,
+    card: bool,
+    chosen: bool,
+    c: &Colors,
+    cx: &mut Context<Canvas>,
+) -> gpui::AnyElement {
+    let look = style::colors_for(mode, pick, style::accent(cx));
     let preview = canvas(|_, _, _| {}, move |bounds, _, window, _| {
         let camera = Camera { offset: gpui::point(px(-7.), px(-5.)), zoom: 0.5 };
         backdrop::paint(pick, &camera, bounds, &look, window);
+        if card {
+            let (w, h) = (bounds.size.width * 0.4, bounds.size.height * 0.45);
+            let at = gpui::Bounds::new(bounds.origin + gpui::point(bounds.size.width * 0.3, bounds.size.height * 0.28), gpui::size(w, h));
+            window.paint_quad(gpui::fill(at, look.popup).corner_radii(px(3.)));
+        }
     })
     .size_full();
     pressable(SharedString::from(label), c, cx, move |_, window, cx| {
@@ -539,6 +558,6 @@ fn appearance(c: &Colors, cx: &mut Context<Canvas>) -> Div {
         .flex()
         .flex_col()
         .gap(len(space::XXS))
-        .child(heading("Theme", c))
+        .child(heading("Appearance", c))
         .child(div().flex().gap(len(space::XXS)).children(options))
 }

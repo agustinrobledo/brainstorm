@@ -104,11 +104,11 @@ pub fn render(
         move |_, _, window, _| {
             for frame in &groups {
                 window.paint_quad(
-                    gpui::quad(*frame, px(2.), c.ink.opacity(0.12), px(1.), c.ink, gpui::BorderStyle::Solid),
+                    gpui::quad(*frame, px(2.), c.neutral_7.opacity(0.12), px(1.), c.neutral_7, gpui::BorderStyle::Solid),
                 );
             }
             for (card, selected) in &cards {
-                let color = if *selected { c.color_1 } else { c.neutral_7 };
+                let color = if *selected { c.accent_ink } else { c.neutral_7 };
                 window.paint_quad(fill(*card, color).corner_radii(px(1.5)));
             }
             window.paint_quad(gpui::quad(
@@ -116,7 +116,7 @@ pub fn render(
                 px(3.),
                 gpui::transparent_black(),
                 px(1.5),
-                c.color_1,
+                c.accent_ink,
                 gpui::BorderStyle::Solid,
             ));
         },
