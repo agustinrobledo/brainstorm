@@ -650,7 +650,7 @@ pub fn oklch(l: f32, c: f32, h_deg: f32) -> Hsla {
 }
 
 /// The six hues a note or shape can be colored, in `brain_core::Hue` order.
-pub const STICKY_HUES: [f32; 6] = [95.0, 250.0, 300.0, 55.0, 355.0, 150.0];
+pub const STICKY_HUES: [f32; 6] = [99.0, 250.0, 300.0, 55.0, 355.0, 150.0];
 
 /// The hue in degrees that colors `node`: the one the user chose, else one
 /// fixed by its id so it stays the same across runs.
@@ -677,12 +677,20 @@ pub fn sticky(node: &brain_core::Node, c: &Colors) -> Hsla {
 
 /// The pastel fill at `hue` degrees.
 pub fn swatch(hue: f32, c: &Colors) -> Hsla {
-    oklch(c.sticky.0, c.sticky.1, hue)
+    let (l, chroma) = c.sticky;
+    // Yellow at the others' lightness reads as olive: a pastel yellow sits higher and fuller.
+    if hue == STICKY_HUES[0] && !c.dark {
+        return oklch(l + 0.028, chroma + 0.026, hue);
+    }
+    oklch(l, chroma, hue)
 }
 
 /// The dot that stands for `hue` degrees in a color picker. Brighter than the
 /// fill, because six dark fills side by side are too close to tell apart.
 pub fn chip(hue: f32) -> Hsla {
+    if hue == STICKY_HUES[0] {
+        return oklch(0.88, 0.14, hue);
+    }
     oklch(0.78, 0.13, hue)
 }
 

@@ -184,7 +184,7 @@ impl Form {
 }
 
 /// One of the six colors a note or shape can be given. Order matters: it matches
-/// the hues the app draws (`style::STICKY_HUES` = [95, 250, 300, 55, 355, 150]).
+/// the hues the app draws (`style::STICKY_HUES` = [99, 250, 300, 55, 355, 150]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Hue {
