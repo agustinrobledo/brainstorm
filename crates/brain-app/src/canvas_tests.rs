@@ -2995,7 +2995,10 @@ fn an_answer_is_logged_once_and_is_still_one_undo_step(cx: &mut TestAppContext) 
     assert_eq!(logged, ["Answered “What is missing?”"]);
     assert_eq!(b.titles(), ["A", "B", "Objection"]);
     let answer = b.other.graph().unwrap().nodes.into_iter().find(|n| n.title == "Objection").unwrap().id;
-    assert_eq!(freshness(&mut b, &answer), 0.0, "the user watched it arrive");
+    // It arrives under the mist like anything else Claude writes, but it is
+    // not news in the activity list: the user asked for it and watched it come.
+    let arrived = b.canvas.read_with(b.cx, |c, _| c.fresh.contains_key(&answer));
+    assert!(arrived, "the answer wears Claude's mark");
     assert!(!b.canvas.read_with(b.cx, |c, _| c.activity_unseen));
 
     b.cx.simulate_keystrokes("secondary-z");
@@ -3034,6 +3037,23 @@ fn a_card_claude_writes_wears_the_mist_not_the_glow_and_the_mist_lifts_with_the_
     assert!(matches!(look(&mut b), Fresh::Mist(m) if m.lift > 0.0 && m.lift < 1.0), "lifting");
     b.wait(1000);
     assert_eq!(look(&mut b), Fresh::No);
+}
+
+#[gpui::test]
+fn what_ask_claude_writes_arrives_under_the_mist_too(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        two_notes(s);
+    });
+    thinking_with(&mut b, |_| Ok(thoughts(&["Objection"])));
+    ask_about_everything(&mut b, "What is missing?");
+    b.wait(50);
+    let look = b.canvas.read_with(b.cx, |c, cx| {
+        let made = c.graph.nodes.iter().find(|n| n.title == "Objection").unwrap();
+        c.fresh_look(made, cx)
+    });
+    assert!(matches!(look, Fresh::Mist(m) if m.lift == 0.0), "{look:?}");
+    b.wait(3500);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.fresh.is_empty() && c.fresh_timer.is_none()), "and lifts like any other");
 }
 
 #[gpui::test]
