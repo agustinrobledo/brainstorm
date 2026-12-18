@@ -108,8 +108,15 @@ pub fn button(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
         cx.notify();
     })
     .flex_none()
+    .group("app-menu")
     .when(open, |el| el.bg(c.neutral_3))
-    .child(icon(ICON_LIST, c.neutral_10))
+    // The page's ink on the page, the fill's on its neutral-3 fill.
+    .child(if open {
+        icon(ICON_LIST, c.neutral_10)
+    } else {
+        let ink = c.neutral_10;
+        icon(ICON_LIST, c.page_text).group_hover("app-menu", move |s| s.text_color(ink))
+    })
     .tooltip(tooltip("Menu", None, &c))
 }
 

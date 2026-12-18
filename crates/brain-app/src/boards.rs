@@ -73,18 +73,15 @@ pub fn switcher(canvas: &Canvas, cx: &mut Context<Canvas>) -> impl IntoElement {
                 ),
         );
     }
-    let open = matches!(canvas.board_menu, Menu::Open);
-    let text = c.neutral_10;
-    let trigger = control("board-switcher", &c, cx, |canvas, window, cx| {
+    // No fill, hovered or open: it always reads as the board's name on the page.
+    let trigger = pressable("board-switcher", &c, cx, |canvas, window, cx| {
         let next = if matches!(canvas.board_menu, Menu::Open) { Menu::Closed } else { Menu::Open };
         canvas.set_board_menu(next, window, cx)
     })
-    .when(open, |el| el.bg(c.neutral_3))
-    .when(!open, |el| el.text_color(c.page_text))
-    .group("board-switcher")
+    .text_color(c.page_text)
     .min_w_0()
-    .child(div().min_w_0().truncate().group_hover("board-switcher", move |s| s.text_color(text)).child(shown(&board_name(canvas))))
-    .child(icon(ICON_CARET_DOWN, if open { c.neutral_7 } else { c.page_text.opacity(0.7) }));
+    .child(div().min_w_0().truncate().child(shown(&board_name(canvas))))
+    .child(icon(ICON_CARET_DOWN, c.page_text.opacity(0.7)));
     at.child(trigger)
 }
 

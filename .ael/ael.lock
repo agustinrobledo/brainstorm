@@ -14,7 +14,7 @@
         "crates::brain-core::src::store::tests::a_database_from_a_newer_binary_opens_and_keeps_its_version": {
           "file": "crates/brain-core/src/store.rs",
           "signature_hash": "9b11a48bdb122e5c864e45acd73bf712811acc357f057816185c9520b9b3e984",
-          "body_hash": "adcc8c138b8d0b1024c7f11d1eda897f39a82c9e48a840e805442bbba9dd6a8d"
+          "body_hash": "37638768d1513c48eb6f10fc9372a40e1b0cf6607cde09805d6371ef1155b7bf"
         },
         "crates::brain-core::src::store::tests::a_fresh_database_starts_at_the_latest_version_with_one_board": {
           "file": "crates/brain-core/src/store.rs",

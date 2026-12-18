@@ -87,13 +87,21 @@ pub fn vertical_separator(c: &Colors) -> Div {
 /// A shortcut, written as macOS menus show one: a single run of key symbols
 /// in the secondary text color, such as ⌘1 or ⇧⌘J, at the size of the text
 /// beside it. Other platforms spell it out (`keys::label`).
-pub fn shortcut(keys: impl Into<SharedString>, c: &Colors) -> Div {
-    on_row(div().flex_none().whitespace_nowrap().font_weight(weight::REGULAR), c.neutral_7, Highlight::Pointer, c).child(crate::keys::label(keys))
+pub fn shortcut(keys: impl Into<SharedString>, c: &Colors) -> Stateful<Div> {
+    let keys = keys.into();
+    on_row_text(
+        SharedString::from(format!("shortcut {keys}")),
+        div().flex_none().whitespace_nowrap().font_weight(weight::REGULAR),
+        c.neutral_7,
+        Highlight::Pointer,
+        c,
+    )
+    .child(crate::keys::label(keys))
 }
 
 /// A menu row's trailing note, such as when it happened: Body XS, secondary.
-pub fn row_note(note: impl Into<SharedString>, c: &Colors) -> Div {
-    on_row(div().flex_none().ml(len(space::S)).text_style(text::XS), c.neutral_7, Highlight::Pointer, c).child(note.into())
+pub fn row_note(note: impl Into<SharedString>, c: &Colors) -> Stateful<Div> {
+    on_row_text("row-note", div().flex_none().ml(len(space::S)).text_style(text::XS), c.neutral_7, Highlight::Pointer, c).child(note.into())
 }
 
 /// A tooltip for a control: `label`, then its shortcut. gpui-component's
@@ -182,13 +190,22 @@ pub fn menu_row(id: impl Into<ElementId>, highlight: Highlight, c: &Colors) -> S
 }
 
 /// Colors `el` itself, which an icon or a secondary text in a menu row must:
-/// `color`, or the accent's text color while the row is highlighted.
+/// `color`, or the accent's text color while the row is highlighted. For an
+/// icon only: a text goes through `on_row_text`.
 pub fn on_row<E: InteractiveElement + Styled>(el: E, color: Hsla, highlight: Highlight, c: &Colors) -> E {
     let on = c.on_color_1;
     match highlight {
         Highlight::Tracked(lit) => el.text_color(if lit { on } else { color }),
         Highlight::Pointer => el.text_color(color).group_hover(MENU_ROW_GROUP, move |s| s.text_color(on)),
     }
+}
+
+/// `on_row` for a text. gpui fixes a text's color when it lays the text out,
+/// before the row's group exists, so a group hover on a text reaches it only
+/// through the element's own hover state, which only an element with an id
+/// keeps. Without one the text stays `color` on the highlighted fill.
+pub fn on_row_text(id: impl Into<ElementId>, el: Div, color: Hsla, highlight: Highlight, c: &Colors) -> Stateful<Div> {
+    on_row(el.id(id), color, highlight, c)
 }
 
 /// How far a popover travels as it enters, out of the bar that opened it.
