@@ -1,3 +1,4 @@
+use crate::bruma::{self, Mist};
 use crate::canvas::Canvas;
 use crate::card_text::{
     self, CHECKBOX, CODE_PAD, CardKind, CardLayout, HOST_ROW_HEIGHT, Line, Marker, Marks, PROGRESS,
@@ -29,14 +30,37 @@ pub struct Chrome {
     pub dimmed: bool,
     /// Claude is reading this card: it glows.
     pub reading: bool,
-    /// Claude just made or changed this card: it glows this strongly, 0 to 1.
-    pub fresh: f32,
+    /// Claude just made or changed this node.
+    pub fresh: Fresh,
     /// The title is being carried in from a link and must not show twice.
     pub hide_title: bool,
     /// How much of the card's content shows, from `detail`: 0 leaves a blank block.
     pub detail: f32,
     /// A file node whose file is no longer where it points.
     pub missing: bool,
+}
+
+/// How a node Claude just made or changed shows it: a card under the mist, a
+/// shape or group in a glow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fresh {
+    No,
+    /// It glows this strongly, 0 to 1.
+    Glow(f32),
+    Mist(Mist),
+}
+
+impl Fresh {
+    /// How strongly it glows, 0 when it is not.
+    pub fn glow(self) -> f32 {
+        if let Self::Glow(strength) = self { strength } else { 0.0 }
+    }
+}
+
+impl Chrome {
+    fn mist(&self) -> Option<Mist> {
+        if let Fresh::Mist(mist) = self.fresh { Some(mist) } else { None }
+    }
 }
 
 /// Zoomed out past `FAR` a card is a blank block and its text is not laid
@@ -112,7 +136,7 @@ pub fn render(
         .text_style(text::S)
         .text_color(c.neutral_10)
         .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY));
-    let t = Parts { node, editor, layout, hide_title: chrome.hide_title };
+    let t = Parts { node, editor, layout, hide_title: chrome.hide_title, mark_fades: chrome.mist().is_some_and(|m| !m.still) };
     // An open editor always shows; anything else follows the zoom.
     let detail = if editor.is_some() { 1.0 } else { chrome.detail };
     if node.kind == NodeKind::Group {
@@ -177,6 +201,7 @@ fn is_sticky(node: &Node) -> bool {
 /// ring cannot cover it, shifts no layout and takes no presses. `base` is the
 /// card's own shadows, which the animation must restate.
 pub(crate) fn glowing(el: Div, chrome: &Chrome, mut base: Vec<BoxShadow>, c: &Colors) -> AnyElement {
+    let el = el.when_some(chrome.mist(), |el, mist| el.child(bruma::view(mist, c)));
     let color = c.color_1;
     let glow = move |opacity: f32| BoxShadow {
         color: color.opacity(opacity),
@@ -194,8 +219,8 @@ pub(crate) fn glowing(el: Div, chrome: &Chrome, mut base: Vec<BoxShadow>, c: &Co
             })
             .into_any_element();
     }
-    if chrome.fresh > 0.0 {
-        base.push(glow(glow_opacity(false, chrome.fresh, 0.0)));
+    if chrome.fresh.glow() > 0.0 {
+        base.push(glow(glow_opacity(false, chrome.fresh.glow(), 0.0)));
     }
     el.shadow(base).into_any_element()
 }
@@ -258,6 +283,8 @@ struct Parts<'a> {
     editor: Option<&'a Editor>,
     layout: &'a CardLayout,
     hide_title: bool,
+    /// Claude just wrote the card: its mark fades in.
+    mark_fades: bool,
 }
 
 fn title_input(editor: &Editor, style: TextStyle, face: FontWeight) -> Input {
@@ -285,11 +312,11 @@ fn text_section(t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         .when(has_body, |el| el.child(div().flex_1().min_h(len(64.)).child(editor.body.clone())))
 }
 
-/// The title, with the badge on its first line: Claude's sparkle, then the body's task progress.
+/// The title, with the badge on its first line: Claude's mark, then the body's task progress.
 fn title_row(t: &Parts, c: &Colors) -> Div {
     let title = title_view(&t.layout.title, t.node, c);
-    let sparkle = card_text::shows_sparkle(t.node.origin, CardKind::of(&t.node.kind));
-    if !sparkle && t.layout.progress.is_none() {
+    let marked = card_text::shows_mark(t.node.origin, CardKind::of(&t.node.kind));
+    if !marked && t.layout.progress.is_none() {
         return title;
     }
     let badge = div()
@@ -302,11 +329,29 @@ fn title_row(t: &Parts, c: &Colors) -> Div {
         .text_style(PROGRESS)
         .font_weight(weight::REGULAR)
         .text_color(c.neutral_7)
-        .when(sparkle, |el| {
-            el.child(svg().path(style::ICON_SPARKLE).flex_none().size(len(PROGRESS.size)).text_color(c.neutral_7))
-        })
+        .when(marked, |el| el.child(claude_mark(t, c)))
         .when_some(t.layout.progress, |el, progress| el.child(progress.label()));
     div().flex_none().flex().items_start().gap(len(space::XS)).child(title.flex_1().min_w_0()).child(badge)
+}
+
+/// Claude's mark: its sparkle and its name, in its color. It fades in while
+/// the card is fresh, so a card Claude just wrote introduces itself.
+fn claude_mark(t: &Parts, c: &Colors) -> AnyElement {
+    let color = bruma::mark_color(c);
+    let mark = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(len(card_text::MARK_GAP))
+        .font_weight(card_text::MARK_WEIGHT)
+        .text_color(color)
+        .child(svg().path(style::ICON_SPARKLE).flex_none().size(len(PROGRESS.size)).text_color(color))
+        .child(card_text::MARK_NAME);
+    if !t.mark_fades {
+        return mark.into_any_element();
+    }
+    let fade = gpui::Animation::new(bruma::MARK_FADE).with_easing(gpui::ease_out_quint());
+    mark.with_animation(ElementId::from(SharedString::from(format!("claude-mark {}", t.node.id.0))), fade, |el, t| el.opacity(t)).into_any_element()
 }
 
 fn title_view(title: &Title, node: &Node, c: &Colors) -> Div {

@@ -431,9 +431,25 @@ pub struct LayoutKey {
     pub origin: Origin,
 }
 
-/// Claude's cards carry a sparkle beside the counter, as wide as the counter's text is tall.
-pub fn shows_sparkle(origin: Origin, kind: CardKind) -> bool {
+/// Claude's cards carry its mark, a sparkle and its name, beside the counter.
+pub fn shows_mark(origin: Origin, kind: CardKind) -> bool {
     origin == Origin::Claude && !matches!(kind, CardKind::Group | CardKind::Shape)
+}
+
+/// The gap between the mark's sparkle and its name.
+pub const MARK_GAP: f32 = 4.0;
+/// The mark's name, set in `PROGRESS` at `MARK_WEIGHT`.
+pub const MARK_NAME: &str = "Claude";
+pub const MARK_WEIGHT: FontWeight = weight::HEAVY;
+
+fn mark_room(measure: &Measure) -> f32 {
+    PROGRESS.size + MARK_GAP + measure.width_in(MARK_NAME, PROGRESS, MARK_WEIGHT)
+}
+
+/// How wide Claude's mark runs, in world units at zoom 1.
+#[cfg(test)]
+pub fn mark_width(window: &Window, cx: &App) -> f32 {
+    mark_room(&Measure { window, sans: style::family().into(), mono: cx.theme().mono_font_family.clone() })
 }
 
 pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
@@ -460,7 +476,7 @@ pub fn layout(key: &LayoutKey, window: &Window, cx: &App) -> CardLayout {
         blocks.splice(0..0, lines.map(|l| Block { kind: BlockKind::Paragraph, spans: vec![plain(l.to_owned())] }));
     }
     let badge_parts = [
-        shows_sparkle(key.origin, key.kind).then_some(PROGRESS.size),
+        shows_mark(key.origin, key.kind).then(|| mark_room(&measure)),
         progress.map(|p| measure.width(&p.label(), PROGRESS)),
     ];
     let badge: f32 = badge_parts.iter().flatten().map(|w| space::XS + w).sum();
@@ -541,9 +557,13 @@ impl Measure<'_> {
     }
 
     fn width(&self, text: &str, style: TextStyle) -> f32 {
+        self.width_in(text, style, weight::REGULAR)
+    }
+
+    fn width_in(&self, text: &str, style: TextStyle, weight: FontWeight) -> f32 {
         let run = TextRun {
             len: text.len(),
-            font: face(&Marks::default(), weight::REGULAR, &self.sans),
+            font: face(&Marks::default(), weight, &self.sans),
             color: black(),
             background_color: None,
             underline: None,

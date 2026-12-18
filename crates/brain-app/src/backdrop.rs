@@ -60,6 +60,8 @@ struct Palette {
     accent_ink: Option<Hsla>,
     /// Lightness and chroma of the pastel fills.
     sticky: (f32, f32),
+    /// Lightness and chroma of Claude's color on this theme.
+    claude: (f32, f32),
 }
 
 /// The neutral steps of a theme, from its surface to its text.
@@ -150,6 +152,7 @@ impl DarkTheme {
                 accent: (oklch(0.8, 0.11, 75.0), oklch(0.22, 0.02, 70.0)),
                 accent_ink: None,
                 sticky: (0.35, 0.04),
+                claude: (0.76, 0.10),
             },
             // The blueprint blue, untouched, with white cards pinned on it.
             DarkTheme::Blueprint => Palette {
@@ -163,6 +166,7 @@ impl DarkTheme {
                 accent: (hex(0xffd23f), hex(0x1a2560)),
                 accent_ink: Some(hex(0x1d3fcf)),
                 sticky: (0.93, 0.05),
+                claude: (0.50, 0.15),
             },
             // The same on the mat green.
             DarkTheme::Mat => Palette {
@@ -176,6 +180,7 @@ impl DarkTheme {
                 accent: (hex(0xf2c14e), hex(0x1f2a22)),
                 accent_ink: Some(hex(0x24664c)),
                 sticky: (0.91, 0.045),
+                claude: (0.50, 0.12),
             },
         }
     }
@@ -208,6 +213,7 @@ impl DarkTheme {
             accent_ink: p.accent_ink.unwrap_or(p.accent.0),
             page_text: if dark { n.text } else { p.ink.unwrap_or(n.ink) },
             sticky: p.sticky,
+            claude: p.claude,
             dark,
             error: c.error,
         };

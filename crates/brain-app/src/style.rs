@@ -50,6 +50,7 @@ pub mod motion {
     pub const LARGE: Duration = Duration::from_millis(360);
     const LARGE_EASING: [f32; 4] = [0.22, 1.0, 0.36, 1.0];
     const EASING: [f32; 4] = [0.16, 1.0, 0.3, 1.0];
+    const LIFT_EASING: [f32; 4] = [0.45, 0.0, 0.25, 1.0];
 
     /// One breath of a pulse: up and back down.
     pub const PULSE: Duration = Duration::from_millis(1600);
@@ -62,6 +63,11 @@ pub mod motion {
     /// The Large curve: how far along a move is when `t` of its time has passed.
     pub fn large(t: f32) -> f32 {
         bezier_ease(LARGE_EASING, t)
+    }
+
+    /// The Bruma's curve: how far the mist has lifted when `t` of its lift has passed.
+    pub fn lift(t: f32) -> f32 {
+        bezier_ease(LIFT_EASING, t)
     }
 
     /// The theme's easing, for `SMALL` motion.
@@ -169,6 +175,9 @@ pub struct Colors {
     pub page_text: Hsla,
     /// Lightness and chroma of a note's or shape's pastel fill.
     pub sticky: (f32, f32),
+    /// Lightness and chroma of Claude's color: its mark and its mist. The hue
+    /// is the caller's.
+    pub claude: (f32, f32),
     /// Whether the cards are dark: their rings, shadows, tints and shape
     /// edges follow this, not the window's mode.
     pub dark: bool,
@@ -300,6 +309,7 @@ fn light(accent: Accent) -> Colors {
         accent_ink: hex(accent.light),
         page_text: neutral_10,
         sticky: (0.93, 0.06),
+        claude: (0.58, 0.19),
         dark: false,
     }
 }

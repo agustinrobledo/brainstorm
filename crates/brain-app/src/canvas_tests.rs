@@ -2992,6 +2992,39 @@ fn a_fresh_mark_holds_fades_and_is_dropped(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_card_claude_writes_wears_the_mist_not_the_glow_and_the_mist_lifts_with_the_mark(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let made = claude_creates(&b.other, "From Claude", (100., 400.));
+    b.wait(400);
+    let look = |b: &mut Bench| {
+        let id = made.clone();
+        b.canvas.read_with(b.cx, |c, cx| c.fresh_look(c.node(&id).unwrap(), cx))
+    };
+    assert!(matches!(look(&mut b), Fresh::Mist(m) if m.lift == 0.0 && !m.still), "covered while it arrives");
+    b.wait(2000);
+    assert!(matches!(look(&mut b), Fresh::Mist(m) if m.lift > 0.0 && m.lift < 1.0), "lifting");
+    b.wait(1000);
+    assert_eq!(look(&mut b), Fresh::No);
+}
+
+#[gpui::test]
+fn with_less_motion_the_mist_is_still_and_the_mark_does_not_fade(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.update(|_, cx| cx.set_reduce_motion(true));
+    let made = claude_creates(&b.other, "From Claude", (100., 400.));
+    b.wait(2500);
+    let look = b.canvas.read_with(b.cx, |c, cx| c.fresh_look(c.node(&made).unwrap(), cx));
+    assert!(matches!(look, Fresh::Mist(m) if m.still && m.lift == 0.0 && m.drift == 0.0 && m.strength == 0.7));
+}
+
+#[gpui::test]
+fn claudes_mark_reserves_more_room_than_the_old_sparkle(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let width = b.cx.update(|window, cx| card_text::mark_width(window, cx));
+    assert!(width > card_text::PROGRESS.size + card_text::MARK_GAP, "the sparkle, the gap and the name: {width}");
+}
+
+#[gpui::test]
 fn with_less_motion_a_fresh_mark_stays_whole_then_goes(cx: &mut TestAppContext) {
     let mut b = open(cx, two_notes_only);
     b.cx.update(|_, cx| cx.set_reduce_motion(true));
