@@ -16,6 +16,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, canvas, div, ease_out_quint,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::scroll::ScrollableElement as _;
 use std::path::PathBuf;
 
