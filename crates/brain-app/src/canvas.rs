@@ -223,6 +223,11 @@ pub struct Canvas {
     camera: Camera,
     /// A camera move in flight, from `reveal`. Anything else that moves the camera ends it.
     glide: Option<Glide>,
+    /// The camera following a drag held near the window's edge, while it lasts.
+    edge_pan: Option<Task<()>>,
+    /// The pointer's last move during a gesture, which the edge pan replays
+    /// as the camera moves under a still pointer.
+    gesture_pointer: Option<MouseMoveEvent>,
     pub boards: Vec<Board>,
     cameras: HashMap<BoardId, Camera>,
     pub board_menu: Menu,
@@ -385,6 +390,8 @@ impl Canvas {
             label_editor: None,
             trip: None,
             glide: None,
+            edge_pan: None,
+            gesture_pointer: None,
             interaction: Interaction::Idle,
             tool: Tool::Select,
             last_form: Form::Rect,
@@ -2455,6 +2462,84 @@ impl Canvas {
             Interaction::DraggingNodes { start: p, origins, pressed: id, moved: false, guides: Vec::new() };
     }
 
+    /// The canvas's own move listener: only while no gesture is live. A live
+    /// gesture hears the pointer through the window (`gesture_mouse_move`),
+    /// over the bars and outside the window too.
+    fn hover_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.interaction, Interaction::Idle) {
+            self.mouse_move(event, window, cx);
+        }
+    }
+
+    fn hover_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.interaction, Interaction::Idle) {
+            self.mouse_up(event, window, cx);
+        }
+    }
+
+    /// A move during a gesture, wherever the pointer is. Held near the
+    /// window's edge, or past it, the camera follows (`edge_pan`).
+    fn gesture_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.gesture_pointer = Some(event.clone());
+        self.mouse_move(event, window, cx);
+        if self.edge_pan.is_none() && self.edge_velocity(window) != Point::default() {
+            self.start_edge_pan(window, cx);
+        }
+    }
+
+    /// How fast the camera follows the held pointer, in screen px per second:
+    /// nothing away from the edges, faster the deeper into EDGE_ZONE, and
+    /// fastest past the window's edge. Only for gestures that carry something
+    /// across the canvas.
+    fn edge_velocity(&self, window: &Window) -> Point<Pixels> {
+        let carries = matches!(
+            self.interaction,
+            Interaction::DraggingNodes { moved: true, .. }
+                | Interaction::Marquee { .. }
+                | Interaction::Connecting { .. }
+                | Interaction::Resizing { .. }
+                | Interaction::Placing { .. }
+        );
+        match &self.gesture_pointer {
+            Some(event) if carries => edge_velocity(event.position, window.viewport_size()),
+            _ => Point::default(),
+        }
+    }
+
+    /// Moves the camera each frame while the held pointer stays near an edge,
+    /// replaying its last move so what it carries stays under it.
+    fn start_edge_pan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let mut last = cx.background_executor().now();
+            loop {
+                cx.background_executor().timer(GLIDE_FRAME).await;
+                let now = cx.background_executor().now();
+                let dt = now.saturating_duration_since(last).as_secs_f32();
+                last = now;
+                let more = this.update_in(cx, |this, window, cx| {
+                    let v = this.edge_velocity(window);
+                    if v == Point::default() {
+                        this.edge_pan = None;
+                        return false;
+                    }
+                    this.end_trip(cx);
+                    this.glide = None;
+                    // The canvas slides the other way, as if the pointer pulled the view along.
+                    this.camera.pan(point(-v.x * dt, -v.y * dt));
+                    if let Some(event) = this.gesture_pointer.clone() {
+                        this.mouse_move(&event, window, cx);
+                    }
+                    cx.notify();
+                    true
+                });
+                if !more.unwrap_or(false) {
+                    break;
+                }
+            }
+        });
+        self.edge_pan = Some(task);
+    }
+
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.camera.to_world(event.position);
         let zoom = self.camera.zoom;
@@ -2546,6 +2631,8 @@ impl Canvas {
 
     /// Ends the live gesture and writes its result through to the store.
     fn finish_interaction(&mut self, p: World, window: &mut Window, cx: &mut Context<Self>) {
+        self.edge_pan = None;
+        self.gesture_pointer = None;
         match std::mem::replace(&mut self.interaction, Interaction::Idle) {
             Interaction::Idle | Interaction::Panning { .. } | Interaction::Marquee { .. } | Interaction::Steering { .. } => {}
             Interaction::DraggingNodes { origins, moved: true, .. } => {
@@ -2889,6 +2976,27 @@ fn is_url(text: &str) -> bool {
 /// the time that really passed, so a late frame does not slow it down.
 const GLIDE_FRAME: Duration = Duration::from_millis(16);
 
+/// How near the window's edge a held drag starts moving the camera.
+const EDGE_ZONE: f32 = 40.0;
+/// How fast the camera follows at the very edge and past it, in screen px per second.
+const EDGE_SPEED: f32 = 900.0;
+
+/// The camera's speed for a pointer held at `at`, per axis: zero outside
+/// EDGE_ZONE, then growing with the square of how deep into it, so the first
+/// pixels creep and the edge itself runs at EDGE_SPEED. Past the window's
+/// edge it stays at EDGE_SPEED.
+fn edge_velocity(at: Point<Pixels>, viewport: gpui::Size<Pixels>) -> Point<Pixels> {
+    let axis = |at: f32, size: f32| {
+        let depth = |into: f32| ((EDGE_ZONE - into) / EDGE_ZONE).clamp(0.0, 1.0).powi(2) * EDGE_SPEED;
+        let (near, far) = (depth(at), depth(size - at));
+        far - near
+    };
+    point(
+        px(axis(f32::from(at.x), f32::from(viewport.width))),
+        px(axis(f32::from(at.y), f32::from(viewport.height))),
+    )
+}
+
 struct Glide {
     flight: Flight,
     stepped: std::time::Instant,
@@ -3181,9 +3289,9 @@ impl Render for Canvas {
             .on_key_up(cx.listener(Self::key_up))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::hover_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::hover_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::hover_up))
             .on_scroll(cx.listener(Self::scroll))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(c.neutral_3))
             // A drag from Finder sends no plain mouse moves, so GPUI keeps the
@@ -3207,7 +3315,36 @@ impl Render for Canvas {
             }));
         root.interactivity().on_pinch(cx.listener(Self::pinch));
 
-        root.child(backdrop)
+        // While a gesture is live it hears the pointer wherever it goes: over
+        // the bars and past the window's edge, where macOS keeps sending a
+        // held button's moves and its release.
+        let this = cx.entity().downgrade();
+        let gesture = canvas(|_, _, _| {}, move |_, _, window, _| {
+            let moves = this.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble {
+                    moves.update(cx, |canvas, cx| {
+                        if !matches!(canvas.interaction, Interaction::Idle) {
+                            canvas.gesture_mouse_move(event, window, cx);
+                        }
+                    }).ok();
+                }
+            });
+            let ups = this.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble && matches!(event.button, MouseButton::Left | MouseButton::Middle) {
+                    ups.update(cx, |canvas, cx| {
+                        if !matches!(canvas.interaction, Interaction::Idle) {
+                            canvas.mouse_up(event, window, cx);
+                        }
+                    }).ok();
+                }
+            });
+        })
+        .absolute()
+        .size_0();
+
+        root.child(gesture).child(backdrop)
             .child(zoomed(
                 px(style::BASE_REM * camera.zoom),
                 // Labels go above the cards: one hidden behind an unrelated node

@@ -284,6 +284,51 @@ fn dragging_moves_every_selected_node_and_persists_on_release(cx: &mut TestAppCo
     assert_eq!(b.selected().len(), 2);
 }
 
+#[gpui::test]
+fn a_drag_keeps_going_past_the_window_s_edge_and_ends_there(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_mouse_move(at(150., 150.), None, NONE);
+    b.press(at(150., 150.), NONE, 1);
+    b.cx.simulate_mouse_move(at(-50., 130.), MouseButton::Left, NONE);
+    b.release(at(-50., 130.));
+    let rect = b.other.graph().unwrap().nodes[0].rect;
+    assert_eq!((rect.x, rect.y), (-100., 80.), "it followed the pointer out of the window and landed on release");
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.interaction, Interaction::Idle)));
+}
+
+#[gpui::test]
+fn a_drag_held_at_the_edge_moves_the_camera_and_carries_the_card(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let width = b.canvas.update_in(b.cx, |_, window, _| f32::from(window.viewport_size().width));
+    let edge = at(width - 2., 150.);
+    b.cx.simulate_mouse_move(at(150., 150.), None, NONE);
+    b.press(at(150., 150.), NONE, 1);
+    b.cx.simulate_mouse_move(edge, MouseButton::Left, NONE);
+    // The pressed card, wherever raising it put it in the list.
+    let held = |c: &Canvas| c.graph.nodes.iter().find(|n| c.selection.contains(&n.id)).unwrap().rect.x;
+    let before = b.canvas.read_with(b.cx, |c, _| (c.camera.offset.x, held(c)));
+    b.wait(300);
+    let after = b.canvas.read_with(b.cx, |c, _| (c.camera.offset.x, held(c)));
+    assert!(after.0 < before.0, "the canvas slid left: {before:?} {after:?}");
+    assert!(after.1 > before.1, "the card went on under the pointer: {before:?} {after:?}");
+    b.release(edge);
+    let settled = b.canvas.read_with(b.cx, |c, _| c.camera.offset.x);
+    b.wait(300);
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera.offset.x), settled, "the release stops the camera");
+}
+
+#[gpui::test]
+fn a_drag_away_from_the_edges_leaves_the_camera_alone(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_mouse_move(at(150., 150.), None, NONE);
+    b.press(at(150., 150.), NONE, 1);
+    b.cx.simulate_mouse_move(at(300., 200.), MouseButton::Left, NONE);
+    let before = b.canvas.read_with(b.cx, |c, _| c.camera.offset);
+    b.wait(300);
+    assert_eq!(b.canvas.read_with(b.cx, |c, _| c.camera.offset), before);
+    b.release(at(300., 200.));
+}
+
 fn two_notes_only(store: &Store) {
     two_notes(store);
 }
