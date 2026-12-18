@@ -17,7 +17,8 @@ use crate::kind;
 use crate::minimap::{self, Map};
 use crate::views;
 use crate::menus;
-use crate::node_view::{self, Chrome};
+use crate::bruma;
+use crate::node_view::{self, Chrome, Fresh};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
 use crate::bottom_bar::{self, Popovers};
@@ -619,9 +620,23 @@ impl Canvas {
 
     /// How strongly `id` glows as fresh, 0 when it is not.
     fn freshness(&self, id: &NodeId, cx: &App) -> f32 {
+        self.fresh_age(id, cx).and_then(|age| activity::glow(age, cx.reduce_motion())).unwrap_or(0.0)
+    }
+
+    /// How long ago Claude made or changed `id`, while that still shows.
+    fn fresh_age(&self, id: &NodeId, cx: &App) -> Option<Duration> {
         let now = cx.background_executor().now();
-        let glow = |at: &Instant| activity::glow(now.saturating_duration_since(*at), cx.reduce_motion());
-        self.fresh.get(id).and_then(glow).unwrap_or(0.0)
+        self.fresh.get(id).map(|at| now.saturating_duration_since(*at))
+    }
+
+    /// How `node` shows that Claude just made or changed it: a card under the
+    /// mist, anything else in a glow.
+    fn fresh_look(&self, node: &Node, cx: &App) -> Fresh {
+        if bruma::covers(&node.kind) {
+            let mist = self.fresh_age(&node.id, cx).and_then(|age| bruma::mist(age, cx.reduce_motion()));
+            return mist.map_or(Fresh::No, Fresh::Mist);
+        }
+        Some(self.freshness(&node.id, cx)).filter(|glow| *glow > 0.0).map_or(Fresh::No, Fresh::Glow)
     }
 
     fn load_activity(&mut self) {
@@ -2953,7 +2968,7 @@ impl Render for Canvas {
                 connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
                 dimmed: spotlight.as_ref().is_some_and(|s| !s.contains(&node.id)),
                 reading: self.thinking.reads(&node.id),
-                fresh: self.freshness(&node.id, cx),
+                fresh: self.fresh_look(node, cx),
                 detail,
                 missing: self.missing.contains(&node.id),
             };
@@ -2977,7 +2992,7 @@ impl Render for Canvas {
             let look = zen::Look { ring: self.page_ring(&editor.id, look.ring), ..look };
             // The card as the canvas draws it, laid on the sheet while it is near the card.
             let face = zen::shows_face(look.openness).then(|| {
-                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false, fresh: 0.0, detail: 1.0, missing: false };
+                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false, fresh: Fresh::No, detail: 1.0, missing: false };
                 let at = Bounds::new(point(px(0.), px(0.)), card.size);
                 node_view::render(node, at, chrome, None, &self.layouts[&node.id].1, cx)
             });

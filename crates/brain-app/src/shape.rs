@@ -157,7 +157,7 @@ pub fn render(node: &Node, form: Form, bounds: Bounds<Pixels>, chrome: &Chrome, 
                 .with_animation("reading", motion::pulse(), move |_, t| painted(form, fill_color, hue, lit, glow_opacity(true, 0.0, t), c))
                 .into_any_element()
         } else {
-            painted(form, fill_color, hue, lit, glow_opacity(false, chrome.fresh, 0.0), c).into_any_element()
+            painted(form, fill_color, hue, lit, glow_opacity(false, chrome.fresh.glow(), 0.0), c).into_any_element()
         };
         return placed.child(shape).child(text).into_any_element();
     }

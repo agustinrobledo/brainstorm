@@ -34,11 +34,14 @@ pub fn glow(age: Duration, still: bool) -> Option<f32> {
     }
 }
 
-/// How long a glow of that age keeps its strength: the time left to hold, or
-/// `None` while it fades and every frame differs.
+/// How long a mark of that age looks the same: the time left of a still
+/// mist, or `None` with motion, where the mist's colors drift and every frame
+/// differs.
 pub fn steady(age: Duration, still: bool) -> Option<Duration> {
-    let hold = if still { HOLD_STILL } else { HOLD };
-    hold.checked_sub(age).filter(|left| !left.is_zero())
+    if !still {
+        return None;
+    }
+    HOLD_STILL.checked_sub(age).filter(|left| !left.is_zero())
 }
 
 /// The list inside its popover: one row per change, which shows its nodes when pressed.
@@ -103,12 +106,11 @@ mod tests {
     }
 
     #[test]
-    fn a_glow_is_steady_until_its_hold_ends() {
+    fn a_mark_never_rests_with_motion_and_rests_until_it_ends_without() {
         let ms = Duration::from_millis;
-        assert_eq!(steady(ms(500), false), Some(ms(1500)));
-        assert_eq!(steady(ms(2000), false), None);
-        assert_eq!(steady(ms(2400), false), None);
+        assert_eq!([steady(ms(0), false), steady(ms(500), false), steady(ms(2400), false)], [None; 3]);
         assert_eq!(steady(ms(2400), true), Some(ms(600)));
+        assert_eq!(steady(ms(3000), true), None);
     }
 
     #[test]

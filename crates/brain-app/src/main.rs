@@ -24,6 +24,7 @@ mod minimap;
 mod arrange;
 mod ask_field;
 mod backdrop;
+mod bruma;
 mod node_view;
 mod selection_bar;
 mod shape;
