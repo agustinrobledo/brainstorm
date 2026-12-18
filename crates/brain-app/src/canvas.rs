@@ -238,6 +238,8 @@ pub struct Canvas {
     seen_activity: i64,
     /// Nodes Claude just made or changed, and when: each glows, then its mark is dropped.
     fresh: HashMap<NodeId, Instant>,
+    /// Fresh cards Claude made, not changed.
+    born: std::collections::HashSet<NodeId>,
     /// Repaints while anything is fresh.
     fresh_timer: Option<Task<()>>,
     /// The popover that is open.
@@ -374,6 +376,7 @@ impl Canvas {
             app_menu: None,
             history: History::default(),
             fresh: HashMap::new(),
+            born: Default::default(),
             fresh_timer: None,
             popover: None,
             activity_rows: Vec::new(),
@@ -606,6 +609,11 @@ impl Canvas {
     /// mist, anything else glows.
     fn mark_fresh(&mut self, ids: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
+        // Made just now, not changed: it fades in under the mist.
+        let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let born: Vec<NodeId> =
+            ids.iter().filter(|id| self.node(id).is_some_and(|n| seconds - n.created_at <= BORN_WITHIN)).cloned().collect();
+        self.born.extend(born);
         self.fresh.extend(ids.into_iter().map(|id| (id, now)));
         if self.fresh_timer.is_none() {
             self.fresh_timer = Some(cx.spawn_in(window, async move |this, cx| {
@@ -616,6 +624,7 @@ impl Canvas {
         }
     }
 
+
     /// Drops the marks whose glow is over and repaints the rest. Returns how
     /// long until the glow next changes, or `None` once nothing is fresh.
     fn fresh_step(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
@@ -623,6 +632,7 @@ impl Canvas {
         let still = cx.reduce_motion();
         let age = |at: &Instant| now.saturating_duration_since(*at);
         self.fresh.retain(|_, at| activity::glow(age(at), still).is_some());
+        self.born.retain(|id| self.fresh.contains_key(id));
         cx.notify();
         let wait = self.fresh.values().map(|at| activity::steady(age(at), still).unwrap_or(GLIDE_FRAME)).min();
         if wait.is_none() {
@@ -646,7 +656,16 @@ impl Canvas {
     /// mist, anything else in a glow.
     fn fresh_look(&self, node: &Node, cx: &App) -> Fresh {
         if bruma::covers(&node.kind) {
-            let mist = self.fresh_age(&node.id, cx).and_then(|age| bruma::mist(age, cx.reduce_motion()));
+            let born = self.born.contains(&node.id);
+            let mist = self.fresh_age(&node.id, cx).and_then(|age| bruma::mist(age, cx.reduce_motion(), born));
+            // Its own lights, the same from frame to frame.
+            let seed = {
+                use std::hash::{Hash as _, Hasher as _};
+                let mut hasher = std::hash::DefaultHasher::new();
+                node.id.hash(&mut hasher);
+                hasher.finish() as u32
+            };
+            let mist = mist.map(|m| bruma::Mist { seed, ..m });
             return mist.map_or(Fresh::No, Fresh::Mist);
         }
         Some(self.freshness(&node.id, cx)).filter(|glow| *glow > 0.0).map_or(Fresh::No, Fresh::Glow)
@@ -2975,6 +2994,10 @@ fn is_url(text: &str) -> bool {
 /// How often a glide steps: about 60 frames a second. Each step moves it by
 /// the time that really passed, so a late frame does not slow it down.
 const GLIDE_FRAME: Duration = Duration::from_millis(16);
+
+/// A node made this many seconds or less before it is marked fresh counts as
+/// new: Claude made it rather than changed it.
+const BORN_WITHIN: i64 = 5;
 
 /// How near the window's edge a held drag starts moving the camera.
 const EDGE_ZONE: f32 = 40.0;

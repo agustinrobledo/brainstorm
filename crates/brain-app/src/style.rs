@@ -580,6 +580,19 @@ pub fn oklch(l: f32, c: f32, h_deg: f32) -> Hsla {
     gpui::Rgba { r: encode(linear[0]), g: encode(linear[1]), b: encode(linear[2]), a: 1.0 }.into()
 }
 
+/// The OKLCH hue of `color`, in degrees: the inverse of `oklch` for the hue.
+pub fn oklch_hue(color: Hsla) -> f32 {
+    let rgb = gpui::Rgba::from(color);
+    let decode = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let (r, g, b) = (decode(rgb.r), decode(rgb.g), decode(rgb.b));
+    let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+    let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+    b.atan2(a).to_degrees()
+}
+
 /// The six hues a note or shape can be colored, in `brain_core::Hue` order.
 pub const STICKY_HUES: [f32; 6] = [99.0, 250.0, 300.0, 55.0, 355.0, 150.0];
 
