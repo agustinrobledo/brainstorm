@@ -3809,3 +3809,45 @@ fn fitting_keeps_content_clear_of_the_tool_rail(cx: &mut TestAppContext) {
     });
     assert!(left >= tool_rail::INSET, "{left} is under the rail");
 }
+
+#[gpui::test]
+fn the_inbox_count_moves_nothing_beside_it(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let trash = |b: &mut Bench| b.cx.debug_bounds("trash-button").expect("the trash button is drawn");
+    let empty = trash(&mut b);
+    to_inbox(&b, "First");
+    b.wait(450);
+    assert_eq!(trash(&mut b), empty, "one waiting item");
+    for i in 0..9 {
+        to_inbox(&b, &format!("More {i}"));
+    }
+    b.wait(450);
+    assert_eq!(trash(&mut b), empty, "ten waiting items");
+}
+
+#[gpui::test]
+fn the_ask_claude_button_keeps_its_size_through_its_states(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(two_notes(s)));
+    let (a, _) = ids.unwrap();
+    let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
+    b.click(at(150., 150.), NONE);
+    b.wait(300);
+    // Its box across, not its height: the button rises in as it appears.
+    let button = |b: &mut Bench| {
+        let bounds = b.cx.debug_bounds("ask-claude-button").expect("the Ask Claude button is drawn");
+        (bounds.origin.x, bounds.size.width)
+    };
+    let idle = button(&mut b);
+    for state in [
+        Thinking::Running { board: board.clone(), anchor: Rect { x: 0., y: 0., w: 10., h: 10. }, sources: vec![a.clone()], from: Vec::new(), label: String::new() },
+        Thinking::Organizing { board: board.clone() },
+    ] {
+        b.canvas.update(b.cx, |c, cx| {
+            c.thinking = state;
+            cx.notify();
+        });
+        b.wait(300);
+        assert_eq!(button(&mut b), idle, "the same box while Claude works");
+    }
+}
