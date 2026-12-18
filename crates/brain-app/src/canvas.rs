@@ -3077,7 +3077,7 @@ impl Render for Canvas {
         let spotlight = self.spotlight();
         let mut cards = Vec::with_capacity(visible.len());
         let mut handles = Vec::new();
-        let mut far_labels = Vec::new();
+        let mut far = Vec::new();
         let paged = self.paged_node().cloned();
         let editing = self.editing.take();
         let in_card = editing.as_ref().filter(|_| self.zen.is_closed());
@@ -3099,14 +3099,19 @@ impl Render for Canvas {
             };
             let editor = in_card.filter(|e| e.id == node.id);
             let in_group = || self.graph.nodes.iter().any(|g| g.kind == NodeKind::Group && g.id != node.id && g.frames(node));
-            if editor.is_none() && detail < 1.0 && (node.kind == NodeKind::Group || !in_group()) {
-                far_labels.extend(node_view::far_label(node, *bounds, 1.0 - detail, chrome.dimmed, &c));
+            if editor.is_none() && detail < 1.0 {
+                far.push(node_view::Far { node, bounds: *bounds, dimmed: chrome.dimmed, in_group: node.kind != NodeKind::Group && in_group() });
             }
             cards.push(node_view::render(node, *bounds, chrome, editor, layout, cx));
             if editor.is_none() && !connecting && self.shows_handles(&node.id) {
                 handles.push(node_view::handles(*bounds, &c));
             }
         }
+        // A title under a card must not cover another card. A group's frame
+        // holds cards, so it does not count.
+        let occupied: Vec<Bounds<Pixels>> =
+            visible.iter().filter(|(n, _)| n.kind != NodeKind::Group).map(|(_, b)| *b).collect();
+        let far_labels = node_view::far_marks(&far, &occupied, 1.0 - detail, window, cx);
         let now = cx.background_executor().now();
         let look = self.zen.look(now);
         // How much of the canvas the page covers: a discarded one lets go as it fades.

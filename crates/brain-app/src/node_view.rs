@@ -8,15 +8,15 @@ use crate::editor::Editor;
 use crate::interaction::{CONNECT_HANDLE_RADIUS, RESIZE_HANDLE};
 use crate::kind::{self, OpenTarget};
 use crate::style::{
-    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, ICON_PLAY, ICON_WARNING_CIRCLE, TextStyle, Typography as _, len,
+    self, Colors, ICON_ARROW_UP_RIGHT, ICON_CHECK, ICON_FILE, ICON_IMAGE, ICON_LINK, ICON_NOTE, ICON_PLAY, ICON_WARNING_CIRCLE, TextStyle, Typography as _, len,
     motion, space,
     text, weight,
 };
 use brain_core::{GROUP_HEADER, Node, NodeId, NodeKind, Shot, Source};
 use gpui::{
-    AnimationExt as _, AnyElement, BoxShadow, Bounds, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
+    AnimationExt as _, AnyElement, ObjectFit, BoxShadow, Bounds, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, StyledText, Styled as _, div, img, linear_color_stop, linear_gradient,
+    StatefulInteractiveElement as _, StyledText, StyledImage as _, Styled as _, div, img, linear_color_stop, linear_gradient,
     point, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_component::ActiveTheme as _;
@@ -74,37 +74,217 @@ pub fn detail(zoom: f32) -> f32 {
     ((zoom - FAR) / (NEAR - FAR)).clamp(0.0, 1.0)
 }
 
-/// Names narrower than this on screen are left out: there is no room to read them.
+/// Narrower than this on screen, a card's title does not go inside it but
+/// under it, where there is room to read it.
 const MIN_LABEL_ROOM: f32 = 40.;
+/// A title inside a card wraps to at most this many lines.
+const INSIDE_LINES: usize = 3;
+/// A title outside a card: at most this wide and this many lines.
+const BELOW_WIDTH: f32 = 140.;
+const BELOW_LINES: usize = 2;
+/// Squeezed to its card's width beside a neighbor's title, it may take more.
+const NARROW_LINES: usize = 4;
+/// The kind icon in a card with nothing else to show, as a share of the
+/// card's smaller side, between these sizes on screen. Smaller cards show none.
+const ICON_SHARE: f32 = 0.6;
+const ICON_MIN: f32 = 10.;
+const ICON_MAX: f32 = 24.;
 
-/// A node's title at a fixed screen size, for when the canvas is too far out
-/// to read the card itself. A group's name sits on a chip of the card surface
-/// so it reads over the cards it frames; a card outside any group shows its
-/// title small inside its block. Cards in a group show nothing: the group's
-/// name stands for them. `shown` fades it in as the cards' content fades out.
-/// Placed outside the zoomed layer, so it does not scale.
-pub fn far_label(node: &Node, bounds: Bounds<Pixels>, shown: f32, dimmed: bool, c: &Colors) -> Option<AnyElement> {
-    let group = node.kind == NodeKind::Group;
-    let inset = if group { space::XS } else { space::XXS };
-    let room = f32::from(bounds.size.width) - inset * 2.;
-    if shown <= 0.0 || node.title.trim().is_empty() || room < MIN_LABEL_ROOM {
-        return None;
+/// A node drawn too far out to read its card, for `far_marks`.
+pub struct Far<'a> {
+    pub node: &'a Node,
+    pub bounds: Bounds<Pixels>,
+    pub dimmed: bool,
+    /// Inside a group, whose name stands for it.
+    pub in_group: bool,
+}
+
+/// What stands for each node's content when the canvas is too far out to
+/// read the cards: a group's name on a chip over the cards it frames; a
+/// card's title wrapped inside its block, or under it when the block is too
+/// narrow and nothing is there; a kind icon for a card with no title and no
+/// picture. Cards in a group show nothing: the group's name stands for them.
+/// Pictures stay on the cards themselves (`far_face`). `shown` fades all of
+/// it in as the cards' content fades out. `occupied` is every card on screen,
+/// which a title under a card must not cover. Placed outside the zoomed
+/// layer, so it does not scale.
+pub fn far_marks(items: &[Far], occupied: &[Bounds<Pixels>], shown: f32, window: &gpui::Window, cx: &gpui::App) -> Vec<AnyElement> {
+    if shown <= 0.0 {
+        return Vec::new();
     }
-    let label = div()
-        .debug_selector(|| format!("far-label {}", node.title))
-        .absolute()
-        .left(bounds.origin.x + px(inset))
-        .top(bounds.origin.y + px(inset))
-        .max_w(px(room))
-        .truncate()
-        .text_color(c.neutral_10)
-        .opacity(shown * if dimmed { style::DIM_OPACITY } else { 1.0 });
-    let label = if group {
-        label.px(len(space::XXS)).rounded(len(style::RADII.xs)).bg(c.popup).text_style(text::M).font_weight(weight::MEDIUM)
-    } else {
-        label.max_h(bounds.size.height - px(inset * 2.)).text_style(text::XS).font_weight(weight::MEDIUM)
+    let c = style::colors(cx);
+    let mut taken: Vec<Bounds<Pixels>> = Vec::new();
+    let mut marks = Vec::new();
+    // Groups first: their names matter most and take their place before any
+    // card's title goes looking for room.
+    let groups = items.iter().filter(|f| f.node.kind == NodeKind::Group);
+    let cards = items.iter().filter(|f| f.node.kind != NodeKind::Group && !f.in_group);
+    for far in groups.chain(cards) {
+        let opacity = shown * if far.dimmed { style::DIM_OPACITY } else { 1.0 };
+        let title = far.node.title.trim();
+        let b = far.bounds;
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        let mark = div().absolute().opacity(opacity);
+        if far.node.kind == NodeKind::Group {
+            let room = w - space::XS * 2.;
+            if title.is_empty() || room < MIN_LABEL_ROOM {
+                continue;
+            }
+            let chip = mark
+                .debug_selector(|| format!("far-label {}", far.node.title))
+                .left(b.origin.x + px(space::XS))
+                .top(b.origin.y + px(space::XS))
+                .max_w(px(room))
+                .truncate()
+                .px(len(space::XS))
+                .py(len(space::XXS))
+                .rounded(len(style::RADII.s))
+                .bg(c.popup)
+                .shadow(style::shadow_card(&c))
+                .text_color(c.neutral_10)
+                .text_style(text::M)
+                .font_weight(weight::HEAVY)
+                .child(far.node.title.clone());
+            let width = (card_text::text_width(title, text::M, window, cx) * 1.05 + space::XS * 2.).min(room);
+            taken.push(Bounds::new(
+                point(b.origin.x + px(space::XS), b.origin.y + px(space::XS)),
+                gpui::size(px(width), px(text::M.line + space::XXS * 2.)),
+            ));
+            marks.push(chip.into_any_element());
+            continue;
+        }
+        let has_picture = far_picture(far.node);
+        let inset = space::XXS;
+        let inner = w - inset * 2.;
+        let lines_inside = (((h - inset * 2.) / text::XS.line).floor().max(0.0) as usize).min(INSIDE_LINES);
+        let fits_inside = inner >= MIN_LABEL_ROOM && lines_inside >= 1;
+        let width = if title.is_empty() { 0.0 } else { card_text::text_width(title, text::XS, window, cx) * 1.05 };
+        // A whole title reads better under the card than cut inside it.
+        let whole_inside = fits_inside && !card_text::wrap_title(title, inner, text::XS, weight::MEDIUM, lines_inside, window, cx).clamped;
+        if !title.is_empty() && !has_picture && !whole_inside {
+            // Outside the card, where it covers no other card and no name
+            // already placed: under it, then above it, each at full width and
+            // then narrower in more lines, so neighbors' titles share the room.
+            let narrow = (w + space::S).max(MIN_LABEL_ROOM);
+            let shapes = [(width.min(BELOW_WIDTH), BELOW_LINES), (width.min(narrow), NARROW_LINES)];
+            let spot = [true, false].into_iter().flat_map(|below| shapes.map(|shape| (below, shape))).find_map(|(below, (width, max_lines))| {
+                let wrapped = card_text::wrap_title(title, width, text::XS, weight::MEDIUM, max_lines, window, cx);
+                let height = text::XS.line * wrapped.lines.len() as f32;
+                let y = if below { b.origin.y + b.size.height + px(space::XXS) } else { b.origin.y - px(space::XXS + height) };
+                let spot = Bounds::new(point(b.origin.x + b.size.width / 2. - px(width / 2.), y), gpui::size(px(width), px(height)));
+                let clear = !taken.iter().chain(occupied.iter().filter(|o| **o != b)).any(|o| o.intersects(&spot));
+                clear.then_some((spot, wrapped))
+            });
+            if let Some((spot, wrapped)) = spot {
+                taken.push(spot);
+                marks.push(
+                    title_lines(mark, &wrapped)
+                        .debug_selector(|| format!("far-label {}", far.node.title))
+                        .left(spot.origin.x)
+                        .top(spot.origin.y)
+                        .w(spot.size.width)
+                        .text_center()
+                        // On the page, not on a card: the page's ink.
+                        .text_color(c.page_text)
+                        .into_any_element(),
+                );
+                continue;
+            }
+        }
+        if !title.is_empty() && fits_inside {
+            // Over a picture the title sits on a chip of the card surface at
+            // the bottom, so the picture keeps its top; alone it wraps from
+            // the top, cut where it runs out of lines.
+            let label = mark
+                .debug_selector(|| format!("far-label {}", far.node.title))
+                .left(b.origin.x + px(inset))
+                .max_w(px(inner))
+                .text_style(text::XS)
+                .font_weight(weight::MEDIUM)
+                .text_color(c.neutral_10);
+            let label = if has_picture {
+                label
+                    .bottom(window.viewport_size().height - b.origin.y - b.size.height + px(inset))
+                    .px(len(space::XXS))
+                    .rounded(len(style::RADII.xs))
+                    .bg(c.popup)
+                    // One line, so the chip leaves the picture showing.
+                    .truncate()
+            } else {
+                let wrapped = card_text::wrap_title(title, inner, text::XS, weight::MEDIUM, lines_inside, window, cx);
+                marks.push(title_lines(label.top(b.origin.y + px(inset)).w(px(inner)), &wrapped).into_any_element());
+                continue;
+            };
+            marks.push(label.child(far.node.title.clone()).into_any_element());
+            continue;
+        }
+        if has_picture {
+            continue;
+        }
+        let Some(path) = kind_icon(&far.node.kind) else { continue };
+        let side = (w.min(h) * ICON_SHARE).min(ICON_MAX);
+        if side < ICON_MIN {
+            continue;
+        }
+        marks.push(
+            mark.debug_selector(|| format!("far-icon {}", far.node.id.0))
+                .left(b.origin.x + b.size.width / 2. - px(side / 2.))
+                .top(b.origin.y + b.size.height / 2. - px(side / 2.))
+                .child(svg().path(path).size(px(side)).text_color(c.neutral_6))
+                .into_any_element(),
+        );
+    }
+    marks
+}
+
+/// A far title's lines, the last one ellipsized when the title runs on.
+fn title_lines(el: Div, title: &card_text::Title) -> Div {
+    let last = title.lines.len().saturating_sub(1);
+    el.text_style(text::XS).font_weight(weight::MEDIUM).children(title.lines.iter().enumerate().map(|(i, line)| {
+        div().whitespace_nowrap().when(title.clamped && i == last, |el| el.truncate()).child(line.text.clone())
+    }))
+}
+
+/// The icon that tells a card's kind when nothing else on it can.
+fn kind_icon(kind: &NodeKind) -> Option<&'static str> {
+    match kind {
+        NodeKind::Note => Some(ICON_NOTE),
+        NodeKind::Link { .. } => Some(ICON_LINK),
+        NodeKind::Image { .. } => Some(ICON_IMAGE),
+        NodeKind::File { .. } => Some(ICON_FILE),
+        NodeKind::Group | NodeKind::Shape { .. } => None,
+    }
+}
+
+/// Whether a card keeps a picture when the canvas is too far out to read it.
+pub fn far_picture(node: &Node) -> bool {
+    match &node.kind {
+        NodeKind::Note => node.cover.is_some(),
+        kind => matches!(kind::shot(kind), Some(Shot::Ready { .. })),
+    }
+}
+
+/// A card's picture as it stays when the canvas is too far out to read the
+/// card: the image over the whole card, a page's capture from its top, a
+/// file's thumbnail whole, a note's cover over its top. It lies under the
+/// content, which fades out over it.
+fn far_face(t: &Parts, c: &Colors) -> Option<Div> {
+    let face = div().absolute().top_0().left_0().size_full().overflow_hidden().rounded(len(style::RADII.card));
+    let picture = match &t.node.kind {
+        NodeKind::Note => {
+            let path = t.node.cover.clone()?;
+            img(path).w_full().h(len(t.layout.preview.min(t.node.rect.h))).object_fit(ObjectFit::Cover).into_any_element()
+        }
+        NodeKind::Image { shot: Shot::Ready { path, .. }, .. } => img(path.clone()).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+        NodeKind::Link { shot: Shot::Ready { path, aspect }, .. } => {
+            img(path.clone()).flex_none().w_full().h(len(t.node.rect.w / aspect)).into_any_element()
+        }
+        NodeKind::File { shot: Shot::Ready { path, .. }, .. } => {
+            return Some(face.p(len(space::S)).bg(c.neutral_3).child(img(path.clone()).size_full()));
+        }
+        _ => return None,
     };
-    Some(label.child(node.title.clone()).into_any_element())
+    Some(face.child(picture))
 }
 
 /// Renders a node into `bounds` (screen pixels). Must be placed inside a
@@ -165,6 +345,9 @@ pub fn render(
         .shadow(shadows.clone())
         // Clicks inside the editor belong to its inputs, not to the canvas gestures.
         .when(editor.is_some(), |el| el.occlude());
+    // Far out, the picture stays: it tells the card apart where its text
+    // cannot. The content fades in over it.
+    let card = card.when(detail < 1.0, |el| el.children(far_face(&t, &c)));
     if detail <= 0.0 {
         return glowing(card, &chrome, shadows, &c);
     }
@@ -235,11 +418,11 @@ const READING_GLOW_MIN: f32 = 0.15;
 const READING_GLOW_MAX: f32 = 0.6;
 const READING_GLOW_SPREAD: f32 = 3.0;
 
-/// A note's cover, edge to edge above its title and whole: the layout gave
-/// it the card's width at the picture's own shape.
+/// A note's cover, edge to edge above its title: the layout gave it the
+/// card's width at the picture's own shape, or a band of it for a tall one.
 fn cover_view(t: &Parts) -> Option<gpui::Img> {
     let path = t.node.cover.as_ref().filter(|_| t.layout.preview > 0.0)?;
-    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).rounded_t(len(style::RADII.card)))
+    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).object_fit(ObjectFit::Cover).rounded_t(len(style::RADII.card)))
 }
 
 /// A group: a see-through frame with its name in a header strip. No fill and

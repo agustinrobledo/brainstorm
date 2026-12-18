@@ -1115,7 +1115,14 @@ fn a_cover_adds_its_own_height_above_a_notes_text_and_goes_away_with_it(cx: &mut
     std::fs::write(&picked, png(200, 300)).unwrap();
     b.other.set_cover(&id, Some(&picked)).unwrap();
     b.wait(450);
-    assert_eq!(drawn_height(&mut b, &id), bare + width * 1.5, "edge to edge at its own shape");
+    let band = width / crate::card_text::COVER_ASPECT;
+    assert_eq!(drawn_height(&mut b, &id), bare + band, "a tall cover is a band, not its own shape");
+
+    let wide = b.other.dir().join("wide.png");
+    std::fs::write(&wide, png(400, 100)).unwrap();
+    b.other.set_cover(&id, Some(&wide)).unwrap();
+    b.wait(450);
+    assert_eq!(drawn_height(&mut b, &id), bare + width / 4.0, "a wide one keeps its own shape");
 
     b.other.set_cover(&id, None).unwrap();
     b.wait(450);
@@ -3550,6 +3557,61 @@ fn far_out_groups_and_loose_cards_show_their_titles_and_close_up_they_do_not(cx:
     zoom_to(&mut b, 1.0);
     assert!(b.cx.debug_bounds("far-label Research").is_none(), "close up the frame's own header shows it");
     assert!(b.cx.debug_bounds("far-label Loose").is_none());
+}
+
+#[gpui::test]
+fn far_out_a_title_wraps_inside_its_card_when_it_fits_whole(cx: &mut TestAppContext) {
+    let body = (1..=12).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n\n");
+    let mut b = open(cx, |s| {
+        s.create_note("Hamming on style", &body, Some((0., 0.))).unwrap();
+    });
+    zoom_to(&mut b, 0.3);
+    let card = b.canvas.read_with(b.cx, |c, _| c.camera.rect_to_screen(c.graph.nodes[0].rect));
+    let label = b.cx.debug_bounds("far-label Hamming on style").expect("the title shows far out");
+    let line = px(crate::style::text::XS.line);
+    assert!(label.size.height > line + px(0.5), "it wraps past one line: {label:?} {card:?}");
+    assert!(card.contains(&label.origin) && label.bottom() <= card.bottom(), "inside the card: {label:?} {card:?}");
+}
+
+#[gpui::test]
+fn far_out_a_title_that_would_be_cut_inside_goes_whole_under_its_card(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_note("The Art of Doing Science and Engineering", "", Some((0., 0.))).unwrap();
+    });
+    zoom_to(&mut b, 0.3);
+    let card = b.canvas.read_with(b.cx, |c, _| c.camera.rect_to_screen(c.graph.nodes[0].rect));
+    let label = b.cx.debug_bounds("far-label The Art of Doing Science and Engineering").expect("the title shows far out");
+    assert!(label.origin.y >= card.bottom(), "under the card: {label:?} {card:?}");
+    assert!(label.size.height > px(crate::style::text::XS.line + 0.5), "in two lines: {label:?}");
+}
+
+#[gpui::test]
+fn far_out_a_narrow_card_s_title_goes_under_it_or_above_when_a_card_is_under(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_note("Alone", "", Some((0., 0.))).unwrap();
+        s.create_note("Crowded", "", Some((2000., 0.))).unwrap();
+        s.create_note("Below it", "", Some((2000., 200.))).unwrap();
+    });
+    zoom_to(&mut b, 0.1);
+    let alone = b.canvas.read_with(b.cx, |c, _| c.camera.rect_to_screen(c.graph.nodes.iter().find(|n| n.title == "Alone").unwrap().rect));
+    let label = b.cx.debug_bounds("far-label Alone").expect("a card too narrow for its title shows it under it");
+    assert!(label.origin.y >= alone.origin.y + alone.size.height, "under the card: {label:?} {alone:?}");
+    let crowded = b.canvas.read_with(b.cx, |c, _| c.camera.rect_to_screen(c.graph.nodes.iter().find(|n| n.title == "Crowded").unwrap().rect));
+    let label = b.cx.debug_bounds("far-label Crowded").expect("with a card right under it the title goes above");
+    assert!(label.bottom() <= crowded.origin.y, "above the card: {label:?} {crowded:?}");
+}
+
+#[gpui::test]
+fn far_out_an_untitled_card_shows_its_kind(cx: &mut TestAppContext) {
+    let mut b = open(cx, |s| {
+        s.create_note("", "Only a body", Some((0., 0.))).unwrap();
+    });
+    let id = b.canvas.read_with(b.cx, |c, _| c.graph.nodes[0].id.clone());
+    let icon: &'static str = format!("far-icon {}", id.0).leak();
+    zoom_to(&mut b, 0.3);
+    assert!(b.cx.debug_bounds(icon).is_some(), "a note icon stands in for the missing title");
+    zoom_to(&mut b, 1.0);
+    assert!(b.cx.debug_bounds(icon).is_none(), "close up the card shows itself");
 }
 
 fn rect_of(b: &Bench, id: &NodeId) -> Rect {
