@@ -13,6 +13,7 @@ cp "target/$PROFILE/brain-app" "$APP/Contents/MacOS/Brainstorm"
 cp "target/$PROFILE/brain-mcp" "$APP/Contents/MacOS/brain-mcp"
 mkdir -p "$APP/Contents/Resources/fonts"
 find crates/brain-app/assets/fonts \( -name '*.otf' -o -name '*.ttf' \) -exec cp {} "$APP/Contents/Resources/fonts/" \;
+cp crates/brain-app/assets/fonts/OFL.txt "$APP/Contents/Resources/fonts/"
 cp crates/brain-app/assets/icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # 12.0 is the floor gpui compiles its Metal shaders for.
 cat > "$APP/Contents/Info.plist" <<PLIST

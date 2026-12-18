@@ -108,7 +108,7 @@ pub fn render(
         .top(bounds.origin.y)
         .w(bounds.size.width)
         .h(bounds.size.height)
-        .rounded(len(style::RADII.m))
+        .rounded(len(style::RADII.card))
         .text_style(text::S)
         .text_color(c.neutral_10)
         .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY));
@@ -120,15 +120,15 @@ pub fn render(
         return glowing(frame, &chrome, Vec::new(), &c);
     }
 
-    let mut shadows = style::shadow_m(&c);
+    let mut shadows = style::shadow_card(&c);
     if lit {
-        shadows.insert(0, style::ring(c.color_1));
+        shadows.extend(style::selection_rings(&c));
     }
     let card = placed
         .flex()
         .flex_col()
         .overflow_hidden()
-        .bg(c.popup)
+        .bg(if is_sticky(node) { style::sticky(&node.id, &c) } else { c.popup })
         .shadow(shadows.clone())
         // Clicks inside the editor belong to its inputs, not to the canvas gestures.
         .when(editor.is_some(), |el| el.occlude());
@@ -155,6 +155,11 @@ pub fn render(
         }
     };
     glowing(card.child(content), &chrome, shadows, &c)
+}
+
+/// A note with only a title: it is drawn as a pastel sticky.
+fn is_sticky(node: &Node) -> bool {
+    node.kind == NodeKind::Note && node.body.trim().is_empty() && node.cover.is_none()
 }
 
 /// Claude is reading this card: a glow in the selection color pulses around
@@ -194,14 +199,16 @@ const READING_GLOW_SPREAD: f32 = 3.0;
 /// it the card's width at the picture's own shape.
 fn cover_view(t: &Parts) -> Option<gpui::Img> {
     let path = t.node.cover.as_ref().filter(|_| t.layout.preview > 0.0)?;
-    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).rounded_t(len(style::RADII.m)))
+    Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).rounded_t(len(style::RADII.card)))
 }
 
 /// A group: a see-through frame with its name in a header strip. No fill and
 /// no elevation, so the cards it holds stay the surfaces. The selection ring
 /// is the frame's own edge, because a shadow would fill the frame.
-/// How strong a group's edge is next to the connections' ink.
-const GROUP_EDGE: f32 = 0.45;
+/// How strong a group's dashed edge is next to the accent.
+const GROUP_EDGE: f32 = 0.35;
+/// How strong the accent tints a group's title pill over the card surface.
+const GROUP_TITLE_TINT: f32 = 0.16;
 
 fn group_frame(placed: Div, lit: bool, detail: f32, t: &Parts, c: &Colors) -> Div {
     let header = div().h(len(GROUP_HEADER)).flex().items_center().when(detail < 1.0, |el| el.opacity(detail));
@@ -212,15 +219,21 @@ fn group_frame(placed: Div, lit: bool, detail: f32, t: &Parts, c: &Colors) -> Di
             t.layout.title.style,
             t.layout.title.weight,
         )),
-        None => header
-            .px(len(space::M))
-            .text_color(c.ink)
-            .child(title_view(&t.layout.title, t.node, c).flex_1().min_w_0()),
+        // The pill's padding comes out of the header's, so the text stays where the layout wrapped it.
+        None => header.px(len(space::M - space::XS)).child(
+            div()
+                .min_w_0()
+                .px(len(space::XS))
+                .rounded_full()
+                .bg(c.popup.blend(c.color_1.opacity(GROUP_TITLE_TINT)))
+                .text_color(c.color_1)
+                .child(title_view(&t.layout.title, t.node, c).min_w_0()),
+        ),
     };
     let frame = if lit {
         placed.border_2().border_color(c.color_1)
     } else {
-        placed.border_1().border_color(c.ink.opacity(GROUP_EDGE))
+        placed.border_2().border_dashed().border_color(c.color_1.opacity(GROUP_EDGE))
     };
     frame.child(header)
 }
@@ -415,18 +428,18 @@ fn marker_view(
     }
 }
 
-/// The theme's Checkbox control, sized to a line of body text: neutral-3 box
-/// (neutral-4 on hover), radius XS; checked fills with color-1 and shows the
-/// mark at 70% in neutral-1.
+/// A round checkbox sized to a line of body text: a 2px neutral-5 outline
+/// (neutral-6 on hover); checked fills with color-1 and shows the mark at 70%
+/// in the color on it.
 pub fn checkbox(id: impl Into<ElementId>, checked: bool, c: &Colors) -> gpui::Stateful<Div> {
-    let hover = c.neutral_4;
+    let hover = c.neutral_6;
     div()
         .id(id)
         .size(len(CHECKBOX))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(len(style::RADII.xs))
+        .rounded_full()
         .cursor_pointer()
         // A press on the box must not select or drag the card.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -436,7 +449,7 @@ pub fn checkbox(id: impl Into<ElementId>, checked: bool, c: &Colors) -> gpui::St
                     svg().path(ICON_CHECK).size(len(CHECKBOX * 0.7)).text_color(c.on_color_1),
                 )
             } else {
-                el.bg(c.neutral_3).hover(move |el| el.bg(hover))
+                el.border_2().border_color(c.neutral_5).hover(move |el| el.border_color(hover))
             }
         })
 }
@@ -471,7 +484,7 @@ fn highlights(line: &Line, c: &Colors) -> Vec<(Range<usize>, HighlightStyle)> {
 /// The picture area of a card, before its content. Rounded like the card:
 /// GPUI clips children to the card's rectangle, not its corners.
 fn frame(c: &Colors) -> Div {
-    div().w_full().overflow_hidden().rounded_t(len(style::RADII.m)).bg(c.neutral_3)
+    div().w_full().overflow_hidden().rounded_t(len(style::RADII.card)).bg(c.neutral_3)
 }
 
 /// A frame holding a short status instead of a picture.
@@ -567,7 +580,7 @@ fn link_preview(url: &str, shot: &Shot, t: &Parts, c: &Colors) -> Option<Div> {
             let height = len(t.node.rect.w / aspect);
             let video = matches!(Source::of(url), Source::YouTube { .. });
             frame
-                .child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(style::RADII.m)))
+                .child(img(path.clone()).flex_none().w_full().h(height).rounded_t(len(style::RADII.card)))
                 .when(video, |el| el.child(play_badge(height, c)))
         }
         Shot::Pending | Shot::Capturing => message(frame, c).child("Capturing page…"),
@@ -580,11 +593,11 @@ fn link_preview(url: &str, shot: &Shot, t: &Parts, c: &Colors) -> Option<Div> {
 
 fn image_view(shot: &Shot, captioned: bool, t: &Parts, c: &Colors, cx: &mut Context<Canvas>) -> Div {
     // With no caption under it the picture also takes the card's bottom corners.
-    let bottom = len(if captioned { 0.0 } else { style::RADII.m });
+    let bottom = len(if captioned { 0.0 } else { style::RADII.card });
     let frame = frame(c).flex_none().h(len(t.layout.preview)).rounded_b(bottom);
     match shot {
         Shot::Ready { path, .. } => frame.child(
-            img(path.clone()).size_full().rounded_t(len(style::RADII.m)).rounded_b(bottom),
+            img(path.clone()).size_full().rounded_t(len(style::RADII.card)).rounded_b(bottom),
         ),
         Shot::Pending | Shot::Capturing | Shot::NoPicture => message(frame, c).child("Downloading image…"),
         Shot::Failed { error } => {

@@ -15,18 +15,19 @@ pub const CONTROL_HEIGHT: f32 = space::XXS * 2. + text::S.line;
 /// A toolbar group: XXS padding around one control.
 pub const GROUP_HEIGHT: f32 = space::XXS * 2. + CONTROL_HEIGHT;
 
-/// Toolbar group: neutral-1 surface, radius S, XXS padding and gap.
+/// Toolbar group: neutral-1 pill that floats like a card, XXS padding and gap.
 pub fn group(c: &Colors) -> Div {
     div()
         .flex()
         .items_stretch()
         .gap(len(space::XXS))
         .p(len(space::XXS))
-        .rounded(len(style::RADII.s))
+        .rounded_full()
         .bg(c.neutral_1)
+        .shadow(style::shadow_card(c))
 }
 
-/// Toolbar control: XXS/XS padding, radius S, Body S medium, neutral-3 on
+/// Toolbar control: XXS/XS padding, a pill, Body S medium, neutral-3 on
 /// hover, moved down by the press distance while pressed. The press never
 /// reaches the canvas.
 pub fn control(
@@ -54,7 +55,7 @@ pub fn pressable(
         .gap(len(space::XS))
         .px(len(space::XS))
         .py(len(space::XXS))
-        .rounded(len(style::RADII.s))
+        .rounded_full()
         .text_style(text::S)
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_10)

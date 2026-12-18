@@ -28,16 +28,17 @@ pub mod space {
     pub const L: f32 = 31.0;
 }
 
-/// Corner radii: XS for tags and chips, S for controls, M for cards and
-/// popovers.
+/// Corner radii: XS for tags and chips, S for controls, M for popovers, card
+/// for canvas cards. Pills use `rounded_full()`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Radii {
     pub xs: f32,
     pub s: f32,
     pub m: f32,
+    pub card: f32,
 }
 
-pub const RADII: Radii = Radii { xs: 4.0, s: 7.0, m: 11.0 };
+pub const RADII: Radii = Radii { xs: 4.0, s: 7.0, m: 11.0, card: 22.0 };
 
 /// The theme's motion: `animation` in GUI.md.
 pub mod motion {
@@ -159,6 +160,8 @@ pub struct Colors {
     pub ink: Hsla,
     /// The backdrop pattern's marks (dots, grid lines).
     pub grain: Hsla,
+    /// Whether this is the dark mode's palette.
+    pub dark: bool,
 }
 
 pub fn transparent(color: Hsla) -> Hsla {
@@ -284,6 +287,7 @@ fn dark(accent: Accent) -> Colors {
         canvas: neutral_1,
         ink: hex(0x7e848a),
         grain: hex(0x393e43),
+        dark: true,
     }
 }
 
@@ -308,6 +312,7 @@ fn light(accent: Accent) -> Colors {
         canvas: hex(0xffffff),
         ink: hex(0x6e737a),
         grain: hex(0xe5e7eb),
+        dark: false,
     }
 }
 
@@ -334,6 +339,49 @@ pub fn shadow_m(c: &Colors) -> Vec<BoxShadow> {
     vec![layer(2., 6., 0x0d as f32 / 255.), layer(8., 24., 0x13 as f32 / 255.)]
 }
 
+/// The 1px edge of a card, pill or toolbar group.
+pub fn ring_hairline(c: &Colors) -> BoxShadow {
+    let color = if c.dark { hex(0xffffff).opacity(0.09) } else { c.neutral_10.opacity(0.06) };
+    BoxShadow { color, offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false }
+}
+
+/// A canvas card's elevation: a hairline ring and a soft lift.
+pub fn shadow_card(c: &Colors) -> Vec<BoxShadow> {
+    let layer = |y: f32, blur: f32, spread: f32, color: Hsla| BoxShadow {
+        color,
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    if c.dark {
+        vec![ring_hairline(c), layer(14., 32., -10., hex(0x000000).opacity(0.5))]
+    } else {
+        vec![
+            ring_hairline(c),
+            layer(1., 2., 0., c.shadow.opacity(0.06)),
+            layer(14., 32., -10., c.shadow.opacity(0.16)),
+        ]
+    }
+}
+
+/// A selected card's mark: a canvas-colored gap, then the accent outside it.
+/// Shadows paint in order, so the wider accent ring comes first and the gap
+/// over it.
+pub fn selection_rings(c: &Colors) -> [BoxShadow; 2] {
+    let ring = |color: Hsla, spread: f32| BoxShadow {
+        color,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    [ring(c.color_1, SELECTION_OUTER), ring(c.canvas, SELECTION_GAP)]
+}
+
+const SELECTION_GAP: f32 = 3.0;
+const SELECTION_OUTER: f32 = 6.0;
+
 /// The selection/focus ring, drawn as a zero-blur shadow so it never shifts layout.
 pub fn ring(color: Hsla) -> BoxShadow {
     BoxShadow {
@@ -346,8 +394,8 @@ pub fn ring(color: Hsla) -> BoxShadow {
 }
 
 /// The body/display/data family. Falls back to the platform sans when the
-/// Timeless Grotesk files have not been added (the stack's `sans-serif`).
-const FAMILY: &str = "Timeless Grotesk";
+/// Allo files have not been added (the stack's `sans-serif`).
+const FAMILY: &str = "Allo";
 const FALLBACK_FAMILY: &str = ".SystemUIFont";
 
 /// Registers the theme's fonts and points gpui-component's theme (inputs,
@@ -503,7 +551,7 @@ fn apply(cx: &mut App) {
 /// Loads every .otf/.ttf in the first font folder found: the app bundle's
 /// `Resources/fonts`, then the `fonts` folder beside the exe that the Windows
 /// install has, then this crate's `assets/fonts` for dev builds.
-/// Returns whether Timeless Grotesk is now available.
+/// Returns whether Allo is now available.
 fn load_fonts(cx: &mut App) -> bool {
     let exe_dir = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
     let bundled = exe_dir.as_ref().and_then(|dir| Some(dir.parent()?.join("Resources/fonts")));
@@ -521,7 +569,7 @@ fn load_fonts(cx: &mut App) -> bool {
         .filter_map(|p| std::fs::read(p).ok().map(Cow::Owned))
         .collect();
     if fonts.is_empty() {
-        eprintln!("brain: no Timeless Grotesk files in {}; using the system font", dir.display());
+        eprintln!("brain: no Allo files in {}; using the system font", dir.display());
         return false;
     }
     if let Err(e) = cx.text_system().add_fonts(fonts) {
@@ -570,7 +618,44 @@ pub const ICON_WARNING_CIRCLE: &str = "icons/warning-circle.svg";
 pub const ICON_PLAY: &str = "icons/play.svg";
 /// Digits of one width, so a count does not shift its neighbors as it changes.
 pub fn tabular() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".to_owned(), 1)]))
+    gpui::FontFeatures(std::sync::Arc::new(vec![("ss01".to_owned(), 1), ("tnum".to_owned(), 1)]))
+}
+
+/// Allo's single-story a. Text is shaped with it wherever it is drawn or
+/// measured, so wrapping agrees with what is painted.
+pub fn features() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("ss01".to_owned(), 1)]))
+}
+
+/// OKLCH to sRGB, clamped into gamut. `h_deg` is the hue in degrees.
+pub fn oklch(l: f32, c: f32, h_deg: f32) -> Hsla {
+    let h = h_deg.to_radians();
+    let (a, b) = (c * h.cos(), c * h.sin());
+    let l_ = l + 0.396338 * a + 0.215804 * b;
+    let m_ = l - 0.105561 * a - 0.063854 * b;
+    let s_ = l - 0.089484 * a - 1.291486 * b;
+    let (l3, m3, s3) = (l_.powi(3), m_.powi(3), s_.powi(3));
+    let linear = [
+        4.076742 * l3 - 3.307712 * m3 + 0.230970 * s3,
+        -1.268438 * l3 + 2.609757 * m3 - 0.341319 * s3,
+        -0.004196 * l3 - 0.703419 * m3 + 1.707615 * s3,
+    ];
+    let encode = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+    };
+    gpui::Rgba { r: encode(linear[0]), g: encode(linear[1]), b: encode(linear[2]), a: 1.0 }.into()
+}
+
+const STICKY_HUES: [f32; 6] = [95.0, 250.0, 300.0, 55.0, 355.0, 150.0];
+
+/// The pastel fill of a title-only note: one of `STICKY_HUES`, fixed by the
+/// node's id so it stays the same across runs.
+pub fn sticky(id: &brain_core::NodeId, c: &Colors) -> Hsla {
+    // FNV-1a: std's hashers are seeded per process.
+    let hash = id.0.bytes().fold(0xcbf29ce484222325_u64, |h, byte| (h ^ u64::from(byte)).wrapping_mul(0x100000001b3));
+    let hue = STICKY_HUES[(hash % STICKY_HUES.len() as u64) as usize];
+    if c.dark { oklch(0.32, 0.055, hue) } else { oklch(0.93, 0.06, hue) }
 }
 
 pub const ICON_TRAY: &str = "icons/tray.svg";
@@ -658,6 +743,29 @@ mod tests {
         assert_eq!(light(Some(42)), (hex(0x007aff), hex(0xffffff)), "unknown values fall back to blue");
         let dark = colors_for(ThemeMode::Dark, Backdrop::DEFAULT, Accent::from_preference(Some(6)));
         assert_eq!(dark.color_1, hex(0xff375f));
+    }
+
+    #[test]
+    fn oklch_converts_to_srgb() {
+        let red = oklch(0.6279554, 0.2576833, 29.233_885).to_rgb();
+        let close = |got: f32, want: f32| (got - want).abs() <= 1.0 / 255.0;
+        assert!(close(red.r, 1.0) && close(red.g, 0.0) && close(red.b, 0.0), "red: {red:?}");
+        let white = oklch(1.0, 0.0, 0.0).to_rgb();
+        assert!(close(white.r, 1.0) && close(white.g, 1.0) && close(white.b, 1.0), "white: {white:?}");
+        let black = oklch(0.0, 0.0, 0.0).to_rgb();
+        assert!(close(black.r, 0.0) && close(black.g, 0.0) && close(black.b, 0.0), "black: {black:?}");
+    }
+
+    #[test]
+    fn a_sticky_keeps_its_color_per_id_and_ids_can_differ() {
+        let c = colors_for(ThemeMode::Light, Backdrop::DEFAULT, Accent::from_preference(None));
+        let id = |s: &str| brain_core::NodeId(s.to_owned());
+        assert_eq!(sticky(&id("a"), &c), sticky(&id("a"), &c));
+        let distinct: std::collections::HashSet<u32> =
+            (0..40).map(|i| sticky(&id(&format!("node-{i}")), &c).h.to_bits()).collect();
+        assert!(distinct.len() > 1, "forty ids all drew one hue");
+        let dark = colors_for(ThemeMode::Dark, Backdrop::DEFAULT, Accent::from_preference(None));
+        assert!(sticky(&id("a"), &dark).l < sticky(&id("a"), &c).l);
     }
 
     #[test]

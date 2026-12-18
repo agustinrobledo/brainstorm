@@ -1,8 +1,7 @@
 # Fonts
 
-The SecondBrain theme uses **Timeless Grotesk** (weights 400, 500, 600) for all text.
-The files are not checked in: Timeless delivers them by email from https://timeless.co/type.
+The SecondBrain theme uses **Allo** by Josh Puckett (weights 400, 500, 600) for all text.
+Allo is licensed under the SIL Open Font License 1.1 (`OFL.txt`), which allows bundling it with the app.
 
-Put the `.otf` or `.ttf` files in this folder, keeping their license file next to them.
-Dev builds load them from here and `scripts/bundle.sh` copies them into the app bundle.
+Dev builds load the `.otf` files from this folder and `scripts/bundle.sh` copies them into the app bundle.
 Without them the app uses the system sans-serif font.
