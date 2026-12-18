@@ -315,7 +315,11 @@ pub fn render(
         .rounded(len(style::RADII.card))
         .text_style(text::S)
         .text_color(c.neutral_10)
-        .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY));
+        .when(chrome.dimmed, |el| el.opacity(style::DIM_OPACITY))
+        // A card Claude just made fades in, already under its mist.
+        .when_some(chrome.mist().map(|m| m.appear).filter(|a| *a < 1.0), |el, appear| {
+            el.opacity(appear * if chrome.dimmed { style::DIM_OPACITY } else { 1.0 })
+        });
     let t = Parts { node, editor, layout, hide_title: chrome.hide_title, mark_fades: chrome.mist().is_some_and(|m| !m.still) };
     // An open editor always shows; anything else follows the zoom.
     let detail = if editor.is_some() { 1.0 } else { chrome.detail };
