@@ -858,7 +858,11 @@ impl Canvas {
                 Some(node) => {
                     editor.adopt_foreign(node, window, cx);
                     let titles = self.link_targets(&editor.id);
-                    editor.body.update(cx, |body, _| body.set_link_targets(titles));
+                    let pictures = self.board_pictures(&editor.id);
+                    editor.body.update(cx, |body, _| {
+                        body.set_link_targets(titles);
+                        body.set_board_pictures(pictures);
+                    });
                     self.editing = Some(editor);
                 }
                 // Deleted by another process while open: nothing left to edit.
@@ -1149,7 +1153,11 @@ impl Canvas {
         let field = if node.title.is_empty() || !has_body { Field::Title } else { Field::Body };
         let editor = Editor::new(node, window, cx);
         let titles = self.link_targets(id);
-        editor.body.update(cx, |body, _| body.set_link_targets(titles));
+        let pictures = self.board_pictures(id);
+        editor.body.update(cx, |body, _| {
+            body.set_link_targets(titles);
+            body.set_board_pictures(pictures);
+        });
         self.edit_session += 1;
         self.selected_edge = None;
         editor.focus(field, window, cx);
@@ -1187,6 +1195,25 @@ impl Canvas {
             }
         }
         titles
+    }
+
+    /// The pictures on the board a cover can be picked from, newest first:
+    /// its images and the other notes' covers, each once.
+    fn board_pictures(&self, id: &NodeId) -> Vec<std::path::PathBuf> {
+        let mut nodes: Vec<&brain_core::Node> = self.graph.nodes.iter().filter(|n| &n.id != id).collect();
+        nodes.sort_by_key(|n| std::cmp::Reverse(n.updated_at));
+        let mut pictures: Vec<std::path::PathBuf> = Vec::new();
+        for node in nodes {
+            let picture = match &node.kind {
+                NodeKind::Image { shot: Shot::Ready { path, .. }, .. } => Some(path.clone()),
+                NodeKind::Note => node.cover.clone(),
+                _ => None,
+            };
+            if let Some(picture) = picture.filter(|path| !pictures.contains(path)) {
+                pictures.push(picture);
+            }
+        }
+        pictures
     }
 
     /// Runs `then` on this view once `delay` has passed, unless the task is dropped first.
@@ -1484,7 +1511,7 @@ impl Canvas {
         }
         let openness = self.zen.openness(now);
         let sheet = zen::sheet(self.camera.rect_to_screen(node.rect), viewport, openness);
-        let inset = point(px(space::L + crate::block_editor::TITLE_INSET), px(space::L));
+        let inset = point(px(space::L + crate::block_editor::TITLE_INSET), px(crate::block_editor::TITLE_TOP_BARE));
         let page = trip::Spot {
             origin: sheet.origin + inset,
             size: crate::block_editor::PAGE_TITLE.0.size,

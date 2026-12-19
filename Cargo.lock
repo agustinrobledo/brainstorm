@@ -636,6 +636,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "markdown",
+ "png",
  "raw-window-handle",
  "serde",
  "serde_json",
