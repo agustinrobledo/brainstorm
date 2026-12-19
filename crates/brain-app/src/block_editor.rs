@@ -5,7 +5,7 @@
 //! something between blocks before the focused input sees them.
 
 use crate::blocks::{Block, BlockId, Caret, Command, Doc, Kind, Place, Row, SlashItem, Turn, link_matches, link_start, slash_matches};
-use crate::card_text::{self, CHECKBOX, CODE_PAD, Marker};
+use crate::card_text::{self, CHECKBOX, CODE_PAD, COVER_ASPECT, Marker};
 use crate::node_view;
 use crate::toolbar::{Highlight, MENU_PADDING, MENU_WIDTH, menu_heading, menu_row, menu_surface, on_row};
 use crate::style::{
@@ -44,11 +44,35 @@ pub const PAGE_TITLE: (TextStyle, FontWeight) = (text::L, weight::HEAVY);
 /// sheet's edges: the scroll clips at its padding box, not inside it. The left
 /// keeps room for the grips, so the text starts PAGE_PAD from the edge.
 const PAGE_PAD: f32 = space::L;
-/// The tallest a cover stands at the top of a page. A taller one is cropped
-/// about its center to a strip of this height.
-const PAGE_COVER_MAX_HEIGHT: f32 = 320.0;
 /// How strong "Add cover" shows until the page's head is pointed at.
 const COVER_ADD_REST: f32 = 0.5;
+/// "Add cover" and the buttons on a cover: round pills a line of small text tall.
+const PILL_H: f32 = text::XS.line + space::XXS;
+const PILL_PAD: f32 = space::XS;
+/// How far "Add cover" sits in from the page's top and left edges. Its
+/// background bleeds left by its padding, so its icon lines up with the
+/// title's text; it sits as far down as in.
+const COVER_ADD_INSET: f32 = PAGE_PAD + TITLE_INSET - PILL_PAD;
+/// The page's corner radius: concentric with "Add cover" in its corner, the
+/// inset plus the pill's own radius. Zen draws the sheet with it.
+pub const PAGE_RADIUS: f32 = COVER_ADD_INSET + PILL_H / 2.0;
+/// Where a bare page's title starts, from the sheet's top: under the row
+/// "Add cover" sits on.
+pub const TITLE_TOP_BARE: f32 = COVER_ADD_INSET + PILL_H + space::XS;
+/// The bar of buttons on a cover, round around its round pills.
+const COVER_BAR_PAD: f32 = space::XXS;
+/// The bar sits in the page's top-right corner, concentric with it.
+const COVER_BAR_INSET: f32 = PAGE_RADIUS - (PILL_H / 2.0 + COVER_BAR_PAD);
+/// The tray's pictures: three to a row, each the cover's own shape, so a tile
+/// shows the crop the cover will have.
+const TRAY_COLUMNS: usize = 3;
+const TILE_W: f32 = 126.0;
+const TILE_H: f32 = TILE_W / COVER_ASPECT;
+const TRAY_PAD: f32 = space::XS;
+/// Concentric with its tiles: their radius plus the padding around them.
+const TRAY_RADIUS: f32 = style::RADII.s + TRAY_PAD;
+/// The most of the board's pictures the tray offers.
+const TRAY_BOARD_MAX: usize = 8;
 /// The tallest a picture stands in a page. A portrait one, like a book cover,
 /// narrows to keep its shape.
 const PAGE_IMAGE_MAX_HEIGHT: f32 = 400.0;
@@ -229,10 +253,65 @@ pub struct BlockEditor {
     title: Option<Entity<InputState>>,
     /// Where the block being dragged would land.
     drop: Option<Place>,
-    /// The note's cover and its width over height, shown above the title.
-    cover: Option<(PathBuf, f32)>,
+    /// The note's cover, shown above the title.
+    cover: Option<PathBuf>,
     /// Pixel sizes of the body's pictures, read once from their files.
     picture_sizes: RefCell<HashMap<String, Option<(f32, f32)>>>,
+    /// The pictures on the note's board, newest first: what the cover tray offers first.
+    board_pictures: Vec<PathBuf>,
+    /// The cover tray, while it is open.
+    tray: Option<CoverTray>,
+}
+
+/// "Add cover" or "Change" opened it: the strip opens at the top of the page
+/// and the tray under it offers pictures to try there before one is picked.
+struct CoverTray {
+    /// The board's pictures, then the theme's colors.
+    choices: Vec<PathBuf>,
+    /// How many of `choices`, from the start, are the board's.
+    board: usize,
+    /// The choice shown in the strip: pointed at, or walked to with the arrows.
+    highlighted: Option<usize>,
+}
+
+impl CoverTray {
+    /// Each section starts a row of its own: the row and column of choice `ix`.
+    fn cell(&self, ix: usize) -> (usize, usize) {
+        let board_rows = self.board.div_ceil(TRAY_COLUMNS);
+        if ix < self.board {
+            (ix / TRAY_COLUMNS, ix % TRAY_COLUMNS)
+        } else {
+            let ix = ix - self.board;
+            (board_rows + ix / TRAY_COLUMNS, ix % TRAY_COLUMNS)
+        }
+    }
+
+    /// The choice at `row`, at `column` or the last one before it in a short row.
+    fn at(&self, row: usize, column: usize) -> Option<usize> {
+        let in_row: Vec<usize> = (0..self.choices.len()).filter(|&ix| self.cell(ix).0 == row).collect();
+        in_row.get(column.min(in_row.len().checked_sub(1)?)).copied()
+    }
+
+    /// The arrows walk the grid; the first press lights the first choice.
+    fn walk(&mut self, dx: isize, dy: isize) {
+        if self.choices.is_empty() {
+            return;
+        }
+        let Some(ix) = self.highlighted else {
+            self.highlighted = Some(0);
+            return;
+        };
+        if dy == 0 {
+            let last = self.choices.len() as isize - 1;
+            self.highlighted = Some((ix as isize + dx).clamp(0, last) as usize);
+            return;
+        }
+        let (row, column) = self.cell(ix);
+        let Some(row) = row.checked_add_signed(dy) else { return };
+        if let Some(to) = self.at(row, column) {
+            self.highlighted = Some(to);
+        }
+    }
 }
 
 impl EventEmitter<BlockEditorEvent> for BlockEditor {}
@@ -257,6 +336,8 @@ impl BlockEditor {
             drop: None,
             picture_sizes: RefCell::default(),
             cover: None,
+            board_pictures: Vec::new(),
+            tray: None,
         };
         this.reconcile(None, window, cx);
         this
@@ -282,10 +363,10 @@ impl BlockEditor {
 
     /// Shows `cover` above the title, or none.
     pub fn set_cover(&mut self, cover: Option<&Path>, cx: &mut Context<Self>) {
-        if self.cover.as_ref().map(|(path, _)| path.as_path()) == cover {
+        if self.cover.as_deref() == cover {
             return;
         }
-        self.cover = cover.map(|path| (path.to_owned(), brain_core::image_aspect(path).unwrap_or(1.0)));
+        self.cover = cover.map(Path::to_path_buf);
         cx.notify();
     }
 
@@ -300,7 +381,14 @@ impl BlockEditor {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(ImageSource::File(path)) = pictures(&paths).into_iter().next() else { return };
-            this.update(cx, |_, cx| cx.emit(BlockEditorEvent::SetCover(Some(path)))).ok();
+            this.update(cx, |this, cx| {
+                if this.tray.is_some() {
+                    this.close_tray(Some(path), cx);
+                } else {
+                    cx.emit(BlockEditorEvent::SetCover(Some(path)));
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -319,10 +407,11 @@ impl BlockEditor {
             .id(id)
             .flex()
             .items_center()
+            .flex_none()
             .gap(len(space::XXS))
-            .px(len(space::XS))
-            .h(len(text::XS.line + space::XXS))
-            .rounded(len(style::RADII.xs))
+            .px(len(PILL_PAD))
+            .h(len(PILL_H))
+            .rounded_full()
             .text_style(text::XS)
             .text_color(c.neutral_8)
             .cursor_pointer()
@@ -335,71 +424,224 @@ impl BlockEditor {
             .child(label)
     }
 
-    /// The top of a page: the cover edge to edge, or a way to add one in the
-    /// padding above the title, then the title. The way to add one is always
-    /// there, quiet until the head is pointed at, so it can be found.
+    /// The top of a page: the cover edge to edge, or "Add cover" on a row of
+    /// its own above the title. That way in is always there, quiet until the
+    /// head is pointed at, so it can be found. While the tray is open the strip
+    /// shows what is pointed at, the cover so far, or room for one.
     fn page_head(&self, title: Div, c: &Colors, cx: &mut Context<Self>) -> Div {
         let head = div().flex_none().relative().flex().flex_col().group("page-head");
-        let Some((path, aspect)) = self.cover.clone() else {
-            let add = self
-                .cover_button("cover-add", style::ICON_IMAGE, "Add cover", c, cx, |this, window, cx| {
-                    this.prompt_for_cover(window, cx)
+        // The scroll's bounds are last frame's: its width is the sheet's.
+        let width = f32::from(self.scroll.bounds().size.width);
+        if let Some(tray) = &self.tray {
+            let shown = tray.highlighted.map(|ix| tray.choices[ix].clone()).or_else(|| self.cover.clone());
+            let empty = shown.is_none();
+            let strip = (width > 0.0).then(|| {
+                self.cover_strip(shown, width, c).when(empty, |el| {
+                    el.flex().items_center().justify_center().text_style(text::XS).text_color(c.neutral_7).child("Pick a cover")
                 })
-                .hover(|el| el.bg(c.neutral_3));
-            let shelf = div()
-                .absolute()
-                .left(len(GUTTER))
-                .top(len(-PAGE_PAD))
-                .h(len(PAGE_PAD))
+            });
+            return head.children(strip).child(self.tray_view(tray, width, c, cx)).child(title);
+        }
+        let Some(path) = self.cover.clone() else {
+            let add = self
+                .cover_button("cover-add", style::ICON_IMAGE, "Add cover", c, cx, |this, _, cx| this.open_tray(cx))
+                .hover(|el| el.bg(c.neutral_3))
+                .debug_selector(|| "cover-add".into());
+            let row = div()
+                .flex_none()
                 .flex()
-                .items_center()
+                .h(len(PILL_H))
+                .mt(len(COVER_ADD_INSET - PAGE_PAD))
+                .ml(len(COVER_ADD_INSET - (PAGE_PAD - GUTTER)))
+                .mb(len(space::XS))
                 .opacity(COVER_ADD_REST)
                 .group_hover("page-head", |el| el.opacity(1.))
                 .child(add);
-            return head.child(shelf).child(title);
+            return head.child(row).child(title);
         };
-        // The scroll's bounds are last frame's: its width is the sheet's.
-        let width = f32::from(self.scroll.bounds().size.width);
-        let height = (width / aspect).min(PAGE_COVER_MAX_HEIGHT);
         if width <= 0.0 {
             return head.child(title);
         }
-        // One floating bar on the cover's corner, its buttons plain on it.
+        // One floating bar in the page's top-right corner, its buttons plain on it.
         let plain = |el: gpui::Stateful<Div>| el.hover(|el| el.bg(c.neutral_3));
         let controls = div()
             .absolute()
-            .right(len(space::S))
-            .bottom(len(space::S))
+            .top(len(COVER_BAR_INSET))
+            .right(len(COVER_BAR_INSET))
             .flex()
             .gap(len(space::XXS))
-            .p(len(space::XXS))
-            .rounded(len(style::RADII.s))
+            .p(len(COVER_BAR_PAD))
+            .rounded_full()
             .bg(c.popup)
             .shadow(style::shadow_m(c))
             .opacity(0.)
             .group_hover("page-cover", |el| el.opacity(1.))
-            .child(plain(self.cover_button("cover-change", style::ICON_PENCIL_SIMPLE, "Change", c, cx, |this, window, cx| {
-                this.prompt_for_cover(window, cx)
-            })))
+            .child(plain(self.cover_button("cover-change", style::ICON_PENCIL_SIMPLE, "Change", c, cx, |this, _, cx| {
+                this.open_tray(cx)
+            }))
+            .debug_selector(|| "cover-change".into()))
             .child(plain(self.cover_button("cover-remove", style::ICON_TRASH, "Remove", c, cx, |_, _, cx| {
                 cx.emit(BlockEditorEvent::SetCover(None))
             })));
-        let strip = div()
-            .group("page-cover")
+        let strip = self.cover_strip(Some(path), width, c).group("page-cover").child(controls);
+        head.child(strip).child(title)
+    }
+
+    /// The strip at the top of the page, edge to edge and of COVER_ASPECT,
+    /// showing `picture` cropped about its center, never boxed in grey bars.
+    /// While the tray is open it already has that shape, so trying a picture
+    /// shows the crop it will keep and the tray under it never jumps.
+    fn cover_strip(&self, picture: Option<PathBuf>, width: f32, c: &Colors) -> Div {
+        div()
             .relative()
             .flex_none()
             .mt(len(-PAGE_PAD))
             .ml(len(-(PAGE_PAD - GUTTER)))
             .mb(len(space::M))
             .w(px(width))
-            .h(px(height))
+            .h(px(width / COVER_ASPECT))
+            // GPUI clips to rectangles: the strip carries the page's top corners itself.
+            .rounded_t(len(PAGE_RADIUS))
             .bg(c.neutral_3)
-            // Edge to edge: at its own shape when it fits, and a picture taller
-            // than the strip allows is cropped about its center, never boxed
-            // in grey bars.
-            .child(img(path).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover))
-            .child(controls);
-        head.child(strip).child(title)
+            .debug_selector(|| "cover-strip".into())
+            .children(picture.map(|path| {
+                img(path).absolute().top_0().left_0().size_full().rounded_t(len(PAGE_RADIUS)).object_fit(ObjectFit::Cover)
+            }))
+    }
+
+    /// The tray under the open strip: the board's pictures, the theme's colors,
+    /// and a way to bring one from disk. Its tiles line up with the title.
+    fn tray_view(&self, tray: &CoverTray, width: f32, c: &Colors, cx: &mut Context<Self>) -> Div {
+        let tile = |ix: usize, path: &PathBuf, cx: &mut Context<Self>| {
+            let lit = tray.highlighted == Some(ix);
+            let path = path.clone();
+            let shadows = if lit {
+                // A gap in the tray's own color, then the accent.
+                let ring = |color, spread: f32| gpui::BoxShadow {
+                    color,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(spread),
+                    inset: false,
+                };
+                vec![ring(c.color_1, 4.0), ring(c.popup, 2.0)]
+            } else {
+                vec![style::ring_hairline(c)]
+            };
+            div()
+                .id(("cover-tile", ix))
+                .debug_selector(move || format!("cover-tile {ix}"))
+                .flex_none()
+                .w(len(TILE_W))
+                .h(len(TILE_H))
+                .rounded(len(style::RADII.s))
+                .bg(c.neutral_3)
+                .shadow(shadows)
+                .cursor_pointer()
+                .relative()
+                .overflow_hidden()
+                // Out of the flow, so the picture takes the tile's size and never its own.
+                .child(img(path.clone()).absolute().top_0().left_0().size_full().rounded(len(style::RADII.s)).object_fit(ObjectFit::Cover))
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Some(tray) = &mut this.tray
+                        && tray.highlighted != Some(ix)
+                    {
+                        tray.highlighted = Some(ix);
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.close_tray(Some(path.clone()), cx)))
+        };
+        let heading = |label: &'static str| {
+            div().pb(len(space::XXS)).text_style(text::XS).font_weight(weight::MEDIUM).text_color(c.neutral_7).child(label)
+        };
+        let grid = |tiles: Vec<gpui::Stateful<Div>>| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(len(space::XXS))
+                .w(len(TRAY_COLUMNS as f32 * TILE_W + (TRAY_COLUMNS - 1) as f32 * space::XXS))
+                .children(tiles)
+        };
+        let (board, colors) = tray.choices.split_at(tray.board);
+        let board: Vec<_> = board.iter().enumerate().map(|(ix, path)| tile(ix, path, cx)).collect();
+        let colors: Vec<_> = colors.iter().enumerate().map(|(ix, path)| tile(tray.board + ix, path, cx)).collect();
+        let upload = self
+            .cover_button("cover-upload", style::ICON_PLUS, "Upload…", c, cx, |this, window, cx| this.prompt_for_cover(window, cx))
+            .hover(|el| el.bg(c.neutral_3));
+        let foot = div()
+            .mt(len(space::XS))
+            .pt(len(space::XS))
+            .border_t_1()
+            .border_color(c.neutral_10.opacity(style::HAIRLINE))
+            .flex()
+            .items_center()
+            .gap(len(space::XS))
+            .child(upload)
+            .child(div().text_style(text::XS).text_color(c.neutral_7).child("or paste or drop one"));
+        let surface = div()
+            .id("cover-tray")
+            .debug_selector(|| "cover-tray".into())
+            .occlude()
+            .flex()
+            .flex_col()
+            .p(len(TRAY_PAD))
+            .rounded(len(TRAY_RADIUS))
+            .bg(c.popup)
+            .shadow({
+                let mut shadows = style::shadow_m(c);
+                shadows.insert(0, style::ring_hairline(c));
+                shadows
+            })
+            // A press on the tray must not reach the canvas or take the keyboard from the page.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_tray(None, cx)))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if let Some(tray) = &mut this.tray
+                    && !*hovered
+                {
+                    tray.highlighted = None;
+                    cx.notify();
+                }
+            }))
+            .when(!board.is_empty(), |el| el.child(heading("From this board")).child(grid(board).mb(len(space::S))))
+            .child(heading("Colors"))
+            .child(grid(colors))
+            .child(foot);
+        // Under the strip, its tiles' left edge on the title's text.
+        div()
+            .absolute()
+            .top(px(width / COVER_ASPECT - PAGE_PAD + space::XS))
+            .left(len(GUTTER + TITLE_INSET - TRAY_PAD))
+            .child(deferred(anchored().child(surface)).with_priority(1))
+    }
+
+    /// Opens the tray, with the cover so far lit when it is one on offer.
+    fn open_tray(&mut self, cx: &mut Context<Self>) {
+        let c = style::colors(cx);
+        let mut choices: Vec<PathBuf> = self.board_pictures.iter().take(TRAY_BOARD_MAX).cloned().collect();
+        let board = choices.len();
+        choices.extend(crate::cover_colors::covers(&c));
+        self.tray = Some(CoverTray { choices, board, highlighted: None });
+        cx.notify();
+    }
+
+    /// Closes the tray. `pick` becomes the cover; with none the cover stays as it was.
+    fn close_tray(&mut self, pick: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.tray.take().is_none() {
+            return;
+        }
+        if let Some(path) = pick {
+            cx.emit(BlockEditorEvent::SetCover(Some(path)));
+        }
+        cx.notify();
+    }
+
+    pub fn set_board_pictures(&mut self, pictures: Vec<PathBuf>) {
+        self.board_pictures = pictures;
     }
 
     pub fn set_link_targets(&mut self, titles: Vec<String>) {
@@ -468,6 +710,10 @@ impl BlockEditor {
             return;
         }
         cx.stop_propagation();
+        // With the tray open, a pasted picture is the cover.
+        if self.tray.is_some() {
+            return self.close_tray(images.into_iter().next().and_then(picture_file), cx);
+        }
         cx.emit(BlockEditorEvent::AddImages { after, images });
     }
 
@@ -478,6 +724,10 @@ impl BlockEditor {
         let images = pictures(files.paths());
         if images.is_empty() {
             return;
+        }
+        // With the tray open, a dropped picture is the cover.
+        if self.tray.is_some() {
+            return self.close_tray(images.into_iter().next().and_then(picture_file), cx);
         }
         let at = window.mouse_position();
         let rows = self.doc.blocks.iter().enumerate();
@@ -706,6 +956,11 @@ impl BlockEditor {
         if action.secondary {
             return;
         }
+        if let Some(tray) = &self.tray {
+            let pick = tray.highlighted.map(|ix| tray.choices[ix].clone());
+            self.close_tray(pick, cx);
+            return cx.stop_propagation();
+        }
         if let Some(title) = self.focused_title(window, cx) {
             self.split_title(&title, window, cx);
             return cx.stop_propagation();
@@ -761,6 +1016,10 @@ impl BlockEditor {
     }
 
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tray.is_some() {
+            self.close_tray(None, cx);
+            return cx.stop_propagation();
+        }
         if let Some(Menu { block, trigger, .. }) = self.menu(window, cx) {
             self.popup = Popup::Dismissed { block, trigger };
             cx.notify();
@@ -771,6 +1030,11 @@ impl BlockEditor {
     /// Up and Down drive the menu while it is open; otherwise they cross to
     /// the neighboring block from the first or last visual row, keeping the column.
     fn vertical(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tray) = &mut self.tray {
+            tray.walk(0, if down { 1 } else { -1 });
+            cx.notify();
+            return cx.stop_propagation();
+        }
         if let Some(Menu { block, trigger, highlighted, choices }) = self.menu(window, cx) {
             let highlighted = if down {
                 (highlighted + 1).min(choices.len() - 1)
@@ -831,6 +1095,11 @@ impl BlockEditor {
 
     /// Left at the start of a block and Right at its end cross to the neighbor.
     fn horizontal(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tray) = &mut self.tray {
+            tray.walk(if right { 1 } else { -1 }, 0);
+            cx.notify();
+            return cx.stop_propagation();
+        }
         if let Some(title) = self.focused_title(window, cx) {
             let state = title.read(cx);
             if right && state.selected_range() == (state.value().len()..state.value().len()) {
@@ -925,10 +1194,14 @@ impl BlockEditor {
         self.scroll.bounds_for_item(self.item(ix)).expect("the row was drawn")
     }
 
-    /// The window rectangle of the title's row.
+    /// The window rectangle of a bare page's title row: the page's head, less
+    /// the row "Add cover" sits on above it.
     #[cfg(test)]
     pub fn title_bounds(&self) -> gpui::Bounds<Pixels> {
-        self.scroll.bounds_for_item(0).expect("the title was drawn")
+        assert!(self.cover.is_none() && self.tray.is_none(), "a bare page");
+        let head = self.scroll.bounds_for_item(0).expect("the title was drawn");
+        let above = px(TITLE_TOP_BARE - PAGE_PAD);
+        gpui::Bounds::new(head.origin + point(px(0.), above), gpui::size(head.size.width, head.size.height - above))
     }
 
     #[cfg(test)]
@@ -954,6 +1227,18 @@ impl BlockEditor {
     #[cfg(test)]
     pub fn menu_bounds(&self) -> gpui::Bounds<Pixels> {
         self.menu_scroll.bounds()
+    }
+
+    /// The page's scroll: its bounds are the sheet's.
+    #[cfg(test)]
+    pub fn page_bounds(&self) -> gpui::Bounds<Pixels> {
+        self.scroll.bounds()
+    }
+
+    /// The cover tray's lit choice, while it is open.
+    #[cfg(test)]
+    pub fn tray_highlighted(&self) -> Option<usize> {
+        self.tray.as_ref().and_then(|tray| tray.highlighted)
     }
 
     /// Six dots in the row's gutter, shown while the row is hovered. Dragging
@@ -1361,6 +1646,26 @@ fn pictures(paths: &[PathBuf]) -> Vec<ImageSource> {
         .filter(|path| crate::canvas::image_extension(&path.to_string_lossy()).is_some())
         .map(|path| ImageSource::File(path.clone()))
         .collect()
+}
+
+/// A picture as a file a cover can be read from: a pasted one is written to
+/// the temp folder first, as the store copies covers from a path.
+fn picture_file(picture: ImageSource) -> Option<PathBuf> {
+    match picture {
+        ImageSource::File(path) => Some(path),
+        ImageSource::Bytes { bytes, ext } => {
+            let dir = std::env::temp_dir().join("brainstorm-covers");
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+            let path = dir.join(format!("pasted-{stamp}.{ext}"));
+            match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
+                Ok(()) => Some(path),
+                Err(e) => {
+                    eprintln!("brain: pasting a cover: {e}");
+                    None
+                }
+            }
+        }
+    }
 }
 
 /// Makes each `[[Title]]` in the input one atomic piece that shows its title.
