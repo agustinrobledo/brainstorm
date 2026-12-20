@@ -626,11 +626,11 @@ fn the_slash_menu_filters_as_you_type_and_enter_picks(cx: &mut TestAppContext) {
 fn clicking_a_slash_menu_row_picks_it_and_typing_continues_in_the_block(cx: &mut TestAppContext) {
     let mut b = new_note_body(cx);
     b.cx.simulate_input("/");
-    // The page's rows start at (601, 114): the title is 35 tall, then 5 apart
+    // The page's rows start at (601, 140): the title is 35 tall, then 5 apart
     // the first block's row, 43 with the 21 that keeps it off the title. The
     // menu hangs 5 below that, inside 5 of padding: the "Basic" heading (27)
     // over the first row (42), 5 apart from the second, "Heading 1".
-    b.click(at(646., 302.), NONE);
+    b.click(at(646., 328.), NONE);
     b.cx.simulate_input("Big");
     b.cx.simulate_keystrokes("escape");
     assert_eq!(stored_body(&b), "# Big");
@@ -641,7 +641,7 @@ fn clicking_a_task_s_box_in_the_editor_checks_it(cx: &mut TestAppContext) {
     let mut b = new_note_body(cx);
     b.cx.simulate_input("[] milk");
     // The box sits past the 21-wide grip gutter, under the title row.
-    b.click(at(625., 178.), NONE);
+    b.click(at(625., 204.), NONE);
     b.cx.simulate_keystrokes("escape");
     assert_eq!(stored_body(&b), "- [x] milk");
 }
@@ -1122,11 +1122,105 @@ fn a_cover_adds_its_own_height_above_a_notes_text_and_goes_away_with_it(cx: &mut
     std::fs::write(&wide, png(400, 100)).unwrap();
     b.other.set_cover(&id, Some(&wide)).unwrap();
     b.wait(450);
-    assert_eq!(drawn_height(&mut b, &id), bare + width / 4.0, "a wide one keeps its own shape");
+    assert_eq!(drawn_height(&mut b, &id), bare + band, "a wide one is the same band: one shape everywhere");
 
     b.other.set_cover(&id, None).unwrap();
     b.wait(450);
     assert_eq!(drawn_height(&mut b, &id), bare);
+}
+
+/// A note open as a page on a board that holds a 200×100 picture.
+fn edit_note_beside_a_picture(cx: &mut TestAppContext) -> (Bench<'_>, NodeId) {
+    let mut id = None;
+    let mut b = open(cx, |s| {
+        s.create_image(&png(200, 100), "png", Some((600., 100.))).unwrap();
+        id = Some(s.create_note("Trip", "", Some((100., 100.))).unwrap().id);
+    });
+    b.click(at(150., 150.), NONE);
+    b.cx.simulate_keystrokes("enter");
+    b.settle(OPEN);
+    (b, id.unwrap())
+}
+
+fn tray_highlight(b: &mut Bench) -> Option<usize> {
+    b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).tray_highlighted())
+}
+
+#[gpui::test]
+fn add_cover_sits_in_the_pages_corner_with_its_icon_on_the_title(cx: &mut TestAppContext) {
+    let (mut b, _) = edit_note_beside_a_picture(cx);
+    b.wait(50);
+    let add = b.cx.debug_bounds("cover-add").expect("Add cover is drawn");
+    let page = b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).page_bounds());
+    let left = add.left() - page.left();
+    let top = add.top() - page.top();
+    assert!((left - top).abs() < px(0.5), "as far in from the top as from the left: {left:?} {top:?}");
+    let radius = f32::from(left) + f32::from(add.size.height) / 2.0;
+    assert!((radius - crate::block_editor::PAGE_RADIUS).abs() < 0.5, "concentric with the page's corner");
+}
+
+#[gpui::test]
+fn the_cover_tray_tries_a_picture_in_the_strip_and_a_click_keeps_it(cx: &mut TestAppContext) {
+    let (mut b, id) = edit_note_beside_a_picture(cx);
+    b.wait(50);
+    let add = b.cx.debug_bounds("cover-add").unwrap();
+    b.click(add.center(), NONE);
+    b.wait(50);
+    let shape = |r: Bounds<Pixels>| f32::from(r.size.width) / f32::from(r.size.height);
+    let open = b.cx.debug_bounds("cover-strip").expect("the strip opens before anything is picked");
+    assert!((shape(open) - crate::card_text::COVER_ASPECT).abs() < 0.01, "already the cover's shape");
+    let tile = b.cx.debug_bounds("cover-tile 0").expect("the board's picture is offered first");
+    b.cx.simulate_mouse_move(tile.center(), None, NONE);
+    assert_eq!(tray_highlight(&mut b), Some(0), "pointing at a picture tries it in the strip");
+    assert!(b.other.node(&id).unwrap().unwrap().cover.is_none(), "trying is not keeping");
+    b.click(tile.center(), NONE);
+    b.wait(50);
+    assert!(b.cx.debug_bounds("cover-tray").is_none(), "picking closes the tray");
+    let cover = b.other.node(&id).unwrap().unwrap().cover.expect("the picture is the cover");
+    assert_eq!(std::fs::read(cover).unwrap(), png(200, 100));
+    b.wait(50);
+    let kept = b.cx.debug_bounds("cover-strip").expect("the cover is drawn");
+    assert_eq!(kept.size, open.size, "a 2:1 picture keeps the strip's shape, cropped like its card");
+}
+
+#[gpui::test]
+fn escape_closes_the_cover_tray_and_leaves_the_note_bare(cx: &mut TestAppContext) {
+    let (mut b, id) = edit_note_beside_a_picture(cx);
+    b.wait(50);
+    let add = b.cx.debug_bounds("cover-add").unwrap();
+    b.click(add.center(), NONE);
+    b.wait(50);
+    // One key at a time, as a hand presses them.
+    for key in ["right", "right"] {
+        b.cx.simulate_keystrokes(key);
+        b.wait(16);
+    }
+    assert_eq!(tray_highlight(&mut b), Some(1), "the arrows walk the tray");
+    b.cx.simulate_keystrokes("escape");
+    assert!(b.cx.debug_bounds("cover-tray").is_none());
+    assert!(b.cx.debug_bounds("cover-strip").is_none(), "no strip without a cover");
+    assert!(b.canvas.read_with(b.cx, |c, _| c.editing.is_some()), "escape closed only the tray");
+    assert!(b.other.node(&id).unwrap().unwrap().cover.is_none());
+}
+
+#[gpui::test]
+fn enter_in_the_cover_tray_keeps_a_color(cx: &mut TestAppContext) {
+    let (mut b, id) = edit_note_beside_a_picture(cx);
+    b.wait(50);
+    let add = b.cx.debug_bounds("cover-add").unwrap();
+    b.click(add.center(), NONE);
+    b.wait(50);
+    // The board's one picture, then down to the colors' row.
+    for key in ["right", "down"] {
+        b.cx.simulate_keystrokes(key);
+        b.wait(16);
+    }
+    assert_eq!(tray_highlight(&mut b), Some(1), "down from the board's row lands on the colors");
+    b.cx.simulate_keystrokes("enter");
+    b.wait(50);
+    let cover = b.other.node(&id).unwrap().unwrap().cover.expect("the color is the cover");
+    let aspect = brain_core::image_aspect(&cover).unwrap();
+    assert!((aspect - crate::cover_colors::ASPECT).abs() < 0.01);
 }
 
 #[gpui::test]
@@ -1517,9 +1611,11 @@ fn title_bounds(b: &mut Bench) -> Bounds<Pixels> {
 }
 
 /// Where the title row sits in the open page of the 1920 by 1080 test window:
-/// 45 em of text and the page's padding, centered, under the top bar.
+/// 45 em of text and the page's padding, centered, under the top bar, and
+/// under the row "Add cover" sits on (26 more: 22 tall, 10 above the title,
+/// 6 into the page's padding).
 fn page_title() -> Bounds<Pixels> {
-    Bounds::new(at(601., 114.), size(px(691.), px(35.)))
+    Bounds::new(at(601., 140.), size(px(691.), px(35.)))
 }
 
 #[gpui::test]
@@ -1648,7 +1744,7 @@ fn the_page_s_text_is_full_size_whatever_the_zoom(cx: &mut TestAppContext) {
     b.settle(OPEN);
     assert_eq!(title_bounds(&mut b), page_title(), "a title line is 35 tall, not the card's 13");
     let row = b.canvas.read_with(b.cx, |c, cx| c.editing.as_ref().unwrap().body.read(cx).row_bounds(0));
-    assert_eq!(row, Bounds::new(at(601., 154.), size(px(691.), px(43.))));
+    assert_eq!(row, Bounds::new(at(601., 180.), size(px(691.), px(43.))));
 }
 
 #[gpui::test]

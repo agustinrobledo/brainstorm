@@ -8,6 +8,7 @@ mod blocks;
 mod boards;
 mod bottom_bar;
 mod card_text;
+mod cover_colors;
 mod camera;
 mod canvas;
 mod capture;

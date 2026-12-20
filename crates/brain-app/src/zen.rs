@@ -11,7 +11,7 @@
 //!         the card's own face on it, so the hand-off shows no seam
 //!   0.25  ring gone (RING_FADE)
 //!   0.50  the card's face gone; content starts fading in (CONTENT_FROM)
-//!   1.00  the page: radius M, backdrop at BACKDROP
+//!   1.00  the page: PAGE_RADIUS, backdrop at BACKDROP
 //!
 //! A page closed on a blank note (a stray double-click) is about to be thrown
 //! away, so it does not go home. It stays where it is, with no ring at any
@@ -216,8 +216,10 @@ pub fn render(
     if ring > 0.0 {
         shadows.insert(0, style::ring(c.color_1.opacity(ring)));
     }
-    // The card's radius scales with the camera; the page's does not.
-    let corner = style::RADII.m * zoom + (style::RADII.m - style::RADII.m * zoom) * openness;
+    // The card's radius scales with the camera; the page's does not. The
+    // page's is concentric with what sits in its corners (`PAGE_RADIUS`).
+    let card = style::RADII.card * zoom;
+    let corner = card + (crate::block_editor::PAGE_RADIUS - card) * openness;
     let sheet = div()
         .absolute()
         .left(sheet.origin.x)
