@@ -1,6 +1,7 @@
 //! The window's title bar, drawn by the app in place of the native one: the
 //! traffic lights, a separator and the board switcher on the left and,
-//! centered, a field-like trigger for the jump palette. Everything in it
+//! centered, a field-like trigger for the jump palette. The trays (`trays`)
+//! end it on the right. Everything in it
 //! shares the traffic lights' center line. On Windows the app menu's button
 //! and the switcher start the bar and gpui-component's window buttons end it.
 //! It overlays the canvas so canvas coordinates stay window coordinates.
@@ -9,6 +10,7 @@ use crate::app_menu;
 use crate::canvas::Canvas;
 use crate::style::{self, Colors, ICON_MAGNIFYING_GLASS, Typography as _, len, space, text, weight};
 use crate::toolbar::{CONTROL_HEIGHT, icon};
+use crate::trays;
 use gpui::{
     Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
     Styled as _, div, point, prelude::FluentBuilder as _, px, transparent_black,
@@ -56,7 +58,7 @@ fn window_buttons_width() -> f32 {
     3. * f32::from(gpui_component::TITLE_BAR_HEIGHT)
 }
 
-pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoElement {
+pub fn render(canvas: &Canvas, window_width: Pixels, cx: &mut gpui::Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
     // An I-beam, and the press itself focuses the palette's input, which
     // opens in this same field: no pressed-button shift.
@@ -102,9 +104,8 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
     // No edge or fill of its own: cards pass under it, and its controls have fills.
     let title_bar = TitleBar::new().h(len(HEIGHT)).border_b_0().bg(transparent_black());
     let title_bar = if cfg!(target_os = "macos") {
-        // The padding replaces the room gpui-component keeps for the traffic
-        // lights, mirrored on the right.
-        title_bar.pl(px(SEPARATOR_LEFT)).pr(px(SEPARATOR_LEFT))
+        // The padding replaces the room gpui-component keeps for the traffic lights.
+        title_bar.pl(px(SEPARATOR_LEFT)).pr(px(space::S))
     } else {
         // The window buttons sit flush with the right edge.
         title_bar.pl(px(app_menu::BUTTON_LEFT)).pr_0()
@@ -120,8 +121,27 @@ pub fn render(canvas: &Canvas, cx: &mut gpui::Context<Canvas>) -> impl IntoEleme
         .when(app_menu::SHOWN, |el| el.child(app_menu::button(canvas, cx)))
         .child(crate::boards::switcher(canvas, cx));
 
+    // The trays end the bar, or sit beside the window buttons. On macOS their
+    // side takes up the difference between the bar's paddings.
+    let right = side()
+        .justify_end()
+        .when(cfg!(target_os = "macos"), |el| el.min_w(px(trays::WIDTH)).flex_basis(px(SEPARATOR_LEFT - space::S)))
+        .when(!cfg!(target_os = "macos"), |el| el.min_w(px(trays::WIDTH + space::XS)).pr(px(space::XS)))
+        .child(trays::buttons(canvas, cx));
+
+    // The title bar's own box for its children grows with them, so the row is
+    // held to the room it has: that is what narrows the search field.
+    let room = window_width
+        - if cfg!(target_os = "macos") {
+            px(SEPARATOR_LEFT + space::S)
+        } else if cfg!(target_os = "windows") {
+            px(app_menu::BUTTON_LEFT + window_buttons_width())
+        } else {
+            px(app_menu::BUTTON_LEFT)
+        };
+
     bar.absolute().top_0().left_0().right_0().child(
-        title_bar.child(div().flex_1().flex().items_center().gap(len(space::XS)).child(left).child(trigger).child(side())),
+        title_bar.child(div().flex_1().min_w_0().max_w(room).flex().items_center().gap(len(space::XS)).child(left).child(trigger).child(right)),
     )
 }
 
@@ -135,8 +155,9 @@ pub fn search_field(c: &Colors) -> Div {
         .px(len(space::XS))
         .h(len(CONTROL_HEIGHT))
         .w(px(SEARCH_WIDTH))
-        .rounded_full()
-        .bg(c.neutral_3)
+        .rounded(len(style::RADII.s))
+        .bg(c.neutral_1)
+        .shadow(vec![style::ring_hairline(c)])
         .text_style(text::S)
         .font_weight(weight::REGULAR)
         .child(icon(ICON_MAGNIFYING_GLASS, c.neutral_7))

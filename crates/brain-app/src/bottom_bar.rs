@@ -1,109 +1,30 @@
-//! The bottom bar: three toolbar groups floating over the canvas. On the left,
-//! Activity opens a popover listing what Claude changed, Inbox one listing
-//! what waits for a place and Trash one listing what was deleted; Help ▸
-//! Keyboard Shortcuts opens the list of every shortcut there too. In the center, Ask Claude
-//! opens the ask field; on the right, the saved views, the zoom controls, the minimap's switch and
-//! Settings, which opens the Settings dialog. At most one popover is open
-//! (`Canvas::popover`). Presses on the bar never reach the canvas.
+//! What floats over the canvas's bottom edge. In the center, the dock: the
+//! tools and Ask Claude, with Arrange beside it while there is something to
+//! line up. On the right, the view controls: the saved views, the zoom, fit
+//! and the minimap's switch. Presses on them never reach the canvas.
 
-use crate::activity;
 use crate::align::{Align, Axis};
 use crate::boards;
 use crate::canvas::{Canvas, Popover, Thinking};
-use crate::inbox;
-use crate::views;
-use crate::trash;
-use brain_core::{Activity, Node, Trashed, View};
 use crate::style::{
-    self, Colors, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_CORNERS_OUT, ICON_MAP_TRIFOLD, ICON_MINUS,
-    ICON_PLUS, ICON_SLIDERS, ICON_SPARKLE, ICON_TRASH, ICON_TRAY, Typography as _, len, motion, space, text, weight,
+    self, Colors, ICON_CORNERS_OUT, ICON_MAP_TRIFOLD, ICON_MINUS, ICON_PLUS, ICON_SPARKLE, Typography as _, len, motion, space, text,
 };
+use crate::toolbar::{self, DOCK_CONTROL, DOCK_HEIGHT, DOCK_ICON, GROUP_HEIGHT, MENU_WIDTH, control, group, icon, menu_heading, pressable, shortcut, vertical_separator};
+use crate::tools::{self, Tool};
 use crate::top_bar;
-use crate::toolbar::{self, MENU_WIDTH, control, group, icon, menu_heading, pressable, shortcut, vertical_separator};
+use crate::views;
+use brain_core::{Form, View};
 use gpui::{
-    Animation, AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, ease_out_quint,
-    prelude::FluentBuilder as _, px,
+    AnimationExt as _, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Size,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, relative,
 };
-use gpui_component::scroll::{Scrollable, ScrollableElement as _};
+use gpui_component::scroll::ScrollableElement as _;
 
-/// The bar's groups and the S of room around them.
-pub const HEIGHT: f32 = space::S * 2. + toolbar::GROUP_HEIGHT;
+/// The dock and the S of room around it.
+pub const HEIGHT: f32 = space::S * 2. + DOCK_HEIGHT;
 
 /// Each press of + or − changes the zoom by this factor.
 pub const ZOOM_STEP: f32 = 1.25;
-
-/// An action and the keys or gesture that do it, written as macOS writes shortcuts.
-type Shortcut = (&'static str, &'static str);
-
-const GROUPS: &[(&str, &[Shortcut])] = &[
-    (
-        "Create",
-        &[
-            ("New note", "⌘N"),
-            ("Note tool, then click or drag", "N"),
-            ("Rectangle, rounded, ellipse, diamond", "R U O D"),
-            ("Connector tool", "C"),
-            ("Back to select", "V"),
-            ("New note right here", "Double-click"),
-            ("Paste a link or image", "⌘V"),
-            ("Add files", "Drop"),
-            ("Quick capture from anywhere", "⌃⌥Space"),
-        ],
-    ),
-    (
-        "Edit",
-        &[
-            ("Edit selected", "↩"),
-            ("Title to body", "⇥"),
-            ("Change a block's kind", "/"),
-            ("Move a block", "⇧⌘↑↓"),
-            ("Stop editing", "⎋"),
-            ("Delete selection", "⌫"),
-            ("Undo", "⌘Z"),
-            ("Redo", "⇧⌘Z"),
-        ],
-    ),
-    (
-        "Select and connect",
-        &[
-            ("Add to selection", "⇧-click"),
-            ("Select an area", "Drag empty space"),
-            ("Select all", "⌘A"),
-            ("Connect two nodes", "⌘L"),
-            ("Link from a note", "[[Title]]"),
-            ("Label a connection", "Double-click line"),
-            ("Group the selection", "⌘G"),
-            ("Align the selection's edges", "⌥⌘←↑↓→"),
-            ("Move without snapping", "⌃-drag"),
-        ],
-    ),
-    (
-        "Navigate",
-        &[
-            ("Search every board", "⌘K"),
-            ("Open the inbox", "⌘I"),
-            ("Show shortcuts", "⌘/"),
-            ("Settings", "⌘,"),
-            ("Switch board", "⌘1–9"),
-            ("Pan", "Space-drag"),
-            ("Zoom", "⌘-scroll"),
-            ("Zoom in", "⌘="),
-            ("Zoom out", "⌘-"),
-            ("Fit everything", "⌘0"),
-            ("Go to a saved view", "⌥1–9"),
-            ("Save the view in a slot", "⌃⌥1–9"),
-            ("Step through saved views", "⌥←→"),
-        ],
-    ),
-    (
-        "Claude",
-        &[
-            ("Ask Claude about the selection", "⌘J"),
-            ("Organize loose notes by topic", "⇧⌘J"),
-        ],
-    ),
-];
 
 /// The Arrange button, shown beside Ask Claude while two or more nodes are
 /// selected: whether its menu is open, and how many units it lines up.
@@ -112,198 +33,74 @@ pub struct Arrange {
     pub count: usize,
 }
 
-/// How far the Ask Claude button rises as it appears.
-const ENTER_RISE: f32 = 6.;
-
-/// What the popovers show. At most one is `open`.
-pub struct Popovers<'a> {
-    pub open: Option<Popover>,
-    /// Claude's changes, newest first; listed while Activity is open.
-    pub activity: &'a [Activity],
-    /// Activity arrived since the list was last open: marks the button.
-    pub activity_unseen: bool,
-    /// Everything waiting in the inbox, newest first: its count on the button, its list while open.
-    pub inbox: &'a [Node],
-    /// The saved views, listed above the right group while open.
+/// What the bar shows.
+pub struct Shows<'a> {
+    /// The open popover: Views and Shapes open here.
+    pub popover: Option<Popover>,
+    pub tool: Tool,
+    /// The form the shape button makes.
+    pub last_form: Form,
+    pub thinking: &'a Thinking,
+    /// Whether Ask Claude has something to ask about, or is at work on it.
+    pub ask_ready: bool,
+    /// The saved views, listed above their button while open.
     pub views: &'a [View],
     /// The view whose name is being edited.
     pub renaming: Option<&'a views::Renaming>,
     /// The Arrange button while two or more nodes are selected.
     pub arrange: Option<Arrange>,
-    /// What is in the trash, listed while it is open.
-    pub trash: &'a [Trashed],
+    pub zoom: f32,
+    pub minimap: bool,
 }
 
-/// The narrowest window whose bar fits every group with its labels, the
-/// center group included: narrower, the left group drops its labels.
+/// Narrower than this, Ask Claude drops its shortcut.
 const COMPACT_BELOW: f32 = 960.;
+/// Narrower than this, the view controls leave no room beside the dock and
+/// Arrange stands over its right end instead.
+const ARRANGE_BESIDE_FROM: f32 = 1270.;
 
-/// `viewport`'s height bounds the popovers to the room between the bars; its
-/// width below `COMPACT_BELOW` leaves the left group's buttons icons only.
-/// `ask` is the appearance of the Ask Claude button, or `None` while it is
-/// not on the bar: it plays its entrance once per appearance. `thinking`
-/// pairs the button with its open ask field, shows it running, and floats a failure above it.
-pub fn render(
-    popovers: Popovers,
-    thinking: &Thinking,
-    ask: Option<usize>,
-    zoom: f32,
-    minimap: bool,
-    viewport: Size<Pixels>,
-    cx: &mut Context<Canvas>,
-) -> impl IntoElement {
+/// `viewport`'s height bounds the popovers to the room between the bars.
+pub fn render(shows: Shows, viewport: Size<Pixels>, cx: &mut Context<Canvas>) -> impl IntoElement {
     let c = style::colors(cx);
-    let viewport_height = viewport.height;
+    let t = style::on_tools(&c);
     let compact = viewport.width < px(COMPACT_BELOW);
-    let Popovers { open, activity: rows, activity_unseen, inbox: waiting, views: saved, renaming, arrange, trash: deleted } = popovers;
-    let shown = |which: Popover| open == Some(which);
-    let mark = div().relative().flex_none().child(icon(ICON_CLOCK_COUNTER_CLOCKWISE, c.neutral_10)).when(activity_unseen, |el| {
-        el.child(div().absolute().top(len(-UNSEEN_DOT / 2.)).right(len(-UNSEEN_DOT / 2.)).size(len(UNSEEN_DOT)).rounded_full().bg(c.color_1))
-    });
-    let activity = control("activity", &c, cx, |canvas, _, cx| canvas.toggle_activity(cx))
-        .when(shown(Popover::Activity), |el| el.bg(c.neutral_3))
-        .child(mark)
-        .when(!compact, |el| el.child("Activity"))
-        .when(compact, |el| el.tooltip(toolbar::tooltip("Activity", None, &c)));
-
-    let count = waiting.len();
-    let inbox_button = control("inbox", &c, cx, |canvas, _, cx| canvas.toggle_inbox(cx))
-        .debug_selector(|| "inbox-button".into())
-        .when(shown(Popover::Inbox), |el| el.bg(c.neutral_3))
-        // The count rides on the icon, as the dots do, so it moves nothing
-        // beside it as items arrive.
-        .child(div().relative().flex_none().child(icon(ICON_TRAY, c.neutral_10)).when(count > 0, |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .top(len(-COUNT_BADGE / 2.))
-                    .left(len(text::S.size - COUNT_BADGE / 2.))
-                    .h(len(COUNT_BADGE))
-                    .min_w(len(COUNT_BADGE))
-                    .px(len(space::XXS / 2.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(c.color_1)
-                    .text_color(c.on_color_1)
-                    .text_size(len(COUNT_BADGE * 0.72))
-                    .line_height(len(COUNT_BADGE))
-                    .font_weight(weight::MEDIUM)
-                    .font_features(style::tabular())
-                    .child(if count > 99 { "99+".to_owned() } else { count.to_string() }),
-            )
-        }))
-        .when(!compact, |el| el.child("Inbox"))
-        .tooltip(toolbar::tooltip("Inbox", Some("⌘I"), &c));
-
-    let trash_button = control("trash", &c, cx, |canvas, _, cx| canvas.toggle_trash(cx))
-        .debug_selector(|| "trash-button".into())
-        .when(shown(Popover::Trash), |el| el.bg(c.neutral_3))
-        .child(icon(ICON_TRASH, c.neutral_10))
-        .when(!compact, |el| el.child("Trash"))
-        .when(compact, |el| el.tooltip(toolbar::tooltip("Trash", None, &c)));
-
-    let running = thinking.is_running();
-    let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_ask_field(window, cx);
-    // Inert while running: no hover fill, no pointer.
-    let ask_button = if running { pressable("ask-claude", &c, cx, on_click).cursor_default() } else { control("ask-claude", &c, cx, on_click) };
-    let mark = div().flex_none().child(icon(ICON_SPARKLE, c.neutral_10));
-    let mark = if running {
-        mark.with_animation("ask-claude-pulse", motion::pulse(), |el, t| {
-            el.opacity(1.0 - (1.0 - style::DIM_OPACITY) * t)
-        })
-        .into_any_element()
-    } else {
-        mark.into_any_element()
-    };
-    let ask_button = ask_button
-        .debug_selector(|| "ask-claude-button".into())
-        .when(matches!(thinking, Thinking::Choosing(_)), |el| el.bg(c.neutral_3))
-        .child(mark)
-        .child({
-            // Every label in one column, the others with no height and unseen,
-            // so the button is as wide as its widest state in each of them.
-            let shown = match thinking {
-                Thinking::Running { .. } => "Thinking…",
-                Thinking::Organizing { .. } => "Organizing…",
-                _ => "Ask Claude",
-            };
-            div().flex().flex_col().children(["Ask Claude", "Thinking…", "Organizing…"].map(|label| {
-                div().whitespace_nowrap().when(label != shown, |el| el.h_0().overflow_hidden().opacity(0.)).child(label)
-            }))
-        })
-        // Kept, unseen, while Claude works, so the button keeps its width.
-        .when(!compact, |el| el.child(shortcut("⌘J", &c).when(running, |el| el.opacity(0.))));
-    let arrange_button = arrange.map(|arrange| {
-        let button = control("arrange", &c, cx, |canvas, _, cx| canvas.toggle_arrange(cx))
-            .when(arrange.open, |el| el.bg(c.neutral_3))
-            .child("Arrange");
-        let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
-        let menu = arrange.open.then(|| toolbar::popover_enter(surface(&c, room, Side::Left).w(px(MENU_WIDTH)).child(arrange_menu(arrange.count, &c, cx)), "arrange-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx));
-        (button, menu)
-    });
-    let center = ask.map(|appearance| {
-        let center = group(&c).flex_none().relative().map(|el| match arrange_button {
-            Some((button, menu)) => el.child(button).child(vertical_separator(&c)).children(menu),
-            None => el,
-        });
-        let center = center.child(ask_button);
-        if cx.reduce_motion() {
-            return center.into_any_element();
-        }
-        // Keyed by the appearance, so it plays once and a re-render does not restart it.
-        center
-            .relative()
-            .with_animation(
-                ("ask-claude-enter", appearance),
-                Animation::new(motion::SMALL).with_easing(ease_out_quint()),
-                |el, t| el.opacity(t).top(px(ENTER_RISE * (1.0 - t))),
-            )
-            .into_any_element()
-    });
-    let failure = match thinking {
+    // Room between the top bar and a popover's anchor, less an S margin.
+    let room = viewport.height - px(top_bar::HEIGHT + GROUP_HEIGHT + space::S * 3.);
+    let failure = match shows.thinking {
         Thinking::Failed(message) => Some(message.clone()),
         _ => None,
     };
 
-    let views_button = control("views", &c, cx, |canvas, window, cx| canvas.toggle_views(window, cx))
-        .when(shown(Popover::Views), |el| el.bg(c.neutral_3))
-        .child("Views");
-    let views_list = shown(Popover::Views).then(|| {
-        let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
-        let list = views::list(saved, renaming, &c, cx).id("views-popover").flex_1().min_h_0().overflow_y_scrollbar();
-        toolbar::popover_enter(surface(&c, room, Side::Right).w(px(VIEWS_WIDTH)).child(list), "views-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx)
+    let dock = group(&t)
+        .occlude()
+        .children(tools::render(shows.tool, shows.last_form, shows.popover == Some(Popover::Shapes), &t, cx))
+        .child(vertical_separator(&t))
+        .child(ask_button(shows.thinking, shows.ask_ready, compact, &t, cx));
+    // Beside the dock and out of its flow, so nothing in the dock moves as
+    // the selection grows.
+    let beside = viewport.width >= px(ARRANGE_BESIDE_FROM);
+    let arrange = shows.arrange.as_ref().map(|arrange| {
+        let menu = arrange.open.then(|| {
+            let room = if beside { room } else { room - px(DOCK_HEIGHT) };
+            let rows = arrange_menu(arrange.count, &c, cx).id("arrange-menu").flex_1().min_h_0().overflow_y_scroll();
+            let menu = toolbar::popover(&c, room).left_0().w(px(MENU_WIDTH)).child(rows);
+            toolbar::popover_enter(menu, "arrange-enter", |el, d| el.bottom(len(GROUP_HEIGHT + space::XS - d)), cx)
+        });
+        let button = control("arrange", &t, cx, |canvas, _, cx| canvas.toggle_arrange(cx))
+            .debug_selector(|| "arrange-button".into())
+            .when(arrange.open, |el| el.bg(t.neutral_3))
+            .child("Arrange");
+        group(&t)
+            .absolute()
+            .map(|el| if beside {
+                el.left(relative(1.)).ml(len(space::XS)).bottom(len((DOCK_HEIGHT - GROUP_HEIGHT) / 2.))
+            } else {
+                el.right_0().bottom(len(DOCK_HEIGHT + space::XS))
+            })
+            .occlude()
+            .child(button)
+            .children(menu)
     });
-    let zoom_out = control("zoom-out", &c, cx, |canvas, window, cx| {
-        canvas.zoom_by(1.0 / ZOOM_STEP, window, cx)
-    })
-    .child(icon(ICON_MINUS, c.neutral_10))
-    .tooltip(toolbar::tooltip("Zoom out", Some("⌘-"), &c));
-    // Fixed width so the group does not shift as the digits change.
-    let level = control("zoom-reset", &c, cx, |canvas, window, cx| canvas.reset_zoom(window, cx))
-        .w(len(64.))
-        .justify_center()
-        .child(format!("{:.0}%", zoom * 100.0))
-        .tooltip(toolbar::tooltip("Reset zoom", None, &c));
-    let zoom_in =
-        control("zoom-in", &c, cx, |canvas, window, cx| canvas.zoom_by(ZOOM_STEP, window, cx))
-            .child(icon(ICON_PLUS, c.neutral_10))
-            .tooltip(toolbar::tooltip("Zoom in", Some("⌘="), &c));
-    let map = control("minimap", &c, cx, |canvas, _, cx| canvas.toggle_minimap(cx))
-        .when(minimap, |el| el.bg(c.neutral_3))
-        .child(icon(ICON_MAP_TRIFOLD, c.neutral_10))
-        .tooltip(toolbar::tooltip("Minimap", None, &c));
-    let fit = control("fit", &c, cx, |canvas, window, cx| canvas.fit(window, cx))
-        .child(icon(ICON_CORNERS_OUT, c.neutral_10))
-        .tooltip(toolbar::tooltip("Fit everything", Some("⌘0"), &c));
-    let update_waiting = matches!(crate::updater::state(cx).0, crate::updater::Update::Available(_) | crate::updater::Update::Ready(_));
-    let gear = div().relative().flex_none().child(icon(ICON_SLIDERS, c.neutral_10)).when(update_waiting, |el| {
-        el.child(div().absolute().top(len(-UNSEEN_DOT / 2.)).right(len(-UNSEEN_DOT / 2.)).size(len(UNSEEN_DOT)).rounded_full().bg(c.color_1))
-    });
-    let settings = control("settings", &c, cx, |canvas, _, cx| canvas.toggle_settings(cx))
-        .child(gear)
-        .tooltip(toolbar::tooltip("Settings", Some("⌘,"), &c));
 
     // Spans the bottom edge with no fill: cards pass under it, and its groups have fills.
     // It has no listeners, so presses between the groups still reach the canvas.
@@ -315,34 +112,13 @@ pub fn render(
         .p(len(space::S))
         .flex()
         .items_end()
-        .justify_between()
-        .child(div().flex_1().flex().justify_start().child({
-            // Room between the top bar and a popover's anchor, less an S margin.
-            let room = viewport_height - px(top_bar::HEIGHT + toolbar::GROUP_HEIGHT + space::S * 3.);
-            group(&c)
-                .relative()
-                .child(activity)
-                .child(inbox_button)
-                .child(trash_button)
-                .when(shown(Popover::Shortcuts), |el| el.child(toolbar::popover_enter(shortcuts_popover(&c, room), "shortcuts-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx)))
-                .when(shown(Popover::Activity), |el| {
-                    let list = activity::list(rows, &c, cx).id("activity-popover").flex_1().min_h_0().overflow_y_scrollbar();
-                    el.child(toolbar::popover_enter(surface(&c, room, Side::Left).child(list), "activity-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx))
-                })
-                .when(shown(Popover::Inbox), |el| {
-                    let list = inbox::list(waiting, &c, cx).id("inbox-popover").flex_1().min_h_0().overflow_y_scrollbar();
-                    el.child(toolbar::popover_enter(surface(&c, room, Side::Left).child(list), "inbox-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx))
-                })
-                .when(shown(Popover::Trash), |el| {
-                    let list = trash::list(deleted, &c, cx).id("trash-popover").flex_1().min_h_0().overflow_y_scrollbar();
-                    el.child(toolbar::popover_enter(surface(&c, room, Side::Left).child(list), "trash-enter", |el, d| el.bottom(len(toolbar::GROUP_HEIGHT + space::S - d)), cx))
-                })
-        }))
-        // The side wrappers share the leftover room equally, so this group sits
-        // at the bar's center, right under the ask field. Neither goes
-        // narrower than its group: short of room, the center shifts instead
-        // of sliding under a side.
-        .children(center)
+        .gap(len(space::XS))
+        // The sides share the leftover room equally, so the dock sits at the
+        // window's center, right under the ask field. The right one goes no
+        // narrower than its group: short of room, the dock shifts instead of
+        // sliding under it.
+        .child(div().flex_1())
+        .child(div().relative().flex_none().child(dock).children(arrange))
         // No listeners and no occlusion: presses pass through to the canvas.
         .children(failure.map(|message| {
             div().absolute().bottom(len(HEIGHT)).left_0().right_0().flex().justify_center().child(
@@ -359,34 +135,96 @@ pub fn render(
                     .child(message),
             )
         }))
-        .child(
-            div().flex_1().flex().justify_end().child(
-                group(&c)
-                    .relative()
-                    .child(views_button)
-                    .child(vertical_separator(&c))
-                    .child(zoom_out)
-                    .child(level)
-                    .child(zoom_in)
-                    .child(vertical_separator(&c))
-                    .child(fit)
-                    .child(map)
-                    .child(vertical_separator(&c))
-                    .child(settings)
-                    .children(views_list),
-            ),
-        )
+        .child(div().flex_1().flex().justify_end().child(view_controls(&shows, room, &c, &t, cx)))
 }
 
-/// The dot on the Activity button while there is activity not yet looked at.
-/// The inbox count's badge: as tall as it is at least wide.
-const COUNT_BADGE: f32 = 14.0;
-const UNSEEN_DOT: f32 = 6.;
+/// Ask Claude, the dock's last button. It is always there: muted while
+/// nothing is selected to ask about, inert while Claude works.
+fn ask_button(thinking: &Thinking, ready: bool, compact: bool, t: &Colors, cx: &mut Context<Canvas>) -> impl IntoElement + use<> {
+    let running = thinking.is_running();
+    let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_ask_field(window, cx);
+    let live = ready && !running;
+    let button = if live { control("ask-claude", t, cx, on_click) } else { pressable("ask-claude", t, cx, on_click).cursor_default() };
+    let ink = if ready { t.neutral_10 } else { t.neutral_7 };
+    let mark = div().flex_none().child(icon(ICON_SPARKLE, ink).size(len(DOCK_ICON)));
+    let mark = if running {
+        mark.with_animation("ask-claude-pulse", motion::pulse(), |el, t| el.opacity(1.0 - (1.0 - style::DIM_OPACITY) * t)).into_any_element()
+    } else {
+        mark.into_any_element()
+    };
+    // Every label in one column, the others with no height and unseen, so the
+    // button is as wide as its widest state in each of them.
+    let shown = match thinking {
+        Thinking::Running { .. } => "Thinking…",
+        Thinking::Organizing { .. } => "Organizing…",
+        _ => "Ask Claude",
+    };
+    let labels = ["Ask Claude", "Thinking…", "Organizing…"].map(|label| {
+        div().whitespace_nowrap().when(label != shown, |el| el.h_0().overflow_hidden().opacity(0.)).child(label)
+    });
+    button
+        .debug_selector(|| "ask-claude-button".into())
+        .h(len(DOCK_CONTROL))
+        .text_color(ink)
+        .when(matches!(thinking, Thinking::Choosing(_)), |el| el.bg(t.neutral_3))
+        .when(!ready, |el| el.tooltip(toolbar::tooltip("Select something to ask Claude about it", None, t)))
+        .child(mark)
+        .child(div().flex().flex_col().children(labels))
+        // Kept, unseen, while Claude works, so the button keeps its width.
+        .when(!compact, |el| el.child(shortcut("⌘J", t).when(running, |el| el.opacity(0.))))
+}
 
-/// How far in from the popover's right edge the scrollbar thumb reaches
-/// (gpui-base: 4px inset plus the 8px active thumb). The content keeps an M
-/// gap from the thumb, the same as its left padding.
-pub const SCROLLBAR_REACH: f32 = 12.;
+fn view_controls(shows: &Shows, room: Pixels, c: &Colors, t: &Colors, cx: &mut Context<Canvas>) -> Div {
+    let views_open = shows.popover == Some(Popover::Views);
+    let views_button = control("views", t, cx, |canvas, window, cx| canvas.toggle_views(window, cx))
+        .debug_selector(|| "views-button".into())
+        .when(views_open, |el| el.bg(t.neutral_3))
+        .child("Views");
+    let views_list = views_open.then(|| {
+        let list = views::list(shows.views, shows.renaming, c, cx).id("views-popover").flex_1().min_h_0().overflow_y_scrollbar();
+        let list = toolbar::popover(c, room).right_0().w(px(VIEWS_WIDTH)).child(list);
+        toolbar::popover_enter(list, "views-enter", |el, d| el.bottom(len(GROUP_HEIGHT + space::XS - d)), cx)
+    });
+    let zoom_out = control("zoom-out", t, cx, |canvas, window, cx| canvas.zoom_by(1.0 / ZOOM_STEP, window, cx))
+        .child(icon(ICON_MINUS, t.neutral_10))
+        .tooltip(toolbar::tooltip("Zoom out", Some("⌘-"), t));
+    // Fixed width so the group does not shift as the digits change.
+    let level = control("zoom-reset", t, cx, |canvas, window, cx| canvas.reset_zoom(window, cx))
+        .w(len(LEVEL_WIDTH))
+        .px(len(0.))
+        .justify_center()
+        .font_features(style::tabular())
+        .child(format!("{:.0}%", shows.zoom * 100.0))
+        .tooltip(toolbar::tooltip("Reset zoom", None, t));
+    let zoom_in = control("zoom-in", t, cx, |canvas, window, cx| canvas.zoom_by(ZOOM_STEP, window, cx))
+        .child(icon(ICON_PLUS, t.neutral_10))
+        .tooltip(toolbar::tooltip("Zoom in", Some("⌘="), t));
+    let fit = control("fit", t, cx, |canvas, window, cx| canvas.fit(window, cx))
+        .child(icon(ICON_CORNERS_OUT, t.neutral_10))
+        .tooltip(toolbar::tooltip("Fit everything", Some("⌘0"), t));
+    let map = control("minimap", t, cx, |canvas, _, cx| canvas.toggle_minimap(cx))
+        .when(shows.minimap, |el| el.bg(t.neutral_3))
+        .child(icon(ICON_MAP_TRIFOLD, t.neutral_10))
+        .tooltip(toolbar::tooltip("Minimap", None, t));
+    group(t)
+        .relative()
+        .flex_none()
+        .occlude()
+        .child(views_button)
+        .child(vertical_separator(t))
+        .child(zoom_out)
+        .child(level)
+        .child(zoom_in)
+        .child(vertical_separator(t))
+        .child(fit)
+        .child(map)
+        .children(views_list)
+}
+
+/// Room for "400%".
+const LEVEL_WIDTH: f32 = 52.;
+/// Wide enough for a view's name beside its keys and its two buttons.
+const VIEWS_WIDTH: f32 = 300.;
 
 /// Lines up the selection: the six alignments, then even spacing, which
 /// needs three or more.
@@ -424,85 +262,4 @@ fn arrange_menu(count: usize, c: &Colors, cx: &mut Context<Canvas>) -> Div {
         });
     }
     menu
-}
-
-/// Which edge of its group a popover lines up with.
-enum Side {
-    Left,
-    Right,
-}
-
-/// Wide enough for a view's name beside its keys and its two buttons.
-const VIEWS_WIDTH: f32 = 300.;
-/// Wide enough for the longest action beside its keys on one line.
-const SHORTCUTS_WIDTH: f32 = 400.;
-
-/// The theme's Popover in menu material, opening above its group with the
-/// popover gap. Its content scrolls when the window
-/// is too short for it.
-fn surface(c: &Colors, max_height: Pixels, side: Side) -> Div {
-    // The surface is positioned; the content inside it scrolls. Wrapping the
-    // positioned element itself in a scrollable would drop its positioning.
-    let at = div().absolute();
-    let at = match side {
-        Side::Left => at.left_0(),
-        Side::Right => at.right_0(),
-    };
-    at
-        .bottom(len(toolbar::GROUP_HEIGHT + space::S))
-        .w(px(400.))
-        .max_h(max_height)
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .map(|el| toolbar::menu_surface(el, c))
-        .text_style(text::S)
-        .text_color(c.neutral_10)
-}
-
-/// The scrolling content of a popover: S between its parts, M padding and a
-/// visible scrollbar.
-fn scroll_body(id: &'static str) -> Scrollable<Stateful<Div>> {
-    div()
-        .id(id)
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .gap(len(space::S))
-        .p(len(space::M))
-        .pr(len(space::M + SCROLLBAR_REACH))
-        .overflow_y_scrollbar()
-}
-
-/// Every shortcut.
-fn shortcuts_popover(c: &Colors, max_height: Pixels) -> Div {
-    surface(c, max_height, Side::Left).w(px(SHORTCUTS_WIDTH)).child(
-        scroll_body("shortcuts-popover")
-            .child(div().text_style(text::M).font_weight(weight::MEDIUM).child("Shortcuts"))
-            .children(GROUPS.iter().map(|(name, rows)| shortcut_group(name, rows, c))),
-    )
-}
-
-fn header(name: &'static str, c: &Colors) -> Div {
-    div().text_style(text::XS).font_weight(weight::MEDIUM).text_color(c.neutral_7).child(name)
-}
-
-fn shortcut_group(name: &'static str, rows: &[Shortcut], c: &Colors) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(len(space::XXS))
-        .child(header(name, c))
-        .children(rows.iter().map(|(action, keys)| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(len(space::S))
-                .child(div().flex_1().min_w_0().child(*action))
-                .child(shortcut(*keys, c))
-        }))
 }

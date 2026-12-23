@@ -45,7 +45,7 @@ impl Renaming {
 /// The camera that shows `view` in `viewport`.
 pub fn camera_for(view: &View, viewport: Size<Pixels>) -> Camera {
     let mut camera = Camera { offset: point(px(0.), px(0.)), zoom: view.zoom };
-    camera.center_on(brain_core::Rect { x: view.x, y: view.y, w: 0., h: 0. }, viewport, 0.0);
+    camera.center_on(brain_core::Rect { x: view.x, y: view.y, w: 0., h: 0. }, viewport);
     camera
 }
 

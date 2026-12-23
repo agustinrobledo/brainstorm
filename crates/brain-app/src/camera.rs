@@ -56,47 +56,44 @@ impl Camera {
         self.offset += anchor - self.to_screen(fixed);
     }
 
-    /// Frames every rect in the viewport, never zooming past 100%, clear of the
-    /// `left` strip a rail covers.
-    pub fn fit(&mut self, rects: impl IntoIterator<Item = Rect>, viewport: Size<Pixels>, left: f32) {
+    /// Frames every rect in the viewport, never zooming past 100%.
+    pub fn fit(&mut self, rects: impl IntoIterator<Item = Rect>, viewport: Size<Pixels>) {
         let Some(all) = rects.into_iter().reduce(union) else {
             *self = Self::default();
             return;
         };
-        let (vw, vh) = (f32::from(viewport.width) - left, f32::from(viewport.height));
+        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         let zoom = ((vw - FIT_PADDING * 2.0) / all.w).min((vh - FIT_PADDING * 2.0) / all.h);
         self.zoom = zoom.clamp(MIN_ZOOM, 1.0);
         let (cx, cy) = all.center();
-        self.offset = point(px(left + vw / 2. - cx * self.zoom), px(vh / 2. - cy * self.zoom));
+        self.offset = point(px(vw / 2. - cx * self.zoom), px(vh / 2. - cy * self.zoom));
     }
 
     /// Brings `r` fully into the part of the viewport that is not under the
-    /// bars, `top` and `bottom` tall, nor the `inset` strip a rail covers on
-    /// the left. Does nothing when it is already there.
+    /// bars, `top` and `bottom` tall. Does nothing when it is already there.
     /// Otherwise it centers `r`, zooming out just enough to fit it, never in.
     /// Returns whether the camera moved.
-    pub fn reveal(&mut self, r: Rect, viewport: Size<Pixels>, top: f32, bottom: f32, inset: f32) -> bool {
+    pub fn reveal(&mut self, r: Rect, viewport: Size<Pixels>, top: f32, bottom: f32) -> bool {
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         let on_screen = self.rect_to_screen(r);
         let (left, right) = (f32::from(on_screen.left()), f32::from(on_screen.right()));
         let (above, below) = (f32::from(on_screen.top()), f32::from(on_screen.bottom()));
-        if left >= inset && right <= vw && above >= top && below <= vh - bottom {
+        if left >= 0. && right <= vw && above >= top && below <= vh - bottom {
             return false;
         }
         let room_h = vh - top - bottom;
-        let room_w = vw - inset;
-        let fits = ((room_w - REVEAL_MARGIN * 2.0) / r.w).min((room_h - REVEAL_MARGIN * 2.0) / r.h);
+        let fits = ((vw - REVEAL_MARGIN * 2.0) / r.w).min((room_h - REVEAL_MARGIN * 2.0) / r.h);
         self.zoom = self.zoom.min(fits).clamp(MIN_ZOOM, MAX_ZOOM);
         let (cx, cy) = r.center();
-        self.offset = point(px(inset + room_w / 2. - cx * self.zoom), px(top + room_h / 2. - cy * self.zoom));
+        self.offset = point(px(vw / 2. - cx * self.zoom), px(top + room_h / 2. - cy * self.zoom));
         true
     }
 
-    /// Centers `r` in the viewport past the `left` strip.
-    pub fn center_on(&mut self, r: Rect, viewport: Size<Pixels>, left: f32) {
+    /// Centers `r` in the viewport.
+    pub fn center_on(&mut self, r: Rect, viewport: Size<Pixels>) {
         let (cx, cy) = r.center();
         self.offset = point(
-            px(left) + (viewport.width - px(left)) / 2. - px(cx * self.zoom),
+            viewport.width / 2. - px(cx * self.zoom),
             viewport.height / 2. - px(cy * self.zoom),
         );
     }
@@ -318,25 +315,17 @@ mod tests {
             Rect { x: 0., y: 0., w: 100., h: 100. },
             Rect { x: 1900., y: 900., w: 100., h: 100. },
         ];
-        cam.fit(rects, size(px(1000.), px(800.)), 0.0);
+        cam.fit(rects, size(px(1000.), px(800.)));
         assert_eq!(cam.zoom, 0.42);
         assert_eq!(cam.to_screen(World { x: 1000., y: 500. }), point(px(500.), px(400.)));
     }
 
-    #[test]
-    fn fit_keeps_clear_of_the_left_strip() {
-        let mut cam = Camera::default();
-        let rects = [Rect { x: 0., y: 0., w: 100., h: 100. }, Rect { x: 1900., y: 900., w: 100., h: 100. }];
-        cam.fit(rects, size(px(1000.), px(800.)), 100.0);
-        assert!(f32::from(cam.rect_to_screen(rects[0]).left()) >= 100.0);
-        assert!(f32::from(cam.rect_to_screen(rects[1]).right()) <= 1000.0);
-    }
 
     #[test]
     fn reveal_leaves_a_camera_alone_when_the_rect_is_in_view() {
         let mut cam = Camera { offset: point(px(10.), px(20.)), zoom: 1.5 };
         let before = cam;
-        let moved = cam.reveal(Rect { x: 100., y: 100., w: 200., h: 100. }, size(px(1000.), px(800.)), 60., 60., 0.);
+        let moved = cam.reveal(Rect { x: 100., y: 100., w: 200., h: 100. }, size(px(1000.), px(800.)), 60., 60.);
         assert!(!moved);
         assert_eq!(cam, before);
     }
@@ -345,7 +334,7 @@ mod tests {
     fn reveal_moves_an_off_screen_rect_between_the_bars_at_the_same_zoom() {
         let mut cam = Camera::default();
         let r = Rect { x: 900., y: -200., w: 200., h: 100. };
-        assert!(cam.reveal(r, size(px(1000.), px(800.)), 60., 60., 0.));
+        assert!(cam.reveal(r, size(px(1000.), px(800.)), 60., 60.));
         assert_eq!(cam.zoom, 1.0);
         let on = cam.rect_to_screen(r);
         assert!(on.left() >= px(0.) && on.right() <= px(1000.));
@@ -356,39 +345,30 @@ mod tests {
     fn reveal_zooms_out_only_as_far_as_needed_and_never_in() {
         let mut cam = Camera { offset: point(px(0.), px(0.)), zoom: 0.5 };
         let small = Rect { x: 5000., y: 5000., w: 100., h: 100. };
-        cam.reveal(small, size(px(1000.), px(800.)), 60., 60., 0.);
+        cam.reveal(small, size(px(1000.), px(800.)), 60., 60.);
         assert_eq!(cam.zoom, 0.5, "a rect that fits keeps the zoom");
 
         let wide = Rect { x: 0., y: 0., w: 4000., h: 100. };
         let mut cam = Camera::default();
-        cam.reveal(wide, size(px(1000.), px(800.)), 60., 60., 0.);
+        cam.reveal(wide, size(px(1000.), px(800.)), 60., 60.);
         let on = cam.rect_to_screen(wide);
         assert!(cam.zoom < 1.0 && on.left() >= px(0.) && on.right() <= px(1000.));
     }
 
-    #[test]
-    fn reveal_moves_a_rect_hidden_under_the_rail_to_its_right() {
-        let mut cam = Camera::default();
-        let r = Rect { x: 10., y: 300., w: 100., h: 100. };
-        assert!(cam.reveal(r, size(px(1000.), px(800.)), 60., 60., 80.));
-        assert!(cam.rect_to_screen(r).left() >= px(80.));
-        let mut cam = Camera::default();
-        assert!(!cam.reveal(Rect { x: 90., y: 300., w: 100., h: 100. }, size(px(1000.), px(800.)), 60., 60., 80.));
-    }
 
     #[test]
-    fn center_on_centers_past_the_left_strip() {
+    fn center_on_puts_the_rect_in_the_middle_of_the_window() {
         let mut cam = Camera::default();
-        cam.center_on(Rect { x: 0., y: 0., w: 100., h: 100. }, size(px(1000.), px(800.)), 100.);
+        cam.center_on(Rect { x: 0., y: 0., w: 100., h: 100. }, size(px(1000.), px(800.)));
         let on = cam.rect_to_screen(Rect { x: 0., y: 0., w: 100., h: 100. });
-        assert_eq!(on.center().x, px(100. + 900. / 2.));
+        assert_eq!(on.center().x, px(500.));
         assert_eq!(on.center().y, px(400.));
     }
 
     #[test]
     fn fit_with_no_nodes_resets() {
         let mut cam = Camera { offset: point(px(5.), px(5.)), zoom: 2.0 };
-        cam.fit([], size(px(1000.), px(800.)), 0.0);
+        cam.fit([], size(px(1000.), px(800.)));
         assert_eq!(cam, Camera::default());
     }
 }

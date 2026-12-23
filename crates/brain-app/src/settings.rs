@@ -206,6 +206,8 @@ pub fn render(settings: &Settings, cx: &mut Context<Canvas>) -> impl IntoElement
         .flex_col()
         .gap(len(space::XXS))
         .p(len(space::XS))
+        // GPUI clips to the dialog's rectangle, not its corners.
+        .rounded_l(len(style::RADII.m))
         .bg(c.neutral_1)
         .child(div().px(len(space::XS)).py(len(space::XXS)).text_style(text::M).font_weight(weight::MEDIUM).child("Settings"))
         .children(Section::ALL.into_iter().map(|section| {

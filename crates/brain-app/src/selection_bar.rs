@@ -3,7 +3,7 @@
 
 use crate::canvas::Canvas;
 use crate::style::{self, Colors, ICON_TRASH, Typography as _, len, space, text, weight};
-use crate::tool_rail::entry;
+use crate::tools::entry;
 use crate::toolbar::{self, GROUP_HEIGHT, control, group, icon, vertical_separator};
 use brain_core::{Form, Hue};
 use gpui::{
@@ -67,6 +67,7 @@ pub fn place(around: Bounds<Pixels>, shapes: bool, viewport: Size<Pixels>) -> Po
 
 pub fn render(bar: &Bar, viewport: Size<Pixels>, c: &Colors, cx: &mut Context<Canvas>) -> AnyElement {
     let at = place(bar.around, bar.shapes, viewport);
+    let c = &style::on_tools(c);
     let ring = |on: bool| if on { vec![style::ring(c.color_1)] } else { vec![style::ring_hairline(c)] };
 
     let auto = control("color-auto", c, cx, |canvas, window, cx| canvas.apply_color(None, window, cx))
@@ -105,7 +106,7 @@ pub fn render(bar: &Bar, viewport: Size<Pixels>, c: &Colors, cx: &mut Context<Ca
             )
     });
     let forms = Form::ALL.map(|form| {
-        let e = entry(crate::tool_rail::Tool::Shape(form));
+        let e = entry(crate::tools::Tool::Shape(form));
         control(format!("form-{}", form.as_str()), c, cx, move |canvas, window, cx| canvas.apply_form(form, window, cx))
             .size(len(ITEM))
             .p(len(0.))

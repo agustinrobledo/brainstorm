@@ -64,6 +64,8 @@ struct Palette {
     sticky: (f32, f32),
     /// Lightness and chroma of Claude's color on this theme.
     claude: (f32, f32),
+    /// The tools' fill: the page's own hue, much darker.
+    tools: Hsla,
 }
 
 /// The neutral steps of a theme, from its surface to its text.
@@ -165,8 +167,9 @@ impl Theme {
                 grain: None,
                 accent: (oklch(0.8, 0.11, 75.0), oklch(0.22, 0.02, 70.0)),
                 accent_ink: None,
-                sticky: (0.35, 0.04),
+                sticky: (0.40, 0.065),
                 claude: (0.76, 0.10),
+                tools: oklch(0.14, 0.012, 70.0),
             },
             // The blueprint blue, untouched, with white cards pinned on it.
             Theme::Blueprint => Palette {
@@ -179,8 +182,9 @@ impl Theme {
                 grain: Some(hex(0xffffff).opacity(0.4)),
                 accent: (hex(0xffd23f), hex(0x1a2560)),
                 accent_ink: Some(hex(0x1d3fcf)),
-                sticky: (0.93, 0.05),
+                sticky: (0.90, 0.085),
                 claude: (0.50, 0.15),
+                tools: hex(0x0c1a57),
             },
             // The same on the mat green.
             Theme::Mat => Palette {
@@ -193,8 +197,9 @@ impl Theme {
                 grain: Some(hex(0xe2f4e6).opacity(0.32)),
                 accent: (hex(0xf2c14e), hex(0x1f2a22)),
                 accent_ink: Some(hex(0x24664c)),
-                sticky: (0.91, 0.045),
+                sticky: (0.89, 0.08),
                 claude: (0.50, 0.12),
+                tools: hex(0x0d2b1f),
             },
         })
     }
@@ -228,6 +233,7 @@ impl Theme {
             page_text: if dark { n.text } else { p.ink.unwrap_or(n.ink) },
             sticky: p.sticky,
             claude: p.claude,
+            tools: p.tools,
             dark,
             error: c.error,
         };
@@ -512,7 +518,15 @@ mod tests {
                 assert!(ratio(c.accent_ink, c.popup) >= 3.0, "{name}: accent on a card");
             }
             // A field fill that melts into the page reads as no field.
-            assert!(ratio(c.neutral_3, c.canvas) >= 1.05, "{name}: the search field on the page");
+            assert!(ratio(c.neutral_1, c.canvas) >= 1.05, "{name}: the search field on the page");
+            let t = crate::style::on_tools(&c);
+            assert!(ratio(t.neutral_10, t.neutral_3) >= 4.5, "{name}: a hovered tool");
+            assert!(ratio(t.neutral_7, t.neutral_1) >= 4.5, "{name}: muted text on the tools");
+            assert!(ratio(t.neutral_1, c.popup) >= 1.2, "{name}: the tools beside a card");
+            for hue in crate::style::STICKY_HUES {
+                assert!(ratio(c.neutral_10, crate::style::swatch(hue, &c)) >= 4.5, "{name}: a title on a colored note");
+                assert!(ratio(c.neutral_8, crate::style::tint(hue, &c)) >= 4.5, "{name}: body text on a tinted note");
+            }
         }
     }
 
@@ -523,7 +537,7 @@ mod tests {
         assert_eq!(Theme::ALL.map(Theme::mode), [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Dark, ThemeMode::Dark]);
         let blue = Accent::from_preference(None);
         let dress = |theme| colors_for(Backdrop { theme, ..Backdrop::DEFAULT }, blue);
-        assert_eq!(dress(Theme::Default).canvas, hex(0xffffff));
+        assert!(contrast(dress(Theme::Default).popup, dress(Theme::Default).canvas) >= 1.15, "white cards stand off the page");
         assert!(!dress(Theme::Default).dark);
         assert!(dress(Theme::Sepia).dark);
         for theme in [Theme::Blueprint, Theme::Mat] {

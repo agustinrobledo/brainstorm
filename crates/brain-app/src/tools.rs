@@ -1,8 +1,8 @@
-//! The tool rail on the canvas's left edge: what a press on the canvas does.
+//! The tools on the left of the dock: what a press on the canvas does.
 
 use crate::canvas::{Canvas, Popover};
-use crate::style::{Colors, ICON_ARROW_UP_RIGHT, ICON_CARET_RIGHT, ICON_CIRCLE, ICON_CURSOR, ICON_DIAMOND, ICON_NOTE, ICON_SQUARE, ICON_SQUARE_ROUNDED, len, space};
-use crate::toolbar::{self, CONTROL_HEIGHT, GROUP_HEIGHT, group, icon, pressable};
+use crate::style::{Colors, ICON_ARROW_UP_RIGHT, ICON_CARET_DOWN, ICON_CIRCLE, ICON_CURSOR, ICON_DIAMOND, ICON_NOTE, ICON_SQUARE, ICON_SQUARE_ROUNDED, len, space};
+use crate::toolbar::{self, DOCK_CONTROL, DOCK_ICON, group, icon, pressable};
 use brain_core::Form;
 use gpui::{
     AnyElement, Div, InteractiveElement as _, IntoElement, ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _,
@@ -26,7 +26,7 @@ pub struct Entry {
     pub key: &'static str,
 }
 
-/// Every tool, once. The rail, the flyout, the key bindings and the shortcut
+/// Every tool, once. The dock, the flyout, the key bindings and the shortcut
 /// list all read this table.
 pub static ENTRIES: [Entry; 7] = [
     Entry { tool: Tool::Select, icon: ICON_CURSOR, label: "Select", key: "V" },
@@ -42,17 +42,15 @@ pub fn entry(tool: Tool) -> &'static Entry {
     ENTRIES.iter().find(|e| e.tool == tool).expect("ENTRIES lists every tool")
 }
 
-/// The rail's distance from the window's edge.
-const MARGIN: f32 = space::S;
-/// How much of the canvas's left edge the rail covers; framing content keeps clear of it.
-pub const INSET: f32 = MARGIN + GROUP_HEIGHT + MARGIN;
-const CARET: f32 = 8.0;
+const CARET: f32 = 10.0;
+/// The strip on the shape button's right that opens the list of forms.
+const CARET_WIDTH: f32 = 16.0;
 
 fn button(id: String, tool: Tool, on: bool, c: &Colors, cx: &mut Context<Canvas>) -> Stateful<Div> {
     let e = entry(tool);
     let ink = if on { c.on_color_1 } else { c.neutral_10 };
     pressable(id, c, cx, move |canvas, window, cx| canvas.pick_tool(tool, window, cx))
-        .size(len(CONTROL_HEIGHT))
+        .size(len(DOCK_CONTROL))
         .p(len(0.))
         .justify_center()
         .when(on, |el| el.bg(c.color_1))
@@ -60,56 +58,57 @@ fn button(id: String, tool: Tool, on: bool, c: &Colors, cx: &mut Context<Canvas>
             let hover = c.neutral_3;
             el.hover(move |el| el.bg(hover))
         })
-        .child(icon(e.icon, ink))
+        .child(icon(e.icon, ink).size(len(DOCK_ICON)))
         .tooltip(toolbar::tooltip(e.label, Some(e.key), c))
 }
 
-/// The rail, vertically centered on the left edge. `flyout` is the open list of forms.
-pub fn render(tool: Tool, last_form: Form, flyout: bool, c: &Colors, cx: &mut Context<Canvas>) -> AnyElement {
-    let shape = Tool::Shape(last_form);
+/// The tools as they sit in the dock, left to right. `flyout` is the open
+/// list of forms, which rises over the shape button. Takes `on_tools` colors.
+pub fn render(tool: Tool, last_form: Form, flyout: bool, c: &Colors, cx: &mut Context<Canvas>) -> Vec<AnyElement> {
     let slot = |picked: Tool, cx: &mut Context<Canvas>| button(format!("tool-{}", entry(picked).label), picked, picked == tool, c, cx);
 
+    let hover = c.neutral_3;
     let caret = div()
         .id("tool-forms")
-        .absolute()
-        .right(len(1.))
-        .bottom(len(1.))
-        .size(len(CARET + 4.))
+        .debug_selector(|| "tool-forms".into())
+        .w(len(CARET_WIDTH))
+        .h(len(DOCK_CONTROL))
         .flex()
         .items_center()
         .justify_center()
+        .rounded(len(crate::style::RADII.s))
         .cursor_pointer()
+        .when(flyout, |el| el.bg(hover))
+        .hover(move |el| el.bg(hover))
         .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
         })
         .on_click(cx.listener(|canvas, _, _, cx| canvas.toggle_popover(Popover::Shapes, cx)))
-        .child(icon(ICON_CARET_RIGHT, if matches!(tool, Tool::Shape(_)) { c.on_color_1 } else { c.neutral_7 }).size(len(CARET)));
+        .when(!flyout, |el| el.tooltip(toolbar::tooltip("Shapes", None, c)))
+        // Points up, where the list opens.
+        .child(icon(ICON_CARET_DOWN, c.neutral_7).size(len(CARET)).with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))));
     let flyout = flyout.then(|| {
-        let forms = Form::ALL.map(|form| slot(Tool::Shape(form), cx));
-        group(c)
-            .flex_col()
-            .absolute()
-            .left(len(CONTROL_HEIGHT + space::XS))
-            .top(len(0.))
-            .occlude()
-            .children(forms)
+        let forms = Form::ALL.map(|form| slot(Tool::Shape(form), cx).debug_selector(move || format!("tool-{}", form.as_str())));
+        toolbar::popover_enter(
+            group(c).absolute().left(len(-space::XXS)).occlude().children(forms),
+            "shapes-enter",
+            |el, d| el.bottom(len(DOCK_CONTROL + space::XXS + space::XS - d)),
+            cx,
+        )
     });
-    let shape_slot = div()
+    let shapes = div()
         .relative()
         .flex_none()
-        .child(slot(shape, cx).debug_selector(|| "tool-shape".into()))
+        .flex()
+        .child(slot(Tool::Shape(last_form), cx).debug_selector(|| "tool-shape".into()))
         .child(caret)
         .children(flyout);
 
-    div().absolute().top_0().bottom_0().left(len(MARGIN)).flex().items_center().child(
-        group(c)
-            .flex_col()
-            .occlude()
-            .child(slot(Tool::Select, cx))
-            .child(slot(Tool::Note, cx))
-            .child(shape_slot)
-            .child(slot(Tool::Connector, cx)),
-    )
-    .into_any_element()
+    vec![
+        slot(Tool::Select, cx).into_any_element(),
+        slot(Tool::Note, cx).into_any_element(),
+        shapes.into_any_element(),
+        slot(Tool::Connector, cx).into_any_element(),
+    ]
 }

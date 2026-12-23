@@ -5,7 +5,7 @@ use crate::canvas::Canvas;
 use crate::style::{self, Colors, Typography as _, len, space, text, weight};
 use gpui::{
     AnyView, App, ClickEvent, Context, Div, ElementId, Hsla, InteractiveElement, MouseButton,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Svg, Window, div,
+    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Svg, Window, div,
     prelude::FluentBuilder as _, svg,
 };
 use gpui_component::tooltip::Tooltip;
@@ -15,19 +15,27 @@ pub const CONTROL_HEIGHT: f32 = space::XXS * 2. + text::S.line;
 /// A toolbar group: XXS padding around one control.
 pub const GROUP_HEIGHT: f32 = space::XXS * 2. + CONTROL_HEIGHT;
 
-/// Toolbar group: neutral-1 pill that floats like a card, XXS padding and gap.
+/// The dock's controls are the canvas's main tools, a step larger than the rest.
+pub const DOCK_CONTROL: f32 = 40.;
+pub const DOCK_ICON: f32 = 20.;
+/// The dock: XXS padding around one of its controls.
+pub const DOCK_HEIGHT: f32 = space::XXS * 2. + DOCK_CONTROL;
+
+/// Toolbar group: a floating bar in the tools' fill, XXS padding and gap.
+/// Takes `style::on_tools` colors, as everything inside it does. Its corners
+/// are concentric with its controls'.
 pub fn group(c: &Colors) -> Div {
     div()
         .flex()
         .items_stretch()
         .gap(len(space::XXS))
         .p(len(space::XXS))
-        .rounded_full()
+        .rounded(len(style::RADII.s + space::XXS))
         .bg(c.neutral_1)
-        .shadow(style::shadow_card(c))
+        .shadow(style::shadow_tools(c))
 }
 
-/// Toolbar control: XXS/XS padding, a pill, Body S medium, neutral-3 on
+/// Toolbar control: XXS/XS padding, radius S, Body S medium, neutral-3 on
 /// hover, moved down by the press distance while pressed. The press never
 /// reaches the canvas.
 pub fn control(
@@ -55,7 +63,7 @@ pub fn pressable(
         .gap(len(space::XS))
         .px(len(space::XS))
         .py(len(space::XXS))
-        .rounded_full()
+        .rounded(len(style::RADII.s))
         .text_style(text::S)
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_10)
@@ -167,6 +175,21 @@ pub fn menu_surface<E: Styled>(el: E, c: &Colors) -> E {
         .border_1()
         .border_color(c.neutral_10.opacity(style::HAIRLINE))
         .shadow(style::shadow_m(c))
+}
+
+/// A popover out of a bar, as tall as `max_height` allows. The caller places
+/// and sizes it; the content inside it scrolls. Wrapping the positioned
+/// element itself in a scrollable would drop its positioning.
+pub fn popover(c: &Colors, max_height: Pixels) -> Div {
+    let el = div()
+        .absolute()
+        .max_h(max_height)
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    menu_surface(el, c).text_style(text::S).font_weight(weight::REGULAR).text_color(c.neutral_10)
 }
 
 /// Which row of a menu is highlighted. A menu the keyboard walks keeps one

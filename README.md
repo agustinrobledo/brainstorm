@@ -20,7 +20,7 @@ open target/Brainstorm.app
 
 ## Updates
 
-The app checks GitHub Releases at launch and once a day. Settings › Updates shows a newer version, installs it over the app in place and restarts. The Settings button on the bottom bar carries a dot while one is waiting.
+The app checks GitHub Releases at launch and once a day. Settings › Updates shows a newer version, installs it over the app in place and restarts. The Settings button at the top right carries a dot while one is waiting.
 
 To publish a version, bump `version` in `crates/brain-app/Cargo.toml` and push a matching tag (`v0.2.0`). The release workflow builds the dmg and attaches it to a new release.
 
@@ -44,6 +44,7 @@ To publish a version, bump `version` in `crates/brain-app/Cargo.toml` and push a
 
 ### Arranging the canvas
 
+- The dock at the bottom center holds the tools: Select (V), Note (N), a shape (R, U, O or D, or the arrow beside it for the list) and Connector (C). Click or drag on the canvas to place one. Ask Claude sits at its end.
 - Drag a node to move it. Shift-click adds to the selection, dragging on empty space draws a marquee.
 - Drag a node's bottom-right corner to resize its width. Height follows the text, up to a cap, and a faded last line marks a clipped note.
 - Drag the dot on a node's right edge onto another node to connect them, or press Cmd+L with two selected. Click a connection to pick it: Backspace removes it, Enter or a double-click labels it.
@@ -55,7 +56,7 @@ To publish a version, bump `version` in `crates/brain-app/Cargo.toml` and push a
 - Two-finger scroll pans, pinch or Cmd+scroll zooms. Cmd+0 fits everything.
 - Zoomed far out, cards become plain blocks and only names show: each group's at a readable size, and the title of each card outside a group. Zooming back in fades the content in.
 - The minimap above the zoom controls shows the whole board with the window's view framed. Click it to glide there, or drag on it to steer. The map button hides it.
-- Ctrl+Option+1–9 saves where you're looking, and Option+1–9 glides back there. Option+← and Option+→ step through the saved views in order, to present a board. Views beside the zoom controls lists them to jump to, rename or delete.
+- Ctrl+Option+1–9 saves where you're looking, and Option+1–9 glides back there. Option+← and Option+→ step through the saved views in order, to present a board. Views, beside the zoom controls, lists them to jump to, rename or delete.
 - Cmd+K, or the search field in the title bar, searches every board: each word must match the start of a word, accents aside, and titles rank first. Enter jumps to the node, opening its board.
 
 ### Boards
@@ -65,26 +66,26 @@ To publish a version, bump `version` in `crates/brain-app/Cargo.toml` and push a
 
 ### Inbox and quick capture
 
-- The Inbox at the bottom left holds what has no place yet, shared by every board; Cmd+I opens it. Press an item to put it at the center of the open board, or drag it where it should go.
+- The Inbox at the top right holds what has no place yet, shared by every board; Cmd+I opens it. Press an item to put it at the center of the open board, or drag it where it should go.
 - Ctrl+Option+Space opens a small capture window from any app, even with the canvas closed. Type a note or paste a link and press Enter to drop it in the Inbox, Shift+Enter for a new line, Esc to cancel. The app keeps running without a window, and its Dock icon opens the canvas again. If another app holds the key, it is skipped with a note in the log.
 
 ### Ask Claude
 
 These run the `claude` CLI (`claude -p`), so it has to be installed and signed in.
 
-- Cmd+J, or Ask Claude on the bottom bar, asks anything about the selection. Press Enter with the field empty to summarize it, or, on a group, its contents. Claude's answer arrives as up to three new notes linked to what you asked about, and asking about an answer sends its linked notes along as context.
+- Cmd+J, or Ask Claude on the dock, asks anything about the selection. Press Enter with the field empty to summarize it, or, on a group, its contents. Claude's answer arrives as up to three new notes linked to what you asked about, and asking about an answer sends its linked notes along as context.
 - Cmd+Shift+J, or the row under the ask field, sorts the loose notes of the selection (or the board) into topics. Each topic becomes a group of its notes laid out as a grid, all one undo step.
-- Activity on the bottom bar lists Claude's latest changes, from the app or the MCP server. Changed nodes glow for a moment; pressing a row selects them and brings them into view.
+- Activity at the top right lists Claude's latest changes, from the app or the MCP server. Changed nodes glow for a moment; pressing a row selects them and brings them into view.
 
 ### Undo, Trash and backups
 
 - Cmd+Z undoes what you did in this window (moves, edits, deletes, connections, pastes, placing from the Inbox), Cmd+Shift+Z redoes it. Changes Claude makes are pushed as undo steps too.
-- Backspace deletes the selection. What you or Claude delete waits in the Trash at the bottom left for 30 days, and pressing it there brings it back where it was, with its connections. A deleted board's nodes go there too. An empty note is just deleted.
+- Backspace deletes the selection. What you or Claude delete waits in the Trash at the top right for 30 days, and pressing it there brings it back where it was, with its connections. A deleted board's nodes go there too. An empty note is just deleted.
 - While the app runs it copies the database to `backups/` once a day and keeps the last 14.
 
 ### Settings
 
-- Cmd+, or the Settings button on the bottom bar opens Settings. Appearance picks light, dark or the system's, and the canvas page tint and pattern. Claude shows the `claude` CLI's version and account, and switches that connect Claude Code and Claude Desktop to the canvas. Updates is described above.
+- Cmd+, or the Settings button at the top right opens Settings. Appearance picks light, dark or the system's, and the canvas page tint and pattern. Claude shows the `claude` CLI's version and account, and switches that connect Claude Code and Claude Desktop to the canvas. Updates is described above.
 - Every command is in the menu bar with its shortcut. Help ▸ Keyboard Shortcuts (Cmd+/) lists the rest, like gestures.
 
 ## Claude (MCP)

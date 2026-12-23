@@ -4,7 +4,7 @@
 //! hovered one's commands show beside them. A submenu becomes a headed group
 //! inside its menu, so the menu never cascades more than one level.
 
-use crate::bottom_bar::SCROLLBAR_REACH;
+use crate::trays::SCROLLBAR_REACH;
 use crate::canvas::Canvas;
 use crate::style::{self, Colors, ICON_CARET_RIGHT, ICON_CHECK, ICON_LIST, Typography as _, len, space, text};
 use crate::toolbar::{MENU_PADDING, Highlight, control, icon, menu_heading, menu_row, menu_surface, on_row, row_icon, shortcut, tooltip};

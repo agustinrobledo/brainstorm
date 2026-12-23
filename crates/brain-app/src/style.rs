@@ -38,7 +38,7 @@ pub struct Radii {
     pub card: f32,
 }
 
-pub const RADII: Radii = Radii { xs: 4.0, s: 7.0, m: 11.0, card: 22.0 };
+pub const RADII: Radii = Radii { xs: 4.0, s: 8.0, m: 12.0, card: 14.0 };
 
 /// The theme's motion: `animation` in GUI.md.
 pub mod motion {
@@ -96,7 +96,7 @@ pub mod motion {
 /// see-through fill lets the cards' text show through the menu's.
 pub const HAIRLINE: f32 = 0.16;
 /// The corners of a highlighted menu row's pill.
-pub const MENU_ROW_RADIUS: f32 = 5.0;
+pub const MENU_ROW_RADIUS: f32 = 6.0;
 
 /// Thickness of the line that marks where a dragged block lands.
 pub const DROP_LINE: f32 = 2.0;
@@ -178,6 +178,10 @@ pub struct Colors {
     /// Lightness and chroma of Claude's color: its mark and its mist. The hue
     /// is the caller's.
     pub claude: (f32, f32),
+    /// The fill of the tools: the dock, the trays, the view controls and the
+    /// bar over a selection. Darker than any page, so what works on the
+    /// canvas never reads as something lying on it. See `on_tools`.
+    pub tools: Hsla,
     /// Whether the cards are dark: their rings, shadows, tints and shape
     /// edges follow this, not the window's mode.
     pub dark: bool,
@@ -185,6 +189,27 @@ pub struct Colors {
 
 pub fn transparent(color: Hsla) -> Hsla {
     color.opacity(0.2)
+}
+
+/// `c` as the tools wear it: the same accent, with the neutrals stepping up
+/// from the tools' fill to light text. Menus and popovers stay on `c`.
+pub fn on_tools(c: &Colors) -> Colors {
+    let over = |strength: f32| c.tools.blend(gpui::white().opacity(strength));
+    Colors {
+        neutral_1: c.tools,
+        neutral_3: over(0.13),
+        neutral_4: over(0.2),
+        neutral_5: over(0.3),
+        neutral_6: over(0.5),
+        neutral_7: over(0.66),
+        neutral_8: over(0.8),
+        neutral_10: over(0.95),
+        // Their tooltips.
+        popup: c.tools,
+        accent_ink: c.color_1,
+        dark: true,
+        ..*c
+    }
 }
 
 fn hex(value: u32) -> Hsla {
@@ -303,13 +328,15 @@ fn light(accent: Accent) -> Colors {
         popup: hex(0xffffff),
         backdrop: transparent(neutral_10),
         shadow: neutral_10,
-        canvas: hex(0xffffff),
-        ink: hex(0x6e737a),
-        grain: hex(0xe5e7eb),
+        // A cool gray, so white cards are the brightest thing on it.
+        canvas: hex(0xe9ecf0),
+        ink: hex(0x5b626b),
+        grain: hex(0xcbd1d9),
         accent_ink: hex(accent.light),
         page_text: neutral_10,
-        sticky: (0.93, 0.06),
+        sticky: (0.885, 0.095),
         claude: (0.58, 0.19),
+        tools: hex(0x1b1f26),
         dark: false,
     }
 }
@@ -364,6 +391,13 @@ pub fn shadow_card(c: &Colors) -> Vec<BoxShadow> {
     }
 }
 
+/// The tools' elevation: a hairline and a close lift. Takes `on_tools` colors.
+pub fn shadow_tools(c: &Colors) -> Vec<BoxShadow> {
+    let mut shadows = vec![ring_hairline(c)];
+    shadows.extend(shadow_m(c));
+    shadows
+}
+
 /// A selected card's mark: a canvas-colored gap, then the accent outside it.
 /// Shadows paint in order, so the wider accent ring comes first and the gap
 /// over it.
@@ -378,8 +412,8 @@ pub fn selection_rings(c: &Colors) -> [BoxShadow; 2] {
     [ring(c.color_1, SELECTION_OUTER), ring(c.canvas, SELECTION_GAP)]
 }
 
-const SELECTION_GAP: f32 = 3.0;
-const SELECTION_OUTER: f32 = 6.0;
+const SELECTION_GAP: f32 = 2.0;
+const SELECTION_OUTER: f32 = 4.5;
 
 /// The selection/focus ring, drawn as a zero-blur shadow so it never shifts layout.
 pub fn ring(color: Hsla) -> BoxShadow {
@@ -624,7 +658,7 @@ pub fn swatch(hue: f32, c: &Colors) -> Hsla {
     let (l, chroma) = c.sticky;
     // Yellow at the others' lightness reads as olive: a pastel yellow sits higher and fuller.
     if hue == STICKY_HUES[0] && !c.dark {
-        return oklch(l + 0.028, chroma + 0.026, hue);
+        return oklch(l + 0.035, chroma + 0.035, hue);
     }
     oklch(l, chroma, hue)
 }
@@ -640,7 +674,7 @@ pub fn chip(hue: f32) -> Hsla {
 
 /// The soft tint behind a colored note that has a body.
 pub fn tint(hue: f32, c: &Colors) -> Hsla {
-    if c.dark { oklch(0.27, 0.02, hue) } else { oklch(0.975, 0.02, hue) }
+    if c.dark { oklch(0.28, 0.03, hue) } else { oklch(0.965, 0.032, hue) }
 }
 
 pub const ICON_TRAY: &str = "icons/tray.svg";

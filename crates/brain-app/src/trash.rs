@@ -1,4 +1,4 @@
-//! The trash as the app shows it: the bottom bar's list of deleted nodes,
+//! The trash as the app shows it: the trays' list of deleted nodes,
 //! each brought back by a press, and the way to the daily backups.
 
 use crate::activity;

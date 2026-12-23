@@ -1,4 +1,4 @@
-//! The inbox as the app shows it: the bottom bar's list of what waits for a
+//! The inbox as the app shows it: the trays' list of what waits for a
 //! place, whose rows are pressed or dragged onto the canvas.
 
 use crate::activity;
