@@ -488,7 +488,7 @@ fn cmd_k_filters_and_enter_centers_and_selects_the_match(cx: &mut TestAppContext
         (c.palette.is_some(), c.camera, window.viewport_size())
     });
     assert!(!palette_open);
-    let center = at(tool_rail::INSET + (f32::from(viewport.width) - tool_rail::INSET) / 2., f32::from(viewport.height) / 2.);
+    let center = at(f32::from(viewport.width) / 2., f32::from(viewport.height) / 2.);
     assert_eq!(camera.to_screen(World { x: 5140., y: 4034. }), center);
     let zebra = b.other.graph().unwrap().nodes.remove(2).id;
     b.assert_selected(&[&zebra]);
@@ -916,7 +916,7 @@ fn picking_a_theme_dresses_the_app_in_its_colors_and_mode(cx: &mut TestAppContex
         (Theme::Sepia, ThemeMode::Dark, 0, true),
         (Theme::Mat, ThemeMode::Dark, 0x24664c, false),
         (Theme::Blueprint, ThemeMode::Dark, 0x1d3fcf, false),
-        (Theme::Default, ThemeMode::Light, 0xffffff, false),
+        (Theme::Default, ThemeMode::Light, 0xe9ecf0, false),
     ];
     for (theme, mode, page, dark_cards) in expected {
         b.cx.update(|window, cx| apply(Backdrop { theme, ..Backdrop::DEFAULT }, window, cx));
@@ -1784,8 +1784,9 @@ fn cmd_k_and_cmd_g_close_the_page_at_once_and_save(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_bars_give_way_to_the_open_page_and_return_when_it_closes(cx: &mut TestAppContext) {
     let mut b = edit_note(cx, "");
-    // Where the Activity button sits, bottom left.
-    let button = at(25., 1080. - bottom_bar::HEIGHT / 2.);
+    // Where the Activity button sits while the bars show: the second tray.
+    let trays = b.canvas.read_with(b.cx, |c, _| c.trays_bounds.get());
+    let button = trays.origin + point(px(space::XXS * 2. + crate::toolbar::CONTROL_HEIGHT * 1.5), trays.size.height / 2.);
     b.click(button, NONE);
     assert!(b.canvas.read_with(b.cx, |c, _| c.popover != Some(Popover::Activity)), "its button is not there to press");
     assert_eq!(zen(&mut b), "closing", "the press fell on the backdrop");
@@ -2113,7 +2114,7 @@ fn opening_a_link_leaves_the_note_for_the_one_it_names(cx: &mut TestAppContext) 
     });
     assert_ne!(camera, start);
     let (x, y) = gpui_rect.center();
-    assert_eq!(camera.to_screen(World { x, y }), at(tool_rail::INSET + (f32::from(viewport.width) - tool_rail::INSET) / 2., f32::from(viewport.height) / 2.), "landed on it");
+    assert_eq!(camera.to_screen(World { x, y }), at(f32::from(viewport.width) / 2., f32::from(viewport.height) / 2.), "landed on it");
     let gpui = b.other.graph().unwrap().nodes.into_iter().find(|n| n.title == "GPUI").unwrap().id;
     assert_eq!(open, Some(gpui));
     assert_eq!(hello(&b).body, "first [[GPUI]]", "the note it left was saved");
@@ -2460,9 +2461,9 @@ fn cmd_j_with_nothing_selected_does_nothing(cx: &mut TestAppContext) {
     assert!(is_idle(&mut b));
 }
 
-/// Where the Ask Claude button sits: the bar's horizontal center.
-fn ask_claude_button() -> Point<Pixels> {
-    at(960., 1080. - bottom_bar::HEIGHT / 2.)
+/// Where the Ask Claude button sits: the dock's right end.
+fn ask_claude_button(b: &mut Bench) -> Point<Pixels> {
+    b.cx.debug_bounds("ask-claude-button").expect("the Ask Claude button is drawn").center()
 }
 
 #[gpui::test]
@@ -2473,56 +2474,78 @@ fn clicking_ask_claude_with_a_note_selected_opens_the_ask_field_and_keeps_the_se
     b.click(at(150., 150.), NONE);
     b.assert_selected(&[&a]);
 
-    b.click(ask_claude_button(), NONE);
+    let button = ask_claude_button(&mut b);
+    b.click(button, NONE);
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Choosing(_))));
     b.assert_selected(&[&a]);
 }
 
 #[gpui::test]
-fn with_nothing_selected_the_ask_claude_button_is_not_there(cx: &mut TestAppContext) {
+fn with_nothing_selected_the_ask_claude_button_does_nothing(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
     });
-    assert!(!b.canvas.read_with(b.cx, |c, _| c.ask_shown));
-    b.click(ask_claude_button(), NONE);
-    assert!(is_idle(&mut b), "nothing is there to press");
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.ask_ready()));
+    let button = ask_claude_button(&mut b);
+    b.click(button, NONE);
+    assert!(is_idle(&mut b), "there is nothing to ask about");
 }
 
 #[gpui::test]
-fn selecting_a_note_brings_the_button_and_it_opens_the_menu(cx: &mut TestAppContext) {
+fn selecting_a_note_lights_the_button_and_it_opens_the_menu(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
     });
     b.click(at(150., 150.), NONE);
-    assert!(b.canvas.read_with(b.cx, |c, _| c.ask_shown));
+    assert!(b.canvas.read_with(b.cx, |c, _| c.ask_ready()));
     b.wait(300);
-    b.click(ask_claude_button(), NONE);
+    let button = ask_claude_button(&mut b);
+    b.click(button, NONE);
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Choosing(_))));
 }
 
 #[gpui::test]
-fn the_button_enters_once_per_appearance(cx: &mut TestAppContext) {
+fn the_dock_moves_nothing_as_the_selection_comes_and_goes(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
     });
-    let appearance = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| c.ask_appearance);
-    assert_eq!(appearance(&mut b), 0);
+    let dock = |b: &mut Bench| ["tool-shape", "ask-claude-button"].map(|it| b.cx.debug_bounds(it).unwrap_or_else(|| panic!("{it} is drawn")));
+    let rest = dock(&mut b);
     b.click(at(150., 150.), NONE);
-    assert_eq!(appearance(&mut b), 1);
-    b.wait(300);
+    assert_eq!(dock(&mut b), rest, "one selected");
     b.cx.simulate_keystrokes("secondary-a");
-    b.canvas.update(b.cx, |_, cx| cx.notify());
-    b.wait(300);
-    assert_eq!(appearance(&mut b), 1, "re-rendering or changing the selection does not replay it");
-
-    b.click(at(1500., 700.), NONE);
-    assert!(!b.canvas.read_with(b.cx, |c, _| c.ask_shown));
-    b.click(at(150., 150.), NONE);
-    assert_eq!(appearance(&mut b), 2, "coming back plays it again");
+    assert!(b.cx.debug_bounds("arrange-button").is_some(), "Arrange stands beside the dock");
+    assert_eq!(dock(&mut b), rest, "two selected");
 }
 
 #[gpui::test]
-fn the_button_stays_while_a_request_runs_with_nothing_selected(cx: &mut TestAppContext) {
+fn in_the_narrowest_window_the_bars_fit_side_by_side(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_resize(gpui::size(px(750.), px(480.)));
+    b.cx.simulate_keystrokes("secondary-a");
+    b.wait(50);
+    let mut on = |it: &'static str| b.cx.debug_bounds(it).unwrap_or_else(|| panic!("{it} is drawn"));
+    let (ask, arrange, views) = (on("ask-claude-button"), on("arrange-button"), on("views-button"));
+    assert!(ask.right() + px(space::XS) <= views.left(), "{ask:?} is clear of {views:?}");
+    assert!(!arrange.intersects(&ask) && !arrange.intersects(&views), "{arrange:?} is clear of both");
+    let settings = on("settings-button");
+    assert!(settings.right() <= px(750.), "{settings:?} is inside the window");
+}
+
+#[gpui::test]
+fn the_shape_list_opens_over_the_dock_and_picks_a_form(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    let caret = b.cx.debug_bounds("tool-forms").expect("the caret is drawn").center();
+    b.click(caret, NONE);
+    b.wait(300);
+    let form = b.cx.debug_bounds("tool-diamond").expect("the forms are listed");
+    assert!(form.bottom() <= caret.y, "{form:?} is over the dock");
+    b.click(form.center(), NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.tool == crate::tools::Tool::Shape(brain_core::Form::Diamond) && c.popover.is_none()));
+}
+
+#[gpui::test]
+fn the_button_stays_lit_while_a_request_runs_with_nothing_selected(cx: &mut TestAppContext) {
     let mut ids = None;
     let mut b = open(cx, |s| ids = Some(two_notes(s)));
     let (a, _) = ids.unwrap();
@@ -2534,8 +2557,9 @@ fn the_button_stays_while_a_request_runs_with_nothing_selected(cx: &mut TestAppC
         cx.notify();
     });
     b.wait(300);
-    assert!(b.canvas.read_with(b.cx, |c, _| c.ask_shown));
-    b.click(ask_claude_button(), NONE);
+    assert!(b.canvas.read_with(b.cx, |c, _| c.ask_ready()));
+    let button = ask_claude_button(&mut b);
+    b.click(button, NONE);
     assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Running { .. })), "inert while running");
 }
 
@@ -2554,7 +2578,7 @@ fn only_the_cards_claude_is_reading_pulse_and_only_while_it_runs(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn a_failure_keeps_the_button_after_the_selection_is_cleared(cx: &mut TestAppContext) {
+fn a_failure_keeps_the_button_lit_after_the_selection_is_cleared(cx: &mut TestAppContext) {
     let mut b = open(cx, |s| {
         two_notes(s);
     });
@@ -2562,9 +2586,9 @@ fn a_failure_keeps_the_button_after_the_selection_is_cleared(cx: &mut TestAppCon
     ask_about_everything(&mut b, "What is missing?");
     b.wait(50);
     b.click(at(1500., 700.), NONE);
-    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Failed(_)) && c.ask_shown));
+    assert!(b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Failed(_)) && c.ask_ready()));
     b.wait(6_000);
-    assert!(!b.canvas.read_with(b.cx, |c, _| c.ask_shown));
+    assert!(!b.canvas.read_with(b.cx, |c, _| c.ask_ready()));
 }
 
 #[gpui::test]
@@ -2997,7 +3021,7 @@ fn a_failed_organize_shows_claudes_error(cx: &mut TestAppContext) {
     assert_eq!(b.titles().len(), 7);
 }
 
-/// Where the ask field's Organize row sits: the last row of the card that stands on the bottom bar.
+/// Where the ask field's Organize row sits: the last row of the card that stands on the dock.
 fn organize_row() -> Point<Pixels> {
     at(960., 1080. - bottom_bar::HEIGHT - space::XXS - crate::toolbar::CONTROL_HEIGHT / 2.)
 }
@@ -3896,17 +3920,6 @@ fn a_shape_resizes_freely_down_to_48(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn fitting_keeps_content_clear_of_the_tool_rail(cx: &mut TestAppContext) {
-    let mut b = open(cx, two_notes_only);
-    b.cx.simulate_keystrokes("secondary-0");
-    let left = b.canvas.read_with(b.cx, |c, _| {
-        let first = c.graph.nodes.iter().map(|n| n.rect).reduce(crate::camera::union).unwrap();
-        f32::from(c.camera.rect_to_screen(first).left())
-    });
-    assert!(left >= tool_rail::INSET, "{left} is under the rail");
-}
-
-#[gpui::test]
 fn the_inbox_count_moves_nothing_beside_it(cx: &mut TestAppContext) {
     let mut b = open(cx, two_notes_only);
     let trash = |b: &mut Bench| b.cx.debug_bounds("trash-button").expect("the trash button is drawn");
@@ -3929,7 +3942,6 @@ fn the_ask_claude_button_keeps_its_size_through_its_states(cx: &mut TestAppConte
     let board = b.canvas.read_with(b.cx, |c, _| c.board_id().clone());
     b.click(at(150., 150.), NONE);
     b.wait(300);
-    // Its box across, not its height: the button rises in as it appears.
     let button = |b: &mut Bench| {
         let bounds = b.cx.debug_bounds("ask-claude-button").expect("the Ask Claude button is drawn");
         (bounds.origin.x, bounds.size.width)
@@ -3946,4 +3958,80 @@ fn the_ask_claude_button_keeps_its_size_through_its_states(cx: &mut TestAppConte
         b.wait(300);
         assert_eq!(button(&mut b), idle, "the same box while Claude works");
     }
+}
+
+#[gpui::test]
+fn arrange_and_the_lists_open_one_at_a_time(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_keystrokes("secondary-a");
+    let on = |b: &mut Bench, it: &'static str| b.cx.debug_bounds(it).unwrap_or_else(|| panic!("{it} is drawn")).center();
+    let state = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| (c.arrange_open, c.popover));
+    let arrange = on(&mut b, "arrange-button");
+    let inbox = on(&mut b, "inbox-button");
+    b.click(arrange, NONE);
+    assert_eq!(state(&mut b), (true, None));
+    b.click(inbox, NONE);
+    assert_eq!(state(&mut b), (false, Some(Popover::Inbox)));
+    b.click(arrange, NONE);
+    assert_eq!(state(&mut b), (true, None));
+}
+
+#[gpui::test]
+fn escape_closes_an_open_list_before_it_drops_the_tool(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_keystrokes("n");
+    b.cx.simulate_keystrokes("secondary-i");
+    let state = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| (c.tool, c.popover));
+    assert_eq!(state(&mut b), (Tool::Note, Some(Popover::Inbox)));
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(state(&mut b), (Tool::Note, None));
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(state(&mut b), (Tool::Select, None));
+}
+
+#[gpui::test]
+fn after_the_first_tooltip_the_next_ones_do_not_wait(cx: &mut TestAppContext) {
+    use crate::toolbar::{TOOLTIP_DELAY, tooltip_delay};
+    let mut b = open(cx, two_notes_only);
+    let on = |b: &mut Bench, it: &'static str| b.cx.debug_bounds(it).unwrap_or_else(|| panic!("{it} is drawn")).center();
+    let delay = |b: &mut Bench| b.cx.update(|_, cx| tooltip_delay(cx));
+    let (inbox, activity) = (on(&mut b, "inbox-button"), on(&mut b, "activity-button"));
+    b.cx.simulate_mouse_move(inbox, None, NONE);
+    b.wait(400);
+    assert_eq!(delay(&mut b), TOOLTIP_DELAY, "the first waits");
+    b.wait(200);
+    assert_eq!(delay(&mut b), Duration::ZERO, "one is up");
+    b.cx.simulate_mouse_move(activity, None, NONE);
+    b.wait(1000);
+    assert_eq!(delay(&mut b), Duration::ZERO, "the next is up, and the last one closing did not end it");
+    b.cx.simulate_mouse_move(at(400., 300.), None, NONE);
+    b.wait(200);
+    assert_eq!(delay(&mut b), Duration::ZERO, "it has only just closed");
+    b.wait(200);
+    assert_eq!(delay(&mut b), TOOLTIP_DELAY, "the bar was left");
+
+    b.cx.simulate_mouse_move(inbox, None, NONE);
+    b.wait(600);
+    b.click(inbox, NONE);
+    assert_eq!(delay(&mut b), TOOLTIP_DELAY, "a press ends it");
+}
+
+#[gpui::test]
+fn a_failure_stays_while_the_pointer_is_on_it(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.canvas.update_in(b.cx, |c, window, cx| {
+        c.fail("Claude could not be reached".into(), window, cx);
+        cx.notify();
+    });
+    b.wait(50);
+    let message = b.cx.debug_bounds("failure").expect("the message is drawn").center();
+    b.cx.simulate_mouse_move(message, None, NONE);
+    let failed = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Failed(_)));
+    b.wait(20_000);
+    assert!(failed(&mut b), "it waits for its reader");
+    b.cx.simulate_mouse_move(at(400., 300.), None, NONE);
+    b.wait(1_000);
+    assert!(failed(&mut b), "it lingers");
+    b.wait(1_500);
+    assert!(!failed(&mut b), "then it goes");
 }

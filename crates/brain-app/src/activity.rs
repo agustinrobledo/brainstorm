@@ -1,5 +1,5 @@
 //! What Claude did, as the app shows it: the glow on a node it just made or
-//! changed, and the bottom bar's list of its changes.
+//! changed, and the trays' list of its changes.
 
 use crate::boards;
 use crate::canvas::Canvas;

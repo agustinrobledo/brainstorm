@@ -2,12 +2,13 @@
 //! controls, with the part the window shows framed in color-1. Pressing on it
 //! glides the camera there; dragging steers it.
 
-use crate::bottom_bar;
+use crate::node_view;
 use crate::camera::{Camera, World, union};
 use crate::style::{self, Colors, len, space};
+use crate::toolbar::GROUP_HEIGHT;
 use brain_core::{Node, NodeKind, Rect};
 use gpui::{
-    App, Bounds, CursorStyle, Global, IntoElement, ParentElement as _, Pixels, Point, Size, Styled as _, canvas,
+    App, Bounds, CursorStyle, Global, Hsla, IntoElement, ParentElement as _, Pixels, Point, Size, Styled as _, canvas,
     div, fill, point, px, size,
 };
 use std::path::PathBuf;
@@ -15,6 +16,9 @@ use std::path::PathBuf;
 /// The minimap's box, about the window's own shape.
 const WIDTH: f32 = 200.;
 const HEIGHT: f32 = 128.;
+/// Its distance from the window's bottom edge: XS over the view controls,
+/// whose switch shows and hides it.
+const BOTTOM: f32 = space::S + GROUP_HEIGHT + space::XS;
 /// Clear space between the box's edge and the board drawn in it.
 const INSET: f32 = space::XS;
 /// The framed view never shrinks below this on the map, so it stays findable
@@ -36,14 +40,14 @@ impl Map {
         let frame = Bounds::new(
             point(
                 viewport.width - px(WIDTH + space::S),
-                viewport.height - px(bottom_bar::HEIGHT + HEIGHT),
+                viewport.height - px(BOTTOM + HEIGHT),
             ),
             size(px(WIDTH), px(HEIGHT)),
         );
         let all = union(content, shows);
         let zoom = ((WIDTH - INSET * 2.) / all.w).min((HEIGHT - INSET * 2.) / all.h);
         let mut camera = Camera { offset: point(px(0.), px(0.)), zoom };
-        camera.center_on(all, frame.size, 0.0);
+        camera.center_on(all, frame.size);
         camera.offset += frame.origin;
         Self { frame, camera }
     }
@@ -75,11 +79,12 @@ pub fn shown(camera: Camera, viewport: Size<Pixels>) -> Rect {
 
 /// `camera` moved to show `p` in the middle of `viewport`, at the same zoom.
 pub fn centered(mut camera: Camera, p: World, viewport: Size<Pixels>) -> Camera {
-    camera.center_on(Rect { x: p.x, y: p.y, w: 0., h: 0. }, viewport, 0.0);
+    camera.center_on(Rect { x: p.x, y: p.y, w: 0., h: 0. }, viewport);
     camera
 }
 
-/// The minimap: groups as frames, cards as blocks (selected ones in color-1),
+/// The minimap: groups as shaded areas, cards as blocks in their own color
+/// (gray for the uncolored, color-1 for the selected),
 /// and the view as a color-1 frame. `steering` keeps the closed hand while a drag is on.
 pub fn render(
     map: Map,
@@ -91,8 +96,20 @@ pub fn render(
 ) -> impl IntoElement {
     let groups: Vec<Bounds<Pixels>> =
         nodes.iter().filter(|n| n.kind == NodeKind::Group).map(|n| map.to_map(n.rect)).collect();
-    let cards: Vec<(Bounds<Pixels>, bool)> =
-        nodes.iter().filter(|n| n.kind != NodeKind::Group).map(|n| (map.to_map(n.rect), selected(n))).collect();
+    let cards: Vec<(Bounds<Pixels>, Hsla)> = nodes
+        .iter()
+        .filter(|n| n.kind != NodeKind::Group)
+        .map(|n| {
+            let color = if selected(n) {
+                c.accent_ink
+            } else if node_view::is_colored(n) {
+                style::chip(style::hue_of(n))
+            } else {
+                c.neutral_5
+            };
+            (map.to_map(n.rect), color)
+        })
+        .collect();
     let view = {
         let b = map.to_map(shows);
         let grown = size(b.size.width.max(px(MIN_VIEW)), b.size.height.max(px(MIN_VIEW)));
@@ -104,12 +121,11 @@ pub fn render(
         move |_, _, window, _| {
             for frame in &groups {
                 window.paint_quad(
-                    gpui::quad(*frame, px(2.), c.neutral_7.opacity(0.12), px(1.), c.neutral_7, gpui::BorderStyle::Solid),
+                    fill(*frame, c.neutral_7.opacity(0.14)).corner_radii(px(2.)),
                 );
             }
-            for (card, selected) in &cards {
-                let color = if *selected { c.accent_ink } else { c.neutral_7 };
-                window.paint_quad(fill(*card, color).corner_radii(px(1.5)));
+            for (card, color) in &cards {
+                window.paint_quad(fill(*card, *color).corner_radii(px(1.5)));
             }
             window.paint_quad(gpui::quad(
                 view,
@@ -183,7 +199,7 @@ mod tests {
     fn the_map_sits_in_the_bottom_right_corner_above_the_bar() {
         let map = Map::new(Rect { x: 0., y: 0., w: 100., h: 100. }, Rect { x: 0., y: 0., w: 1000., h: 800. }, VIEWPORT);
         assert_eq!(map.frame.right(), px(1000. - space::S));
-        assert_eq!(map.frame.bottom(), px(800. - bottom_bar::HEIGHT));
+        assert_eq!(map.frame.bottom(), px(800. - BOTTOM));
     }
 
     #[test]

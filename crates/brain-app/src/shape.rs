@@ -31,7 +31,9 @@ const HALO_RINGS: u32 = 10;
 const HALO_STEP: f32 = 1.2;
 /// A ring is a thin stroke, so the glow's strength is scaled up to read as the card glow does.
 const HALO_ALPHA: f32 = 0.28;
-const SELECTION_REACH: f32 = 5.0;
+const LIFT_STEPS: u32 = 4;
+const LIFT_STEP: f32 = 1.5;
+const SELECTION_REACH: f32 = 4.0;
 const SELECTION_WIDTH: f32 = 2.5;
 
 fn outlined(form: Form) -> bool {
@@ -88,7 +90,7 @@ fn edge(hue: f32, c: &Colors) -> Hsla {
 
 /// An ellipse or diamond as a painted path: a soft drop, the fill, a hairline
 /// edge, and the selection mark along the outline.
-fn painted(form: Form, fill_color: Hsla, hue: f32, lit: bool, glow: f32, c: Colors) -> gpui::Canvas<()> {
+fn painted(form: Form, fill_color: Hsla, hue: f32, lit: bool, dimmed: bool, glow: f32, c: Colors) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| {},
         move |b, _, window, _| {
@@ -97,8 +99,14 @@ fn painted(form: Form, fill_color: Hsla, hue: f32, lit: bool, glow: f32, c: Colo
                 let share = 1.0 - (ring - 1) as f32 / HALO_RINGS as f32;
                 stroke(window, form, grown(b, ring as f32 * HALO_STEP), c.color_1.opacity(glow * share * HALO_ALPHA), HALO_STEP * 1.5);
             }
-            let lift = Bounds::new(b.origin + point(px(0.), px(5.)), b.size);
-            fill(window, form, lift, c.shadow.opacity(if c.dark { 0.35 } else { 0.12 }));
+            // A path has no blur, so the drop is a few faint steps of it. None
+            // under a see-through shape, where it would show as a smudge.
+            if !dimmed {
+                for step in 1..=LIFT_STEPS {
+                    let lift = Bounds::new(b.origin + point(px(0.), px(step as f32 * LIFT_STEP)), b.size);
+                    fill(window, form, lift, c.shadow.opacity(if c.dark { 0.1 } else { 0.03 }));
+                }
+            }
             fill(window, form, b, fill_color);
             stroke(window, form, b, edge(hue, &c), OUTLINE_WIDTH);
             if lit {
@@ -115,6 +123,7 @@ fn painted(form: Form, fill_color: Hsla, hue: f32, lit: bool, glow: f32, c: Colo
 /// the same place.
 pub fn render(node: &Node, form: Form, bounds: Bounds<Pixels>, chrome: &Chrome, editor: Option<&Editor>, c: &Colors) -> AnyElement {
     let lit = chrome.selected || chrome.connect_target;
+    let dimmed = chrome.dimmed;
     let hue = style::hue_of(node);
     let fill_color = style::sticky(node, c);
     let detail = if editor.is_some() { 1.0 } else { chrome.detail };
@@ -153,16 +162,16 @@ pub fn render(node: &Node, form: Form, bounds: Bounds<Pixels>, chrome: &Chrome, 
     if outlined(form) {
         let c = *c;
         let shape = if chrome.reading {
-            painted(form, fill_color, hue, lit, 0.0, c)
-                .with_animation("reading", motion::pulse(), move |_, t| painted(form, fill_color, hue, lit, glow_opacity(true, 0.0, t), c))
+            painted(form, fill_color, hue, lit, dimmed, 0.0, c)
+                .with_animation("reading", motion::pulse(), move |_, t| painted(form, fill_color, hue, lit, dimmed, glow_opacity(true, 0.0, t), c))
                 .into_any_element()
         } else {
-            painted(form, fill_color, hue, lit, glow_opacity(false, chrome.fresh.glow(), 0.0), c).into_any_element()
+            painted(form, fill_color, hue, lit, dimmed, glow_opacity(false, chrome.fresh.glow(), 0.0), c).into_any_element()
         };
         return placed.child(shape).child(text).into_any_element();
     }
     let radius = if form == Form::Rounded { style::RADII.card } else { RECT_RADIUS };
-    let mut shadows = style::shadow_card(c);
+    let mut shadows = if chrome.dimmed { vec![style::ring_hairline(c)] } else { style::shadow_card(c) };
     if lit {
         shadows.extend(style::selection_rings(c));
     }

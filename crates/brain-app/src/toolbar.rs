@@ -4,30 +4,39 @@
 use crate::canvas::Canvas;
 use crate::style::{self, Colors, Typography as _, len, space, text, weight};
 use gpui::{
-    AnyView, App, ClickEvent, Context, Div, ElementId, Hsla, InteractiveElement, MouseButton,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Svg, Window, div,
+    AnyView, App, ClickEvent, Context, Div, ElementId, Global, Hsla, InteractiveElement, MouseButton,
+    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Svg, Task, Window, div,
     prelude::FluentBuilder as _, svg,
 };
 use gpui_component::tooltip::Tooltip;
+use std::time::Duration;
 
 /// One Body S control with XXS/XS padding.
 pub const CONTROL_HEIGHT: f32 = space::XXS * 2. + text::S.line;
 /// A toolbar group: XXS padding around one control.
 pub const GROUP_HEIGHT: f32 = space::XXS * 2. + CONTROL_HEIGHT;
 
-/// Toolbar group: neutral-1 pill that floats like a card, XXS padding and gap.
+/// The dock's controls are the canvas's main tools, a step larger than the rest.
+pub const DOCK_CONTROL: f32 = 40.;
+pub const DOCK_ICON: f32 = 20.;
+/// The dock: XXS padding around one of its controls.
+pub const DOCK_HEIGHT: f32 = space::XXS * 2. + DOCK_CONTROL;
+
+/// Toolbar group: a floating bar in the tools' fill, XXS padding and gap.
+/// Takes `style::on_tools` colors, as everything inside it does. Its corners
+/// are concentric with its controls'.
 pub fn group(c: &Colors) -> Div {
     div()
         .flex()
         .items_stretch()
         .gap(len(space::XXS))
         .p(len(space::XXS))
-        .rounded_full()
+        .rounded(len(style::RADII.s + space::XXS))
         .bg(c.neutral_1)
-        .shadow(style::shadow_card(c))
+        .shadow(style::shadow_tools(c))
 }
 
-/// Toolbar control: XXS/XS padding, a pill, Body S medium, neutral-3 on
+/// Toolbar control: XXS/XS padding, radius S, Body S medium, neutral-3 on
 /// hover, moved down by the press distance while pressed. The press never
 /// reaches the canvas.
 pub fn control(
@@ -47,7 +56,7 @@ pub fn pressable(
     cx: &mut Context<Canvas>,
     on_click: impl Fn(&mut Canvas, &mut Window, &mut Context<Canvas>) + 'static,
 ) -> Stateful<Div> {
-    div()
+    let el = div()
         .id(id)
         .relative()
         .flex()
@@ -55,7 +64,7 @@ pub fn pressable(
         .gap(len(space::XS))
         .px(len(space::XS))
         .py(len(space::XXS))
-        .rounded_full()
+        .rounded(len(style::RADII.s))
         .text_style(text::S)
         .font_weight(weight::MEDIUM)
         .text_color(c.neutral_10)
@@ -66,7 +75,8 @@ pub fn pressable(
             window.prevent_default();
             cx.stop_propagation();
         })
-        .on_click(cx.listener(move |canvas, _: &ClickEvent, window, cx| on_click(canvas, window, cx)))
+        .on_click(cx.listener(move |canvas, _: &ClickEvent, window, cx| on_click(canvas, window, cx)));
+    shares_tooltip_wait(el, cx)
 }
 
 /// A 1em Phosphor icon in `color`.
@@ -79,9 +89,10 @@ pub fn row_icon(path: &'static str, color: Hsla, c: &Colors) -> Svg {
     on_row(icon(path, color), color, Highlight::Pointer, c)
 }
 
-/// The theme's vertical Separator: XXS wide, painting a 1px leading edge.
+/// The theme's vertical Separator: XXS wide with a 1px line down its middle,
+/// so what stands on either side is equally far from it.
 pub fn vertical_separator(c: &Colors) -> Div {
-    div().flex_none().w(len(space::XXS)).my(len(space::XS)).border_l_1().border_color(c.neutral_4)
+    div().flex_none().self_stretch().w(len(space::XXS)).my(len(space::XS)).flex().justify_center().child(div().w(gpui::px(1.)).bg(c.neutral_4))
 }
 
 /// A shortcut, written as macOS menus show one: a single run of key symbols
@@ -105,11 +116,58 @@ pub fn row_note(note: impl Into<SharedString>, c: &Colors) -> Stateful<Div> {
     on_row_text("row-note", div().flex_none().ml(len(space::S)).text_style(text::XS).font_features(style::tabular()), c.neutral_7, Highlight::Pointer, c).child(note.into())
 }
 
+/// How long the pointer rests on a control before its tooltip shows.
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+/// How long after a tooltip closes the next one still shows at once.
+pub const TOOLTIP_WARM: Duration = Duration::from_millis(300);
+
+/// Whether a tooltip is up or has only just closed. The first one waits, and
+/// from there the pointer reads its way along a bar without waiting again.
+#[derive(Default)]
+struct Tooltips {
+    warm: bool,
+    /// Ends `warm`; replaced as each control is left, dropped when a tooltip shows.
+    cooling: Option<Task<()>>,
+}
+impl Global for Tooltips {}
+
+/// The wait before a control's tooltip shows.
+pub fn tooltip_delay(cx: &App) -> Duration {
+    if cx.try_global::<Tooltips>().is_some_and(|t| t.warm) { Duration::ZERO } else { TOOLTIP_DELAY }
+}
+
+fn set_tooltips_warm(warm: bool, cx: &mut App) {
+    let was = std::mem::replace(cx.default_global::<Tooltips>(), Tooltips { warm, cooling: None }).warm;
+    if was != warm {
+        // Each control holds the delay it was drawn with.
+        cx.refresh_windows();
+    }
+}
+
+/// Makes `el`'s tooltip one of the bars' tooltips: once one has shown, the
+/// others show at once until `TOOLTIP_WARM` after the pointer leaves. A press
+/// ends that, so the tooltip it dismissed does not come straight back.
+pub fn shares_tooltip_wait(el: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    el.tooltip_show_delay(tooltip_delay(cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| set_tooltips_warm(false, cx))
+        .on_hover(|over, _, cx| {
+            if *over || tooltip_delay(cx) == TOOLTIP_DELAY {
+                return;
+            }
+            let cooling = cx.spawn(async move |cx| {
+                cx.background_executor().timer(TOOLTIP_WARM).await;
+                cx.update(|cx| set_tooltips_warm(false, cx));
+            });
+            cx.global_mut::<Tooltips>().cooling = Some(cooling);
+        })
+}
+
 /// A tooltip for a control: `label`, then its shortcut. gpui-component's
 /// tooltip supplies the placement and motion; the surface is the theme's Popover.
 pub fn tooltip(label: &'static str, keys: Option<&'static str>, c: &Colors) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let c = *c;
     move |window, cx| {
+        set_tooltips_warm(true, cx);
         Tooltip::element(move |_, _| {
             div()
                 .flex()
@@ -123,7 +181,8 @@ pub fn tooltip(label: &'static str, keys: Option<&'static str>, c: &Colors) -> i
         .bg(c.popup)
         .border_0()
         .rounded(len(style::RADII.s))
-        .shadow(style::shadow_m(&c))
+        // Its edge shows where it lies over the bar it came from.
+        .shadow(style::shadow_tools(&c))
         .px(len(space::XS))
         .py(len(space::XXS))
         .build(window, cx)
@@ -167,6 +226,21 @@ pub fn menu_surface<E: Styled>(el: E, c: &Colors) -> E {
         .border_1()
         .border_color(c.neutral_10.opacity(style::HAIRLINE))
         .shadow(style::shadow_m(c))
+}
+
+/// A popover out of a bar, as tall as `max_height` allows. The caller places
+/// and sizes it; the content inside it scrolls. Wrapping the positioned
+/// element itself in a scrollable would drop its positioning.
+pub fn popover(c: &Colors, max_height: Pixels) -> Div {
+    let el = div()
+        .absolute()
+        .max_h(max_height)
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    menu_surface(el, c).text_style(text::S).font_weight(weight::REGULAR).text_color(c.neutral_10)
 }
 
 /// Which row of a menu is highlighted. A menu the keyboard walks keeps one

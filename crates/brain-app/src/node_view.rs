@@ -331,7 +331,9 @@ pub fn render(
         return crate::shape::render(node, form, bounds, &chrome, editor, &c);
     }
 
-    let mut shadows = style::shadow_card(&c);
+    // Out of the spotlight the whole card is see-through, and a shadow would
+    // show through its face as a smudge.
+    let mut shadows = if chrome.dimmed { vec![style::ring_hairline(&c)] } else { style::shadow_card(&c) };
     if lit {
         shadows.extend(style::selection_rings(&c));
     }
@@ -382,6 +384,11 @@ fn is_sticky(node: &Node) -> bool {
     node.kind == NodeKind::Note && node.body.trim().is_empty() && node.cover.is_none()
 }
 
+/// Whether a node is drawn in a color of its own rather than on the card surface.
+pub fn is_colored(node: &Node) -> bool {
+    is_sticky(node) || node.color.is_some() || matches!(node.kind, NodeKind::Shape { .. })
+}
+
 /// Claude is reading this card: a glow in the selection color pulses around
 /// it. Claude just changed it: the same glow, steady, at the strength the
 /// canvas gives. A shadow, so it sits outside the card where the selection
@@ -429,14 +436,12 @@ fn cover_view(t: &Parts) -> Option<gpui::Img> {
     Some(img(path.clone()).flex_none().w_full().h(len(t.layout.preview)).object_fit(ObjectFit::Cover).rounded_t(len(style::RADII.card)))
 }
 
-/// A group: a see-through frame with its name in a header strip. No fill and
-/// no elevation, so the cards it holds stay the surfaces. The selection ring
-/// is the frame's own edge, because a shadow would fill the frame.
-/// How strong a group's dashed edge is next to the accent.
-const GROUP_EDGE: f32 = 0.35;
-/// How strong the accent tints a group's title pill over the card surface.
-const GROUP_TITLE_TINT: f32 = 0.16;
+/// How strongly the page's text color shades a group's area.
+const GROUP_FILL: f32 = 0.05;
 
+/// A group: a shaded area of the page with its name in a header strip. No
+/// elevation, so the cards it holds stay the surfaces. The selection ring is
+/// the area's own edge, because a shadow would fill it.
 fn group_frame(placed: Div, lit: bool, detail: f32, t: &Parts, c: &Colors) -> Div {
     let header = div().h(len(GROUP_HEADER)).flex().items_center().when(detail < 1.0, |el| el.opacity(detail));
     let header = match t.editor {
@@ -446,23 +451,17 @@ fn group_frame(placed: Div, lit: bool, detail: f32, t: &Parts, c: &Colors) -> Di
             t.layout.title.style,
             t.layout.title.weight,
         )),
-        // The pill's padding comes out of the header's, so the text stays where the layout wrapped it.
-        None => header.px(len(space::M - space::XS)).child(
-            div()
-                .min_w_0()
-                .px(len(space::XS))
-                .rounded_full()
-                .bg(c.popup.blend(c.accent_ink.opacity(GROUP_TITLE_TINT)))
-                .text_color(c.accent_ink)
-                .child(title_view(&t.layout.title, t.node, c).min_w_0()),
-        ),
+        // On the page, not on a card: the page's ink.
+        None => header
+            .px(len(space::M))
+            .child(title_view(&t.layout.title, t.node, c).min_w_0().text_color(c.page_text)),
     };
-    let frame = if lit {
-        placed.border_2().border_color(c.color_1)
-    } else {
-        placed.border_2().border_dashed().border_color(c.color_1.opacity(GROUP_EDGE))
-    };
-    frame.child(header)
+    // The edge is always there, so selecting moves nothing inside.
+    placed
+        .bg(c.page_text.opacity(GROUP_FILL))
+        .border_2()
+        .border_color(if lit { c.color_1 } else { gpui::transparent_black() })
+        .child(header)
 }
 
 struct Parts<'a> {

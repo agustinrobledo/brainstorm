@@ -10,7 +10,7 @@ use crate::editor::{Editor, Field};
 use crate::interaction::{
     Hit, Interaction, MIN_SHAPE_SIZE, MIN_NODE_SIZE, drag_set, hit_test, marquee_hits, rect_between, resized,
 };
-use crate::tool_rail::{self, Tool};
+use crate::tools::Tool;
 use crate::selection_bar;
 use crate::inbox::InboxDrag;
 use crate::kind;
@@ -21,7 +21,7 @@ use crate::bruma;
 use crate::node_view::{self, Chrome, Fresh};
 use crate::palette::{self, Palette};
 use crate::boards::Menu;
-use crate::bottom_bar::{self, Popovers};
+use crate::bottom_bar::{self, Shows};
 use crate::align::{self, Align, Axis};
 use crate::arrange;
 use crate::think::{self, Ask, Organize, Organizer, Question, Source, Thinker, Thought, Topic};
@@ -125,6 +125,8 @@ const FILE_ROW_GAP: f32 = 40.0;
 /// Past this many sources the new notes sit by the selection without edges.
 const MAX_EDGE_SOURCES: usize = 4;
 const FAILURE_SHOWN: Duration = Duration::from_secs(6);
+/// How long it stays once the pointer leaves it.
+const FAILURE_LINGERS: Duration = Duration::from_secs(2);
 /// Fewer loose notes than this have no topics worth finding.
 pub const MIN_LOOSE: usize = 3;
 
@@ -153,7 +155,7 @@ impl Thinking {
     }
 }
 
-/// The bottom bar's popovers. At most one is open, so opening one closes the rest.
+/// The bars' popovers. At most one is open, so opening one closes the rest.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Popover {
     Shortcuts,
@@ -161,7 +163,7 @@ pub enum Popover {
     Inbox,
     Trash,
     Views,
-    /// The forms a shape can take, beside the tool rail.
+    /// The forms a shape can take, over the dock.
     Shapes,
 }
 
@@ -197,7 +199,7 @@ pub fn bind_keys(cx: &mut App) {
     let boards = ["secondary-1", "secondary-2", "secondary-3", "secondary-4", "secondary-5", "secondary-6", "secondary-7", "secondary-8", "secondary-9"];
     let boards: Vec<_> = boards.into_iter().enumerate().map(|(ix, keys)| binding(keys, SwitchBoard(ix), Some(CONTEXT), cx)).collect();
     cx.bind_keys(boards);
-    let tools: Vec<_> = tool_rail::ENTRIES.iter().map(|e| binding(&e.key.to_ascii_lowercase(), PickTool(e.tool), Some(CONTEXT), cx)).collect();
+    let tools: Vec<_> = crate::tools::ENTRIES.iter().map(|e| binding(&e.key.to_ascii_lowercase(), PickTool(e.tool), Some(CONTEXT), cx)).collect();
     cx.bind_keys(tools);
     let go = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
     // ⌃⌥ and not ⌥⇧ saves: see views.rs.
@@ -243,13 +245,13 @@ pub struct Canvas {
     /// Repaints while anything is fresh.
     fresh_timer: Option<Task<()>>,
     /// The popover that is open.
-    popover: Option<Popover>,
+    pub(crate) popover: Option<Popover>,
     /// The activity list's rows, newest first; loaded each time it opens.
-    activity_rows: Vec<Activity>,
+    pub(crate) activity_rows: Vec<Activity>,
     /// Activity arrived since the list was last open.
-    activity_unseen: bool,
+    pub(crate) activity_unseen: bool,
     /// What waits in the inbox, newest first.
-    inbox: Vec<Node>,
+    pub(crate) inbox: Vec<Node>,
     /// The open board's saved views, by slot.
     views: Vec<View>,
     /// The Arrange menu is open.
@@ -258,7 +260,7 @@ pub struct Canvas {
     view_at: Option<u8>,
     renaming_view: Option<views::Renaming>,
     /// What waits in the trash, most recently deleted first.
-    trash: Vec<Trashed>,
+    pub(crate) trash: Vec<Trashed>,
     edit_session: u64,
     selection: BTreeSet<NodeId>,
     selected_edge: Option<(NodeId, NodeId)>,
@@ -268,7 +270,7 @@ pub struct Canvas {
     interaction: Interaction,
     /// What a press on empty canvas does; back to `Select` after one use.
     tool: Tool,
-    /// The form the rail's shape button makes.
+    /// The form the dock's shape button makes.
     last_form: Form,
     hovered: Option<NodeId>,
     space_held: bool,
@@ -281,6 +283,8 @@ pub struct Canvas {
     palette: Option<Palette>,
     /// Where the title bar laid out its search field: the palette opens there.
     pub search_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// Where the title bar laid out the trays, so their lists open right under them.
+    pub trays_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub settings: Option<crate::settings::Settings>,
     thinking: Thinking,
     thinker: Thinker,
@@ -289,8 +293,6 @@ pub struct Canvas {
     organizer: Organizer,
     /// Clears `Thinking::Failed`; replaced with each failure so an old one cannot cut a new one short.
     failure_timer: Option<Task<()>>,
-    ask_shown: bool,
-    ask_appearance: usize,
     capture_running: Arc<AtomicBool>,
     /// File nodes on this board whose file is no longer where they point.
     missing: BTreeSet<NodeId>,
@@ -344,7 +346,7 @@ impl Canvas {
         let saved_views = store.views(store.board())?;
         let trash = store.trash()?;
         let mut camera = Camera::default();
-        camera.fit(graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
+        camera.fit(graph.nodes.iter().map(|n| n.rect), window.viewport_size());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let _refocus = cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx));
@@ -405,10 +407,9 @@ impl Canvas {
             zen: Zen::Closed,
             palette: None,
             search_bounds: Rc::default(),
+            trays_bounds: Rc::default(),
             settings: None,
             thinking: Thinking::Idle,
-            ask_shown: false,
-            ask_appearance: 0,
             thinker: Arc::new(think::claude),
             reveal: |path, cx| cx.reveal_path(path),
             organizer: Arc::new(think::organize),
@@ -681,6 +682,8 @@ impl Canvas {
     /// Puts `to` in the popover slot, replacing whatever was there.
     fn set_popover(&mut self, to: Option<Popover>) {
         self.popover = to;
+        // Arrange's menu shares the slot: one list is open at a time.
+        self.arrange_open &= to.is_none();
         if to == Some(Popover::Activity) {
             self.activity_unseen = false;
             self.load_activity();
@@ -984,7 +987,7 @@ impl Canvas {
             Some(camera) => *camera,
             None => {
                 let mut camera = Camera::default();
-                camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
+                camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size());
                 camera
             }
         };
@@ -1045,7 +1048,7 @@ impl Canvas {
         self.raised.clear();
         self.reload(window, cx);
         let mut camera = Camera::default();
-        camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
+        camera.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size());
         self.camera = self.cameras.get(self.store.board()).copied().unwrap_or(camera);
         self.focus.focus(window, cx);
         cx.notify();
@@ -1534,7 +1537,7 @@ impl Canvas {
             self.switch_board(&node.board, window, cx);
         }
         if let Some(node) = self.node(id) {
-            self.camera.center_on(node.rect, window.viewport_size(), crate::tool_rail::INSET);
+            self.camera.center_on(node.rect, window.viewport_size());
             self.selection = BTreeSet::from([id.clone()]);
             self.raise(std::slice::from_ref(id));
         }
@@ -1542,12 +1545,22 @@ impl Canvas {
     }
 
 
+    /// Whether a list or field lies over the canvas, which Escape closes before
+    /// it drops the tool under it.
+    fn list_open(&self) -> bool {
+        self.popover.is_some()
+            || self.arrange_open
+            || self.palette.is_some()
+            || self.app_menu.is_some()
+            || matches!(self.thinking, Thinking::Choosing(_))
+            || !matches!(self.board_menu, Menu::Closed)
+    }
+
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             self.close_settings(cx);
-        } else if self.tool != Tool::Select {
+        } else if self.tool != Tool::Select && !self.list_open() {
             self.tool = Tool::Select;
-            self.close_popover(Popover::Shapes);
             if matches!(self.interaction, Interaction::Placing { .. }) {
                 self.interaction = Interaction::Idle;
             }
@@ -1659,7 +1672,9 @@ impl Canvas {
     }
 
     pub fn toggle_arrange(&mut self, cx: &mut Context<Self>) {
-        self.arrange_open = !self.arrange_open;
+        let open = !self.arrange_open;
+        self.close_popovers();
+        self.arrange_open = open;
         cx.notify();
     }
 
@@ -1925,7 +1940,7 @@ impl Canvas {
     }
 
     /// What Claude said: new notes beside the selection as one undo step, or a
-    /// message in the bottom bar.
+    /// message over the dock.
     fn thought(&mut self, answer: Result<Vec<Thought>>, window: &mut Window, cx: &mut Context<Self>) {
         let Thinking::Running { board, anchor, from, label, .. } =
             std::mem::replace(&mut self.thinking, Thinking::Idle)
@@ -1972,15 +1987,28 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Shows `message` in the bottom bar for a few seconds.
+    /// Shows `message` over the dock for a few seconds.
     fn fail(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         self.thinking = Thinking::Failed(message);
-        self.failure_timer = Some(self.after(FAILURE_SHOWN, window, cx, |this, _, cx| {
+        self.clear_failure_after(FAILURE_SHOWN, window, cx);
+    }
+
+    fn clear_failure_after(&mut self, delay: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure_timer = Some(self.after(delay, window, cx, |this, _, cx| {
             if matches!(this.thinking, Thinking::Failed(_)) {
                 this.thinking = Thinking::Idle;
                 cx.notify();
             }
         }));
+    }
+
+    /// Keeps the failure up while the pointer is `over` it, and for a moment after.
+    pub fn hold_failure(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if over {
+            self.failure_timer = None;
+        } else if matches!(self.thinking, Thinking::Failed(_)) {
+            self.clear_failure_after(FAILURE_LINGERS, window, cx);
+        }
     }
 
     /// Logs the step `record` just pushed as Claude's and marks what it left,
@@ -2002,7 +2030,7 @@ impl Canvas {
         let rects = self.graph.nodes.iter().filter(|n| sources.contains(&n.id) || created.contains(&n.id)).map(|n| n.rect);
         let Some(all) = rects.reduce(crate::camera::union) else { return };
         let mut to = self.camera;
-        if to.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT, crate::tool_rail::INSET) {
+        if to.reveal(all, window.viewport_size(), top_bar::HEIGHT, bottom_bar::HEIGHT) {
             self.glide_to(to, window, cx);
         }
     }
@@ -2059,17 +2087,10 @@ impl Canvas {
         !landed
     }
 
-    /// The Ask Claude button is on the bar while something is selected, and
-    /// stays while a request is open, running or failed. Returns its appearance
-    /// number when it is there: a new one each time it comes back, so its
-    /// entrance plays once per appearance.
-    fn sync_ask_button(&mut self) -> Option<usize> {
-        let shown = !self.selection.is_empty() || !matches!(self.thinking, Thinking::Idle);
-        if shown && !self.ask_shown {
-            self.ask_appearance += 1;
-        }
-        self.ask_shown = shown;
-        shown.then_some(self.ask_appearance)
+    /// Whether the Ask Claude button is lit: something is selected, or a
+    /// request is open, running or failed.
+    pub(crate) fn ask_ready(&self) -> bool {
+        !self.selection.is_empty() || !matches!(self.thinking, Thinking::Idle)
     }
 
     /// Clipboard image bytes become an image, copied files become what a drop
@@ -2154,7 +2175,7 @@ impl Canvas {
     /// sees where the overview came from.
     fn fit_all(&mut self, _: &FitAll, window: &mut Window, cx: &mut Context<Self>) {
         let mut to = self.camera;
-        to.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size(), tool_rail::INSET);
+        to.fit(self.graph.nodes.iter().map(|n| n.rect), window.viewport_size());
         self.glide_to(to, window, cx);
         cx.notify();
     }
@@ -2367,7 +2388,7 @@ impl Canvas {
         }
     }
 
-    /// Makes `tool` the one a press uses. Picking a shape remembers its form for the rail.
+    /// Makes `tool` the one a press uses. Picking a shape remembers its form for the dock.
     pub fn pick_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_editing(window, cx);
         self.close_popover(Popover::Shapes);
@@ -3066,7 +3087,6 @@ impl Render for Canvas {
                 window.request_animation_frame();
             }
         }
-        let ask = self.sync_ask_button();
         let arrange_count = self.arrange_count();
         let camera = self.camera;
         let c = style::colors(cx);
@@ -3259,7 +3279,6 @@ impl Render for Canvas {
             }
             _ => None,
         };
-        let rail = tool_rail::render(self.tool, self.last_form, self.popover == Some(Popover::Shapes), &c, cx);
         let bar = self.selection_bar().map(|bar| selection_bar::render(&bar, viewport.size, &c, cx));
 
         let mut root = div()
@@ -3434,27 +3453,25 @@ impl Render for Canvas {
                         .inset_0()
                         .opacity(1.0 - cover)
                         .children(map)
-                        .child(rail)
                         .children(bar)
                         .child(bottom_bar::render(
-                            Popovers {
-                                open: self.popover,
-                                activity: &self.activity_rows,
-                                activity_unseen: self.activity_unseen,
-                                inbox: &self.inbox,
+                            Shows {
+                                popover: self.popover,
+                                tool: self.tool,
+                                last_form: self.last_form,
+                                thinking: &self.thinking,
+                                ask_ready: self.ask_ready(),
                                 views: &self.views,
                                 renaming: self.renaming_view.as_ref(),
                                 arrange: (arrange_count >= 2).then_some(bottom_bar::Arrange { open: self.arrange_open, count: arrange_count }),
-                                trash: &self.trash,
+                                zoom: camera.zoom,
+                                minimap: minimap::is_shown(cx),
                             },
-                            &self.thinking,
-                            ask,
-                            camera.zoom,
-                            minimap::is_shown(cx),
                             viewport.size,
                             cx,
                         ))
-                        .child(top_bar::render(self, cx)),
+                        .child(top_bar::render(self, viewport.size.width, cx))
+                        .children(crate::trays::overlay(self, viewport.size, cx)),
                 )
             })
             .children(ghost.map(|(label, g)| {

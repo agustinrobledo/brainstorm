@@ -96,7 +96,7 @@ impl Trip {
         tasks: [Task<()>; 2],
     ) -> Self {
         let mut land = leave;
-        land.center_on(to_rect, viewport, crate::tool_rail::INSET);
+        land.center_on(to_rect, viewport);
         let (a, b) = (from_rect.center(), to_rect.center());
         let way = (b.0 - a.0).hypot(b.1 - a.1) * leave.zoom;
         let span = f32::from(viewport.width).hypot(f32::from(viewport.height)).max(1.0);
@@ -169,7 +169,7 @@ mod tests {
 
     fn trip(started: Instant) -> Trip {
         let mut leave = Camera::default();
-        leave.center_on(A, VIEW, 0.0);
+        leave.center_on(A, VIEW);
         let ghost = Ghost { label: "B".into(), from: Bounds::new(point(px(40.), px(300.)), gpui::size(px(20.), px(22.))) };
         Trip::new((NodeId("a".into()), A), (NodeId("b".into()), B), Some(ghost), leave, VIEW, started, [Task::ready(()), Task::ready(())])
     }
@@ -189,7 +189,7 @@ mod tests {
         assert!(centered_x(middle) > 100.0 && centered_x(middle) < 3100.0);
         assert!(middle.zoom < 0.7, "a long way zooms out in the air, to {}", middle.zoom);
         let landed = at(700);
-        let landing = crate::tool_rail::INSET + (1000. - crate::tool_rail::INSET) / 2.;
+        let landing = 1000. / 2.;
         assert_eq!((landed.to_world(point(px(landing), px(400.))).x, landed.zoom), (3100.0, 1.0));
         assert!(trip.is_moving(t0 + ARRIVE_AT));
         assert!(!trip.is_moving(t0 + END));

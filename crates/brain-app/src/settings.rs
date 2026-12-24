@@ -206,6 +206,8 @@ pub fn render(settings: &Settings, cx: &mut Context<Canvas>) -> impl IntoElement
         .flex_col()
         .gap(len(space::XXS))
         .p(len(space::XS))
+        // GPUI clips to the dialog's rectangle, not its corners.
+        .rounded_l(len(style::RADII.m))
         .bg(c.neutral_1)
         .child(div().px(len(space::XS)).py(len(space::XXS)).text_style(text::M).font_weight(weight::MEDIUM).child("Settings"))
         .children(Section::ALL.into_iter().map(|section| {
@@ -324,7 +326,7 @@ fn button(
     .text_color(ink)
     .whitespace_nowrap()
     .child(label.into());
-    if enabled { button.hover(|el| el.opacity(0.88)) } else { button.opacity(style::DIM_OPACITY * 2.).cursor_default() }
+    if enabled { button.hover(|el| el.opacity(0.88)) } else { button.opacity(style::DISABLED_OPACITY).cursor_default() }
 }
 
 /// The theme's Switch at track height `SWITCH`: color-1 when on, neutral-4
@@ -349,7 +351,7 @@ fn switch(
         .rounded_full()
         .bg(if on { c.color_1 } else { c.neutral_4 })
         .when(enabled, |el| el.cursor_pointer())
-        .when(!enabled, |el| el.opacity(style::DIM_OPACITY * 2.))
+        .when(!enabled, |el| el.opacity(style::DISABLED_OPACITY))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
