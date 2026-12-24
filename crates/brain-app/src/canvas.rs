@@ -125,6 +125,8 @@ const FILE_ROW_GAP: f32 = 40.0;
 /// Past this many sources the new notes sit by the selection without edges.
 const MAX_EDGE_SOURCES: usize = 4;
 const FAILURE_SHOWN: Duration = Duration::from_secs(6);
+/// How long it stays once the pointer leaves it.
+const FAILURE_LINGERS: Duration = Duration::from_secs(2);
 /// Fewer loose notes than this have no topics worth finding.
 pub const MIN_LOOSE: usize = 3;
 
@@ -680,6 +682,8 @@ impl Canvas {
     /// Puts `to` in the popover slot, replacing whatever was there.
     fn set_popover(&mut self, to: Option<Popover>) {
         self.popover = to;
+        // Arrange's menu shares the slot: one list is open at a time.
+        self.arrange_open &= to.is_none();
         if to == Some(Popover::Activity) {
             self.activity_unseen = false;
             self.load_activity();
@@ -1541,12 +1545,22 @@ impl Canvas {
     }
 
 
+    /// Whether a list or field lies over the canvas, which Escape closes before
+    /// it drops the tool under it.
+    fn list_open(&self) -> bool {
+        self.popover.is_some()
+            || self.arrange_open
+            || self.palette.is_some()
+            || self.app_menu.is_some()
+            || matches!(self.thinking, Thinking::Choosing(_))
+            || !matches!(self.board_menu, Menu::Closed)
+    }
+
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             self.close_settings(cx);
-        } else if self.tool != Tool::Select {
+        } else if self.tool != Tool::Select && !self.list_open() {
             self.tool = Tool::Select;
-            self.close_popover(Popover::Shapes);
             if matches!(self.interaction, Interaction::Placing { .. }) {
                 self.interaction = Interaction::Idle;
             }
@@ -1658,7 +1672,9 @@ impl Canvas {
     }
 
     pub fn toggle_arrange(&mut self, cx: &mut Context<Self>) {
-        self.arrange_open = !self.arrange_open;
+        let open = !self.arrange_open;
+        self.close_popovers();
+        self.arrange_open = open;
         cx.notify();
     }
 
@@ -1974,12 +1990,25 @@ impl Canvas {
     /// Shows `message` over the dock for a few seconds.
     fn fail(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         self.thinking = Thinking::Failed(message);
-        self.failure_timer = Some(self.after(FAILURE_SHOWN, window, cx, |this, _, cx| {
+        self.clear_failure_after(FAILURE_SHOWN, window, cx);
+    }
+
+    fn clear_failure_after(&mut self, delay: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure_timer = Some(self.after(delay, window, cx, |this, _, cx| {
             if matches!(this.thinking, Thinking::Failed(_)) {
                 this.thinking = Thinking::Idle;
                 cx.notify();
             }
         }));
+    }
+
+    /// Keeps the failure up while the pointer is `over` it, and for a moment after.
+    pub fn hold_failure(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if over {
+            self.failure_timer = None;
+        } else if matches!(self.thinking, Thinking::Failed(_)) {
+            self.clear_failure_after(FAILURE_LINGERS, window, cx);
+        }
     }
 
     /// Logs the step `record` just pushed as Claude's and marks what it left,

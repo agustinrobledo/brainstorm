@@ -25,6 +25,8 @@ pub struct Bar {
 
 const ITEM: f32 = 30.0;
 const DOT: f32 = 18.0;
+/// The ring around the color in use: 2px of line, 2px off the dot.
+const RING: f32 = DOT + 8.;
 /// Room between the bar and the selection.
 const GAP: f32 = space::XS;
 
@@ -68,7 +70,20 @@ pub fn place(around: Bounds<Pixels>, shapes: bool, viewport: Size<Pixels>) -> Po
 pub fn render(bar: &Bar, viewport: Size<Pixels>, c: &Colors, cx: &mut Context<Canvas>) -> AnyElement {
     let at = place(bar.around, bar.shapes, viewport);
     let c = &style::on_tools(c);
-    let ring = |on: bool| if on { vec![style::ring(c.color_1)] } else { vec![style::ring_hairline(c)] };
+    // Light, with a gap: the accent is lost around a swatch of its own hue. A
+    // border, since a shadow's spread does not round with its circle.
+    let ringed = |on: bool, dot: gpui::Div| {
+        gpui::div()
+            .flex_none()
+            .size(len(RING))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_2()
+            .border_color(if on { c.neutral_10 } else { gpui::transparent_black() })
+            .child(dot)
+    };
 
     let auto = control("color-auto", c, cx, |canvas, window, cx| canvas.apply_color(None, window, cx))
         .size(len(ITEM))
@@ -76,7 +91,8 @@ pub fn render(bar: &Bar, viewport: Size<Pixels>, c: &Colors, cx: &mut Context<Ca
         .justify_center()
         .tooltip(toolbar::tooltip("Automatic color", None, c))
         .debug_selector(|| "color-auto".into())
-        .child(
+        .child(ringed(
+            bar.color == Some(None),
             gpui::div()
                 .size(len(DOT))
                 .rounded_full()
@@ -84,12 +100,12 @@ pub fn render(bar: &Bar, viewport: Size<Pixels>, c: &Colors, cx: &mut Context<Ca
                 .items_center()
                 .justify_center()
                 .bg(c.neutral_4)
-                .shadow(ring(bar.color == Some(None)))
+                .shadow(vec![style::ring_hairline(c)])
                 .text_style(text::XS)
                 .font_weight(weight::MEDIUM)
                 .text_color(c.neutral_8)
                 .child("A"),
-        );
+        ));
     let swatches = Hue::ALL.map(|hue| {
         control(format!("color-{}", hue.as_str()), c, cx, move |canvas, window, cx| canvas.apply_color(Some(hue), window, cx))
             .size(len(ITEM))
@@ -97,13 +113,14 @@ pub fn render(bar: &Bar, viewport: Size<Pixels>, c: &Colors, cx: &mut Context<Ca
             .justify_center()
             .tooltip(toolbar::tooltip(hue_label(hue), None, c))
             .debug_selector(move || format!("color-{}", hue.as_str()))
-            .child(
+            .child(ringed(
+                bar.color == Some(Some(hue)),
                 gpui::div()
                     .size(len(DOT))
                     .rounded_full()
                     .bg(style::chip(style::hue_degrees(hue)))
-                    .shadow(ring(bar.color == Some(Some(hue)))),
-            )
+                    .shadow(vec![style::ring_hairline(c)]),
+            ))
     });
     let forms = Form::ALL.map(|form| {
         let e = entry(crate::tools::Tool::Shape(form));

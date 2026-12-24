@@ -40,7 +40,8 @@ pub fn render(field: &Field, organizable: bool, cx: &mut Context<Canvas>) -> imp
         .flex()
         .justify_center()
         .items_end()
-        .pb(px(bottom_bar::HEIGHT))
+        // XS over the dock, as every list over a bar.
+        .pb(px(bottom_bar::HEIGHT - space::S + space::XS))
         .on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| {
             cx.stop_propagation();
             canvas.close_ask_field(window, cx);

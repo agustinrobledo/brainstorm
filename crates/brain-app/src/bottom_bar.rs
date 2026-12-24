@@ -66,6 +66,8 @@ pub fn render(shows: Shows, viewport: Size<Pixels>, cx: &mut Context<Canvas>) ->
     let compact = viewport.width < px(COMPACT_BELOW);
     // Room between the top bar and a popover's anchor, less an S margin.
     let room = viewport.height - px(top_bar::HEIGHT + GROUP_HEIGHT + space::S * 3.);
+    // Over Arrange, where that stands over the dock.
+    let failure_bottom = HEIGHT + if shows.arrange.is_some() && viewport.width < px(ARRANGE_BESIDE_FROM) { DOCK_HEIGHT + space::XS } else { 0. };
     let failure = match shows.thinking {
         Thinking::Failed(message) => Some(message.clone()),
         _ => None,
@@ -81,19 +83,22 @@ pub fn render(shows: Shows, viewport: Size<Pixels>, cx: &mut Context<Canvas>) ->
     let beside = viewport.width >= px(ARRANGE_BESIDE_FROM);
     let arrange = shows.arrange.as_ref().map(|arrange| {
         let menu = arrange.open.then(|| {
-            let room = if beside { room } else { room - px(DOCK_HEIGHT) };
+            let room = room - px(DOCK_HEIGHT - GROUP_HEIGHT);
+            let room = if beside { room } else { room - px(DOCK_HEIGHT + space::XS) };
             let rows = arrange_menu(arrange.count, &c, cx).id("arrange-menu").flex_1().min_h_0().overflow_y_scroll();
             let menu = toolbar::popover(&c, room).left_0().w(px(MENU_WIDTH)).child(rows);
-            toolbar::popover_enter(menu, "arrange-enter", |el, d| el.bottom(len(GROUP_HEIGHT + space::XS - d)), cx)
+            toolbar::popover_enter(menu, "arrange-enter", |el, d| el.bottom(len(DOCK_HEIGHT + space::XS - d)), cx)
         });
         let button = control("arrange", &t, cx, |canvas, _, cx| canvas.toggle_arrange(cx))
             .debug_selector(|| "arrange-button".into())
+            // As tall as the dock it stands beside.
+            .h(len(DOCK_CONTROL))
             .when(arrange.open, |el| el.bg(t.neutral_3))
             .child("Arrange");
         group(&t)
             .absolute()
             .map(|el| if beside {
-                el.left(relative(1.)).ml(len(space::XS)).bottom(len((DOCK_HEIGHT - GROUP_HEIGHT) / 2.))
+                el.left(relative(1.)).ml(len(space::XS)).bottom_0()
             } else {
                 el.right_0().bottom(len(DOCK_HEIGHT + space::XS))
             })
@@ -119,12 +124,17 @@ pub fn render(shows: Shows, viewport: Size<Pixels>, cx: &mut Context<Canvas>) ->
         // sliding under it.
         .child(div().flex_1())
         .child(div().relative().flex_none().child(dock).children(arrange))
-        // No listeners and no occlusion: presses pass through to the canvas.
+        // No occlusion: presses pass through to the canvas.
         .children(failure.map(|message| {
-            div().absolute().bottom(len(HEIGHT)).left_0().right_0().flex().justify_center().child(
+            div().absolute().bottom(len(failure_bottom)).left_0().right_0().flex().justify_center().child(
                 div()
-                    .max_w(len(MENU_WIDTH))
-                    .truncate()
+                    .id("failure")
+                    .debug_selector(|| "failure".into())
+                    // It stays while it is being read.
+                    .on_hover(cx.listener(|canvas, over: &bool, window, cx| canvas.hold_failure(*over, window, cx)))
+                    // What went wrong is in the message's end as often as its start.
+                    .max_w(len(toolbar::FIELD_WIDTH))
+                    .line_clamp(3)
                     .px(len(space::XS))
                     .py(len(space::XXS))
                     .rounded(len(style::RADII.s))
@@ -144,11 +154,16 @@ fn ask_button(thinking: &Thinking, ready: bool, compact: bool, t: &Colors, cx: &
     let running = thinking.is_running();
     let on_click = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.toggle_ask_field(window, cx);
     let live = ready && !running;
-    let button = if live { control("ask-claude", t, cx, on_click) } else { pressable("ask-claude", t, cx, on_click).cursor_default() };
+    let button = if live {
+        control("ask-claude", t, cx, on_click)
+    } else {
+        // It does nothing now, so it does not give under a press either.
+        pressable("ask-claude", t, cx, on_click).cursor_default().active(|el| el.top(len(0.)))
+    };
     let ink = if ready { t.neutral_10 } else { t.neutral_7 };
     let mark = div().flex_none().child(icon(ICON_SPARKLE, ink).size(len(DOCK_ICON)));
     let mark = if running {
-        mark.with_animation("ask-claude-pulse", motion::pulse(), |el, t| el.opacity(1.0 - (1.0 - style::DIM_OPACITY) * t)).into_any_element()
+        mark.with_animation("ask-claude-pulse", motion::pulse(), |el, t| el.opacity(1.0 - (1.0 - style::PULSE_OPACITY) * t)).into_any_element()
     } else {
         mark.into_any_element()
     };

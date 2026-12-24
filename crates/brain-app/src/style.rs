@@ -102,8 +102,13 @@ pub const MENU_ROW_RADIUS: f32 = 6.0;
 pub const DROP_LINE: f32 = 2.0;
 /// How solid a block's preview is while it is dragged.
 pub const DRAG_OPACITY: f32 = 0.8;
-/// How solid a node or edge stays while it is out of the spotlight.
-pub const DIM_OPACITY: f32 = 0.25;
+/// How solid a node or edge stays while it is out of the spotlight: set back,
+/// but still a card on the page, whose gray is close to the cards' white.
+pub const DIM_OPACITY: f32 = 0.4;
+/// How solid a control that cannot be used is.
+pub const DISABLED_OPACITY: f32 = 0.5;
+/// The faintest point of Ask Claude's pulse.
+pub const PULSE_OPACITY: f32 = 0.25;
 
 /// A body text style: size and its paired line height. Letter spacing is
 /// part of the theme but GPUI has no tracking control.

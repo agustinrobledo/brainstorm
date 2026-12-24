@@ -88,6 +88,7 @@ pub fn render(tool: Tool, last_form: Form, flyout: bool, c: &Colors, cx: &mut Co
         .when(!flyout, |el| el.tooltip(toolbar::tooltip("Shapes", None, c)))
         // Points up, where the list opens.
         .child(icon(ICON_CARET_DOWN, c.neutral_7).size(len(CARET)).with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))));
+    let caret = toolbar::shares_tooltip_wait(caret, cx);
     let flyout = flyout.then(|| {
         let forms = Form::ALL.map(|form| slot(Tool::Shape(form), cx).debug_selector(move || format!("tool-{}", form.as_str())));
         toolbar::popover_enter(

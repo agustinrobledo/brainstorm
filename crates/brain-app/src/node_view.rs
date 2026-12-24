@@ -442,7 +442,6 @@ const GROUP_FILL: f32 = 0.05;
 /// A group: a shaded area of the page with its name in a header strip. No
 /// elevation, so the cards it holds stay the surfaces. The selection ring is
 /// the area's own edge, because a shadow would fill it.
-
 fn group_frame(placed: Div, lit: bool, detail: f32, t: &Parts, c: &Colors) -> Div {
     let header = div().h(len(GROUP_HEADER)).flex().items_center().when(detail < 1.0, |el| el.opacity(detail));
     let header = match t.editor {

@@ -3959,3 +3959,79 @@ fn the_ask_claude_button_keeps_its_size_through_its_states(cx: &mut TestAppConte
         assert_eq!(button(&mut b), idle, "the same box while Claude works");
     }
 }
+
+#[gpui::test]
+fn arrange_and_the_lists_open_one_at_a_time(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_keystrokes("secondary-a");
+    let on = |b: &mut Bench, it: &'static str| b.cx.debug_bounds(it).unwrap_or_else(|| panic!("{it} is drawn")).center();
+    let state = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| (c.arrange_open, c.popover));
+    let arrange = on(&mut b, "arrange-button");
+    let inbox = on(&mut b, "inbox-button");
+    b.click(arrange, NONE);
+    assert_eq!(state(&mut b), (true, None));
+    b.click(inbox, NONE);
+    assert_eq!(state(&mut b), (false, Some(Popover::Inbox)));
+    b.click(arrange, NONE);
+    assert_eq!(state(&mut b), (true, None));
+}
+
+#[gpui::test]
+fn escape_closes_an_open_list_before_it_drops_the_tool(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.cx.simulate_keystrokes("n");
+    b.cx.simulate_keystrokes("secondary-i");
+    let state = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| (c.tool, c.popover));
+    assert_eq!(state(&mut b), (Tool::Note, Some(Popover::Inbox)));
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(state(&mut b), (Tool::Note, None));
+    b.cx.simulate_keystrokes("escape");
+    assert_eq!(state(&mut b), (Tool::Select, None));
+}
+
+#[gpui::test]
+fn after_the_first_tooltip_the_next_ones_do_not_wait(cx: &mut TestAppContext) {
+    use crate::toolbar::{TOOLTIP_DELAY, tooltip_delay};
+    let mut b = open(cx, two_notes_only);
+    let on = |b: &mut Bench, it: &'static str| b.cx.debug_bounds(it).unwrap_or_else(|| panic!("{it} is drawn")).center();
+    let delay = |b: &mut Bench| b.cx.update(|_, cx| tooltip_delay(cx));
+    let (inbox, activity) = (on(&mut b, "inbox-button"), on(&mut b, "activity-button"));
+    b.cx.simulate_mouse_move(inbox, None, NONE);
+    b.wait(400);
+    assert_eq!(delay(&mut b), TOOLTIP_DELAY, "the first waits");
+    b.wait(200);
+    assert_eq!(delay(&mut b), Duration::ZERO, "one is up");
+    b.cx.simulate_mouse_move(activity, None, NONE);
+    b.wait(1000);
+    assert_eq!(delay(&mut b), Duration::ZERO, "the next is up, and the last one closing did not end it");
+    b.cx.simulate_mouse_move(at(400., 300.), None, NONE);
+    b.wait(200);
+    assert_eq!(delay(&mut b), Duration::ZERO, "it has only just closed");
+    b.wait(200);
+    assert_eq!(delay(&mut b), TOOLTIP_DELAY, "the bar was left");
+
+    b.cx.simulate_mouse_move(inbox, None, NONE);
+    b.wait(600);
+    b.click(inbox, NONE);
+    assert_eq!(delay(&mut b), TOOLTIP_DELAY, "a press ends it");
+}
+
+#[gpui::test]
+fn a_failure_stays_while_the_pointer_is_on_it(cx: &mut TestAppContext) {
+    let mut b = open(cx, two_notes_only);
+    b.canvas.update_in(b.cx, |c, window, cx| {
+        c.fail("Claude could not be reached".into(), window, cx);
+        cx.notify();
+    });
+    b.wait(50);
+    let message = b.cx.debug_bounds("failure").expect("the message is drawn").center();
+    b.cx.simulate_mouse_move(message, None, NONE);
+    let failed = |b: &mut Bench| b.canvas.read_with(b.cx, |c, _| matches!(c.thinking, Thinking::Failed(_)));
+    b.wait(20_000);
+    assert!(failed(&mut b), "it waits for its reader");
+    b.cx.simulate_mouse_move(at(400., 300.), None, NONE);
+    b.wait(1_000);
+    assert!(failed(&mut b), "it lingers");
+    b.wait(1_500);
+    assert!(!failed(&mut b), "then it goes");
+}

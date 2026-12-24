@@ -8,7 +8,7 @@ use crate::canvas::{Canvas, Popover};
 use crate::style::{
     self, Colors, ICON_CLOCK_COUNTER_CLOCKWISE, ICON_SLIDERS, ICON_TRASH, ICON_TRAY, Typography as _, len, space, text, weight,
 };
-use crate::toolbar::{self, CONTROL_HEIGHT, control, group, icon, shortcut, vertical_separator};
+use crate::toolbar::{self, CONTROL_HEIGHT, group, icon, pressable, shortcut, vertical_separator};
 use crate::{activity, inbox, top_bar, trash};
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, ParentElement as _, Pixels, Size, Stateful,
@@ -88,8 +88,11 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
     ),
 ];
 
-/// Four square controls and a separator, with the gaps between them.
-pub const WIDTH: f32 = CONTROL_HEIGHT * 4. + space::XXS + space::XXS * 4. + space::XXS * 2.;
+/// Four square controls and a separator, edge to edge.
+pub const WIDTH: f32 = CONTROL_HEIGHT * 4. + space::XXS;
+/// Room between a button's edge and its fill. The buttons touch, so the
+/// pointer never falls between two of them; this keeps their fills apart.
+const FILL_INSET: f32 = 3.;
 /// How wide the lists are.
 const LIST_WIDTH: f32 = 400.;
 
@@ -100,15 +103,27 @@ fn tray(
     open: bool,
     c: &Colors,
     cx: &mut Context<Canvas>,
+    mark: Div,
     on_click: impl Fn(&mut Canvas, &mut Window, &mut Context<Canvas>) + 'static,
 ) -> Stateful<Div> {
-    control(id, c, cx, on_click)
+    let hover = c.neutral_3;
+    pressable(id, c, cx, on_click)
+        .group(id)
         .debug_selector(move || format!("{id}-button"))
         .size(len(CONTROL_HEIGHT))
-        .p(len(0.))
-        .justify_center()
+        .p(len(FILL_INSET))
+        .child(
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(len(style::RADII.s - FILL_INSET))
+                .when(open, |el| el.bg(hover))
+                .group_hover(id, move |el| el.bg(hover))
+                .child(mark),
+        )
         // Open, its list is where the tooltip would be.
-        .when(open, |el| el.bg(c.neutral_3))
         .when(!open, |el| el.tooltip(toolbar::tooltip(label, keys, c)))
 }
 
@@ -142,7 +157,8 @@ fn badge(count: usize, c: &Colors) -> Div {
         .child(if count > 99 { "99+".to_owned() } else { count.to_string() })
 }
 
-/// The buttons, for the title bar to place.
+/// The buttons, for the title bar to place: a bar as tall as the search field
+/// beside it and with its corners, so the two share one line.
 pub fn buttons(canvas: &Canvas, cx: &mut Context<Canvas>) -> Div {
     let c = style::on_tools(&style::colors(cx));
     let open = |which: Popover| canvas.popover == Some(which);
@@ -152,23 +168,22 @@ pub fn buttons(canvas: &Canvas, cx: &mut Context<Canvas>) -> Div {
     group(&c)
         .relative()
         .flex_none()
+        .p(len(0.))
+        .gap(len(0.))
+        .rounded(len(style::RADII.s))
         .child(gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().inset_0())
         .child(
-            tray("inbox", "Inbox", Some("⌘I"), open(Popover::Inbox), &c, cx, |canvas, _, cx| canvas.toggle_inbox(cx))
-                .child(dotted(ICON_TRAY, false, &c).when(count > 0, |el| el.child(badge(count, &c)))),
+            tray("inbox", "Inbox", Some("⌘I"), open(Popover::Inbox), &c, cx, dotted(ICON_TRAY, false, &c).when(count > 0, |el| el.child(badge(count, &c))), |canvas, _, cx| canvas.toggle_inbox(cx)),
         )
         .child(
-            tray("activity", "Activity", None, open(Popover::Activity), &c, cx, |canvas, _, cx| canvas.toggle_activity(cx))
-                .child(dotted(ICON_CLOCK_COUNTER_CLOCKWISE, canvas.activity_unseen, &c)),
+            tray("activity", "Activity", None, open(Popover::Activity), &c, cx, dotted(ICON_CLOCK_COUNTER_CLOCKWISE, canvas.activity_unseen, &c), |canvas, _, cx| canvas.toggle_activity(cx)),
         )
         .child(
-            tray("trash", "Trash", None, open(Popover::Trash), &c, cx, |canvas, _, cx| canvas.toggle_trash(cx))
-                .child(dotted(ICON_TRASH, false, &c)),
+            tray("trash", "Trash", None, open(Popover::Trash), &c, cx, dotted(ICON_TRASH, false, &c), |canvas, _, cx| canvas.toggle_trash(cx)),
         )
         .child(vertical_separator(&c))
         .child(
-            tray("settings", "Settings", Some("⌘,"), false, &c, cx, |canvas, _, cx| canvas.toggle_settings(cx))
-                .child(dotted(ICON_SLIDERS, update_waiting, &c)),
+            tray("settings", "Settings", Some("⌘,"), false, &c, cx, dotted(ICON_SLIDERS, update_waiting, &c), |canvas, _, cx| canvas.toggle_settings(cx)),
         )
 }
 
