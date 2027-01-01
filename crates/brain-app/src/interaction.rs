@@ -1,8 +1,8 @@
 use crate::align::Guide;
-use crate::camera::World;
+use crate::camera::{World, union};
 use crate::minimap::Map;
 use crate::tools::Tool;
-use brain_core::{Form, GROUP_HEADER, Node, NodeId, NodeKind, Rect};
+use brain_core::{Form, GROUP_HEADER, Node, NodeId, NodeKind, Rect, group_rect_around};
 use gpui::{Pixels, Point};
 use std::collections::BTreeSet;
 
@@ -101,6 +101,55 @@ pub fn drag_set(nodes: &[Node], selection: &BTreeSet<NodeId>) -> BTreeSet<NodeId
         })
         .map(|n| n.id.clone())
         .collect()
+}
+
+/// What letting go of a drag would do to the group under the pointer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Landing {
+    /// The group the dragged nodes join.
+    pub group: NodeId,
+    /// The frames that grow and what they become, the joined group's first.
+    /// Empty when everything already fits.
+    pub grown: Vec<(NodeId, Rect)>,
+    /// Nodes not in hand that a grown frame newly takes in.
+    pub joining: BTreeSet<NodeId>,
+}
+
+/// Where a drop of `dragged` with the pointer at `p` lands: in the smallest
+/// group under the pointer that is not itself in hand. A frame that does not
+/// hold all of it grows around it, and so do the groups around that frame.
+pub fn landing(nodes: &[Node], dragged: &BTreeSet<NodeId>, p: World) -> Option<Landing> {
+    let area = |n: &Node| n.rect.w * n.rect.h;
+    let target = nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Group && !dragged.contains(&n.id) && contains(n.rect, p))
+        .min_by(|a, b| area(a).total_cmp(&area(b)))?;
+    let mut frames: Vec<&Node> = nodes.iter().filter(|g| g.frames(target) && !dragged.contains(&g.id)).collect();
+    frames.sort_by(|a, b| area(a).total_cmp(&area(b)));
+    frames.insert(0, target);
+
+    let mut inside: Vec<Rect> = nodes.iter().filter(|n| dragged.contains(&n.id)).map(|n| n.rect).collect();
+    let mut grown = Vec::new();
+    for frame in &frames {
+        let needed = group_rect_around(&inside)?;
+        let fits = inside.iter().all(|r| frame.rect.encloses(*r));
+        let rect = if fits { frame.rect } else { union(frame.rect, needed) };
+        if !fits {
+            grown.push((frame.id.clone(), rect));
+        }
+        inside = vec![rect];
+    }
+    let joining = nodes
+        .iter()
+        .filter(|n| !dragged.contains(&n.id) && !grown.iter().any(|(id, _)| *id == n.id))
+        .filter(|n| {
+            grown.iter().any(|(id, rect)| {
+                rect.encloses(n.rect) && frames.iter().any(|f| f.id == *id && !f.rect.encloses(n.rect))
+            })
+        })
+        .map(|n| n.id.clone())
+        .collect();
+    Some(Landing { group: target.id.clone(), grown, joining })
 }
 
 /// Where a press takes hold of the node. A group is held by its header strip
@@ -286,6 +335,86 @@ mod tests {
             resized(&NodeKind::Group, origin, -900., -900.),
             Rect { w: MIN_NODE_SIZE.0, h: MIN_NODE_SIZE.1, ..origin }
         );
+    }
+
+    fn land(nodes: &[Node], dragged: &[&str], x: f32, y: f32) -> Option<Landing> {
+        landing(nodes, &ids(dragged), World { x, y })
+    }
+
+    #[test]
+    fn a_drop_lands_in_the_smallest_group_under_the_pointer_that_is_not_in_hand() {
+        let nodes = [
+            group("outer", 0., 0., 1000., 800.),
+            group("inner", 50., 100., 400., 300.),
+            node("card", 100., 200.),
+        ];
+        let at = |dragged: &[&str], x, y| land(&nodes, dragged, x, y).map(|l| l.group);
+        assert_eq!(at(&["card"], 150., 250.), Some(id("inner")));
+        assert_eq!(at(&["card"], 150., 110.), Some(id("inner")), "the header counts");
+        assert_eq!(at(&["card"], 800., 600.), Some(id("outer")));
+        assert_eq!(at(&["card"], 1200., 250.), None);
+        assert_eq!(at(&["inner", "card"], 150., 110.), Some(id("outer")));
+        assert_eq!(at(&["outer", "inner", "card"], 150., 110.), None);
+    }
+
+    #[test]
+    fn a_frame_stays_as_it_is_when_the_drop_fits_even_at_its_edge() {
+        let nodes = [group("g", 0., 0., 600., 400.), node("card", 400., 300.)];
+        let l = land(&nodes, &["card"], 450., 350.).unwrap();
+        assert_eq!((l.grown, l.joining), (vec![], ids(&[])));
+    }
+
+    #[test]
+    fn a_frame_grows_on_the_side_a_drop_sticks_out_of() {
+        // Padding is 24 on the sides and bottom, 56 on top.
+        let grown = |x, y, px, py| {
+            let nodes = [group("g", 0., 0., 600., 400.), node("card", x, y)];
+            land(&nodes, &["card"], px, py).unwrap().grown
+        };
+        let to = |x, y, w, h| vec![(id("g"), Rect { x, y, w, h })];
+        assert_eq!(grown(500., 200., 550., 250.), to(0., 0., 724., 400.));
+        assert_eq!(grown(-100., 200., 50., 250.), to(-124., 0., 724., 400.));
+        assert_eq!(grown(200., 350., 250., 380.), to(0., 0., 600., 474.));
+        assert_eq!(grown(200., -50., 250., 20.), to(0., -106., 600., 506.));
+    }
+
+    #[test]
+    fn everything_in_hand_joins_the_group_under_the_pointer() {
+        let nodes = [group("g", 0., 0., 600., 400.), node("a", 100., 100.), node("b", 900., 100.)];
+        let l = land(&nodes, &["a", "b"], 150., 150.).unwrap();
+        assert_eq!(l.grown, [(id("g"), Rect { x: 0., y: 0., w: 1124., h: 400. })]);
+    }
+
+    #[test]
+    fn the_groups_around_a_grown_one_grow_to_keep_framing_it() {
+        let nodes = [
+            group("outer", 0., 0., 700., 600.),
+            group("inner", 50., 100., 600., 400.),
+            node("card", 600., 200.),
+        ];
+        let l = land(&nodes, &["card"], 640., 250.).unwrap();
+        assert_eq!(
+            l.grown,
+            [
+                (id("inner"), Rect { x: 50., y: 100., w: 774., h: 400. }),
+                (id("outer"), Rect { x: 0., y: 0., w: 848., h: 600. }),
+            ]
+        );
+        assert_eq!(l.joining, ids(&[]), "a group that grew does not join anything");
+    }
+
+    #[test]
+    fn a_grown_frame_takes_in_what_it_newly_encloses_and_not_what_it_only_covers() {
+        let nodes = [
+            group("g", 0., 0., 600., 400.),
+            node("already", 50., 100.),
+            node("whole", 610., 60.),
+            node("partly", 700., 250.),
+            node("card", 590., 200.),
+        ];
+        // Grown to a right edge of 590 + 200 + 24 = 814.
+        let l = land(&nodes, &["card"], 595., 250.).unwrap();
+        assert_eq!(l.joining, ids(&["whole"]));
     }
 
     fn id(s: &str) -> NodeId {
