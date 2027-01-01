@@ -8,7 +8,7 @@ use crate::history::{History, Step};
 use crate::trip::{self, Trip};
 use crate::editor::{Editor, Field};
 use crate::interaction::{
-    Hit, Interaction, MIN_SHAPE_SIZE, MIN_NODE_SIZE, drag_set, hit_test, marquee_hits, rect_between, resized,
+    Hit, Interaction, Landing, MIN_SHAPE_SIZE, MIN_NODE_SIZE, drag_set, hit_test, landing, marquee_hits, rect_between, resized,
 };
 use crate::tools::Tool;
 use crate::selection_bar;
@@ -2526,7 +2526,7 @@ impl Canvas {
             .map(|n| (n.id.clone(), n.rect))
             .collect();
         self.interaction =
-            Interaction::DraggingNodes { start: p, origins, pressed: id, moved: false, guides: Vec::new() };
+            Interaction::DraggingNodes { start: p, pointer: p, origins, pressed: id, moved: false, guides: Vec::new() };
     }
 
     /// The canvas's own move listener: only while no gesture is live. A live
@@ -2639,12 +2639,13 @@ impl Canvas {
                     self.camera = to;
                 }
             }
-            Interaction::DraggingNodes { start, origins, moved, guides, .. } => {
+            Interaction::DraggingNodes { start, pointer, origins, moved, guides, .. } => {
                 let (mut dx, mut dy) = (p.x - start.x, p.y - start.y);
                 if !*moved && dx.hypot(dy) * zoom < DRAG_THRESHOLD {
                     return;
                 }
                 *moved = true;
+                *pointer = p;
                 guides.clear();
                 // Snaps to what is on screen; ⌃ moves freely.
                 if !event.modifiers.control
@@ -2696,20 +2697,31 @@ impl Canvas {
         self.finish_interaction(p, window, cx);
     }
 
+    /// What dropping the nodes in hand now would do to a group, once they
+    /// have moved. Worked out from the board as it is, so a group Claude
+    /// changes or deletes during the drag counts as it now stands.
+    fn landing(&self) -> Option<Landing> {
+        let Interaction::DraggingNodes { pointer, origins, moved: true, .. } = &self.interaction else { return None };
+        let dragged = origins.iter().map(|(id, _)| id.clone()).collect();
+        landing(&self.graph.nodes, &dragged, *pointer)
+    }
+
     /// Ends the live gesture and writes its result through to the store.
     fn finish_interaction(&mut self, p: World, window: &mut Window, cx: &mut Context<Self>) {
         self.edge_pan = None;
         self.gesture_pointer = None;
+        let landing = self.landing();
         match std::mem::replace(&mut self.interaction, Interaction::Idle) {
             Interaction::Idle | Interaction::Panning { .. } | Interaction::Marquee { .. } | Interaction::Steering { .. } => {}
             Interaction::DraggingNodes { origins, moved: true, .. } => {
-                let moved: Vec<(NodeId, Rect)> = origins
+                let mut moved: Vec<(NodeId, Rect)> = origins
                     .into_iter()
                     .filter_map(|(id, _)| {
                         let rect = self.node(&id)?.rect;
                         Some((id, rect))
                     })
                     .collect();
+                moved.extend(landing.into_iter().flat_map(|l| l.grown));
                 let ids: Vec<NodeId> = moved.iter().map(|(id, _)| id.clone()).collect();
                 self.record(&ids, window, cx, |store| {
                     moved.iter().try_for_each(|(id, rect)| store.set_rect(id, *rect)).map(|_| vec![])

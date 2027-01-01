@@ -15,6 +15,8 @@ pub enum Interaction {
     },
     DraggingNodes {
         start: World,
+        /// Where the pointer last was; the group under it is the one a drop joins.
+        pointer: World,
         origins: Vec<(NodeId, Rect)>,
         /// A press that never moves collapses the selection to this node on release.
         pressed: NodeId,
