@@ -122,7 +122,7 @@ fn painted(form: Form, fill_color: Hsla, hue: f32, lit: bool, dimmed: bool, glow
 /// every card. The title sits centered; while it is edited its input takes
 /// the same place.
 pub fn render(node: &Node, form: Form, bounds: Bounds<Pixels>, chrome: &Chrome, editor: Option<&Editor>, c: &Colors) -> AnyElement {
-    let lit = chrome.selected || chrome.connect_target;
+    let lit = chrome.selected || chrome.target;
     let dimmed = chrome.dimmed;
     let hue = style::hue_of(node);
     let fill_color = style::sticky(node, c);

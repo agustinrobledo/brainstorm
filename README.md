@@ -48,7 +48,7 @@ To publish a version, bump `version` in `crates/brain-app/Cargo.toml` and push a
 - Drag a node to move it. Shift-click adds to the selection, dragging on empty space draws a marquee.
 - Drag a node's bottom-right corner to resize its width. Height follows the text, up to a cap, and a faded last line marks a clipped note.
 - Drag the dot on a node's right edge onto another node to connect them, or press Cmd+L with two selected. Click a connection to pick it: Backspace removes it, Enter or a double-click labels it.
-- Cmd+G groups the selection in a titled frame. Drag the header to move the frame and everything inside it. Deleting a group keeps its contents.
+- Cmd+G groups the selection in a titled frame. Drag the header to move the frame and everything inside it. Drag a card onto a group to add it: the group lights up, and its frame grows if the card does not fit. Deleting a group keeps its contents.
 - A dragged node snaps to the edges and centers of the nodes around it, with a guide showing the line; hold Ctrl to move freely. With two or more selected, Arrange lines them up or spaces them evenly, and Option+Cmd+arrows align their edges.
 
 ### Navigating

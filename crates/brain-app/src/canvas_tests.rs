@@ -1597,6 +1597,154 @@ fn a_group_made_before_its_note_was_fitted_still_frames_it(cx: &mut TestAppConte
     assert_eq!(group.rect.y + group.rect.h, note.rect.y + note.rect.h + brain_core::GROUP_PAD);
 }
 
+const FREE: Modifiers = Modifiers { control: true, ..NONE };
+
+/// `framed_pair` and a loose note C to the right of the frame.
+fn pair_and_loose(store: &Store) -> (NodeId, NodeId, NodeId) {
+    let (a, _, frame) = framed_pair(store);
+    let c = store.create_note("C", "", Some((900., 300.))).unwrap().id;
+    (a, frame, c)
+}
+
+#[gpui::test]
+fn a_card_dropped_half_out_of_a_group_joins_it_and_one_undo_takes_both_back(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(pair_and_loose(s)));
+    let (_, frame, c) = ids.unwrap();
+
+    drag_with(&mut b, at(950., 330.), at(750., 330.), FREE);
+    assert_eq!(stored_rect(&b, &c), (700., 300., 280., 68.));
+    assert_eq!(stored_rect(&b, &frame), (76., 244., 928., 148.));
+
+    b.cx.simulate_keystrokes("secondary-z");
+    assert_eq!(stored_rect(&b, &c), (900., 300., 280., 68.));
+    assert_eq!(stored_rect(&b, &frame), (76., 244., 728., 148.));
+
+    b.cx.simulate_keystrokes("secondary-shift-z");
+    drag_with(&mut b, at(300., 260.), at(300., 360.), FREE);
+    assert_eq!(stored_rect(&b, &c), (700., 400., 280., 68.), "it moves with its group");
+}
+
+#[gpui::test]
+fn passing_over_a_group_or_leaving_it_does_not_change_its_frame(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(pair_and_loose(s)));
+    let (a, frame, _) = ids.unwrap();
+    let before = stored_rect(&b, &frame);
+
+    b.press(at(950., 330.), NONE, 1);
+    b.cx.simulate_mouse_move(at(750., 330.), MouseButton::Left, FREE);
+    b.cx.simulate_mouse_move(at(750., 700.), MouseButton::Left, FREE);
+    b.release(at(750., 700.));
+    assert_eq!(stored_rect(&b, &frame), before);
+
+    // Just past the bottom edge: the card still overlaps the frame.
+    drag_with(&mut b, at(150., 330.), at(150., 400.), FREE);
+    assert_eq!(stored_rect(&b, &a), (100., 370., 280., 68.));
+    assert_eq!(stored_rect(&b, &frame), before);
+}
+
+#[gpui::test]
+fn clicking_a_card_that_pokes_out_of_a_group_leaves_the_frame_alone(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        let (a, _, frame) = framed_pair(s);
+        s.set_rect(&a, Rect { x: 100., y: 350., w: 280., h: 68. }).unwrap();
+        ids = Some(frame);
+    });
+    let frame = ids.unwrap();
+    b.click(at(150., 380.), NONE);
+    assert_eq!(stored_rect(&b, &frame), (76., 244., 728., 148.));
+}
+
+#[gpui::test]
+fn a_drop_finds_its_group_on_a_zoomed_canvas(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(pair_and_loose(s)));
+    let (_, frame, _) = ids.unwrap();
+    b.canvas.update(b.cx, |c, _| c.camera.zoom = 0.5);
+    let on = |b: &mut Bench, x, y| b.canvas.read_with(b.cx, |c, _| c.camera.to_screen(World { x, y }));
+    let (from, to) = (on(&mut b, 950., 330.), on(&mut b, 750., 330.));
+    drag_with(&mut b, from, to, FREE);
+    assert_eq!(stored_rect(&b, &frame), (76., 244., 928., 148.));
+}
+
+#[gpui::test]
+fn a_drop_on_a_group_deleted_meanwhile_only_moves_the_card(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| ids = Some(pair_and_loose(s)));
+    let (_, frame, c) = ids.unwrap();
+    b.press(at(950., 330.), NONE, 1);
+    b.cx.simulate_mouse_move(at(750., 330.), MouseButton::Left, FREE);
+    b.other.delete_node(&frame).unwrap();
+    b.wait(1000);
+    b.release(at(750., 330.));
+    assert_eq!(stored_rect(&b, &c), (700., 300., 280., 68.));
+    assert_eq!(b.titles(), ["A", "B", "C"]);
+}
+
+#[gpui::test]
+fn a_group_lights_up_while_a_card_is_over_it_with_what_would_join(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        let (a, frame, c) = pair_and_loose(s);
+        // Small enough to end up whole inside the grown frame, which ends at 1004.
+        let near = s.create_group("Near", Rect { x: 820., y: 250., w: 160., h: 80. }).unwrap().id;
+        ids = Some((a, frame, c, near));
+    });
+    let (a, frame, c, near) = ids.unwrap();
+    let targets = |b: &mut Bench| {
+        b.canvas.read_with(b.cx, |canvas, _| {
+            let landing = canvas.landing();
+            [&a, &frame, &c, &near].map(|id| canvas.is_target(id, landing.as_ref()))
+        })
+    };
+
+    b.press(at(1050., 350.), NONE, 1);
+    assert_eq!(targets(&mut b), [false; 4], "a press is not a drag yet");
+    b.cx.simulate_mouse_move(at(1050., 600.), MouseButton::Left, FREE);
+    assert_eq!(targets(&mut b), [false; 4]);
+    assert_eq!(spotlit(&mut b).unwrap(), ["C"]);
+
+    // C ends up at x 650 to 930 with the pointer at 800, inside the frame.
+    b.cx.simulate_mouse_move(at(800., 350.), MouseButton::Left, FREE);
+    assert_eq!(targets(&mut b), [false, true, false, false], "Near ends past the new edge, 954");
+    let mut lit = spotlit(&mut b).unwrap();
+    lit.sort();
+    assert_eq!(lit, ["A", "B", "C", "Pair"]);
+
+    b.cx.simulate_mouse_move(at(1050., 600.), MouseButton::Left, FREE);
+    assert_eq!(targets(&mut b), [false; 4], "it goes out when the pointer leaves");
+    b.release(at(1050., 600.));
+
+    // Held nearer its left edge, C reaches 980 and the frame 1004: Near joins.
+    b.press(at(920., 600.), NONE, 1);
+    b.cx.simulate_mouse_move(at(720., 350.), MouseButton::Left, FREE);
+    assert_eq!(targets(&mut b), [false, true, false, true]);
+    assert!(spotlit(&mut b).unwrap().contains(&"Near".to_owned()));
+    b.release(at(720., 350.));
+    assert_eq!(targets(&mut b), [false; 4], "nothing stays lit after the drop");
+}
+
+#[gpui::test]
+fn nudging_cards_of_two_groups_together_leaves_both_frames_alone(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        s.create_note("A", "", Some((100., 300.))).unwrap();
+        let bb = s.create_note("B", "", Some((700., 300.))).unwrap().id;
+        let x = s.create_group("X", Rect { x: 76., y: 244., w: 328., h: 148. }).unwrap().id;
+        let y = s.create_group("Y", Rect { x: 676., y: 244., w: 328., h: 148. }).unwrap().id;
+        ids = Some((bb, x, y));
+    });
+    let (bb, x, y) = ids.unwrap();
+    b.click(at(150., 330.), NONE);
+    b.click(at(750., 330.), SHIFT);
+    drag_with(&mut b, at(150., 330.), at(150., 340.), FREE);
+    assert_eq!(stored_rect(&b, &bb), (700., 310., 280., 68.), "both moved");
+    assert_eq!(stored_rect(&b, &x), (76., 244., 328., 148.));
+    assert_eq!(stored_rect(&b, &y), (676., 244., 328., 148.));
+}
+
 fn zen(b: &mut Bench) -> &'static str {
     b.canvas.read_with(b.cx, |c, _| match c.zen {
         Zen::Closed => "closed",
