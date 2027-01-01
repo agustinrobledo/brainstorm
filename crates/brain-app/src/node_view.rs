@@ -26,7 +26,8 @@ use std::path::Path;
 
 pub struct Chrome {
     pub selected: bool,
-    pub connect_target: bool,
+    /// Letting go now would connect to this node, or put what is dragged in this group.
+    pub target: bool,
     pub dimmed: bool,
     /// Claude is reading this card: it glows.
     pub reading: bool,
@@ -305,7 +306,7 @@ pub fn render(
     cx: &mut Context<Canvas>,
 ) -> AnyElement {
     let c = style::colors(cx);
-    let lit = chrome.selected || chrome.connect_target;
+    let lit = chrome.selected || chrome.target;
     let placed = div()
         .absolute()
         .left(bounds.origin.x)

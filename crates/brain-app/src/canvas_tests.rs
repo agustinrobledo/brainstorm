@@ -1683,6 +1683,49 @@ fn a_drop_on_a_group_deleted_meanwhile_only_moves_the_card(cx: &mut TestAppConte
     assert_eq!(b.titles(), ["A", "B", "C"]);
 }
 
+#[gpui::test]
+fn a_group_lights_up_while_a_card_is_over_it_with_what_would_join(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        let (a, frame, c) = pair_and_loose(s);
+        // Small enough to end up whole inside the grown frame, which ends at 1004.
+        let near = s.create_group("Near", Rect { x: 820., y: 250., w: 160., h: 80. }).unwrap().id;
+        ids = Some((a, frame, c, near));
+    });
+    let (a, frame, c, near) = ids.unwrap();
+    let targets = |b: &mut Bench| {
+        b.canvas.read_with(b.cx, |canvas, _| {
+            let landing = canvas.landing();
+            [&a, &frame, &c, &near].map(|id| canvas.is_target(id, landing.as_ref()))
+        })
+    };
+
+    b.press(at(1050., 350.), NONE, 1);
+    assert_eq!(targets(&mut b), [false; 4], "a press is not a drag yet");
+    b.cx.simulate_mouse_move(at(1050., 600.), MouseButton::Left, FREE);
+    assert_eq!(targets(&mut b), [false; 4]);
+    assert_eq!(spotlit(&mut b).unwrap(), ["C"]);
+
+    // C ends up at x 650 to 930 with the pointer at 800, inside the frame.
+    b.cx.simulate_mouse_move(at(800., 350.), MouseButton::Left, FREE);
+    assert_eq!(targets(&mut b), [false, true, false, false], "Near ends past the new edge, 954");
+    let mut lit = spotlit(&mut b).unwrap();
+    lit.sort();
+    assert_eq!(lit, ["A", "B", "C", "Pair"]);
+
+    b.cx.simulate_mouse_move(at(1050., 600.), MouseButton::Left, FREE);
+    assert_eq!(targets(&mut b), [false; 4], "it goes out when the pointer leaves");
+    b.release(at(1050., 600.));
+
+    // Held nearer its left edge, C reaches 980 and the frame 1004: Near joins.
+    b.press(at(920., 600.), NONE, 1);
+    b.cx.simulate_mouse_move(at(720., 350.), MouseButton::Left, FREE);
+    assert_eq!(targets(&mut b), [false, true, false, true]);
+    assert!(spotlit(&mut b).unwrap().contains(&"Near".to_owned()));
+    b.release(at(720., 350.));
+    assert_eq!(targets(&mut b), [false; 4], "nothing stays lit after the drop");
+}
+
 fn zen(b: &mut Bench) -> &'static str {
     b.canvas.read_with(b.cx, |c, _| match c.zen {
         Zen::Closed => "closed",

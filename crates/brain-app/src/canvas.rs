@@ -2706,6 +2706,15 @@ impl Canvas {
         landing(&self.graph.nodes, &dragged, *pointer)
     }
 
+    /// Whether the node wears the edge of something a gesture would land on:
+    /// the far end of a connection, the group a drop joins, or a node its
+    /// grown frame takes in.
+    fn is_target(&self, id: &NodeId, landing: Option<&Landing>) -> bool {
+        let connecting = matches!(self.interaction, Interaction::Connecting { .. });
+        connecting && self.hovered.as_ref() == Some(id)
+            || landing.is_some_and(|l| l.group == *id || l.joining.contains(id))
+    }
+
     /// Ends the live gesture and writes its result through to the store.
     fn finish_interaction(&mut self, p: World, window: &mut Window, cx: &mut Context<Self>) {
         self.edge_pan = None;
@@ -2837,6 +2846,11 @@ impl Canvas {
             })
             .collect();
         lit.extend(neighbors);
+        // Where a drop lands is in focus too, but not what it connects to.
+        if let Some(landing) = self.landing() {
+            lit.extend(drag_set(&self.graph.nodes, &BTreeSet::from([landing.group])));
+            lit.extend(landing.joining);
+        }
         Some(lit)
     }
 
@@ -3156,6 +3170,7 @@ impl Render for Canvas {
             .map(|(n, bounds)| (n.clone(), bounds))
             .collect();
         let connecting = matches!(self.interaction, Interaction::Connecting { .. });
+        let landing = self.landing();
         let spotlight = self.spotlight();
         let mut cards = Vec::with_capacity(visible.len());
         let mut handles = Vec::new();
@@ -3172,7 +3187,7 @@ impl Render for Canvas {
             let chrome = Chrome {
                 hide_title: self.trip.as_ref().is_some_and(|t| t.carries_text() && t.to == node.id),
                 selected: self.selection.contains(&node.id),
-                connect_target: connecting && self.hovered.as_ref() == Some(&node.id),
+                target: self.is_target(&node.id, landing.as_ref()),
                 dimmed: spotlight.as_ref().is_some_and(|s| !s.contains(&node.id)),
                 reading: self.thinking.reads(&node.id),
                 fresh: self.fresh_look(node, cx),
@@ -3204,7 +3219,7 @@ impl Render for Canvas {
             let look = zen::Look { ring: self.page_ring(&editor.id, look.ring), ..look };
             // The card as the canvas draws it, laid on the sheet while it is near the card.
             let face = zen::shows_face(look.openness).then(|| {
-                let chrome = Chrome { selected: false, connect_target: false, hide_title: false, dimmed: false, reading: false, fresh: Fresh::No, detail: 1.0, missing: false };
+                let chrome = Chrome { selected: false, target: false, hide_title: false, dimmed: false, reading: false, fresh: Fresh::No, detail: 1.0, missing: false };
                 let at = Bounds::new(point(px(0.), px(0.)), card.size);
                 node_view::render(node, at, chrome, None, &self.layouts[&node.id].1, cx)
             });
@@ -3263,6 +3278,13 @@ impl Render for Canvas {
                 .collect(),
             _ => Vec::new(),
         };
+
+        // The frames a drop would grow, at the size they would take.
+        let growing: Vec<_> = landing
+            .iter()
+            .flat_map(|l| &l.grown)
+            .map(|(_, rect)| crate::shape::ghost(None, camera.rect_to_screen(*rect), &c))
+            .collect();
 
         let marquee = match &self.interaction {
             Interaction::Marquee { start, current, .. } => {
@@ -3440,6 +3462,7 @@ impl Render for Canvas {
             .children(far_labels)
             .children(handles)
             .children(guides)
+            .children(growing)
             .children(marquee)
             .children(placing)
             .when(self.graph.nodes.is_empty(), |el| {
