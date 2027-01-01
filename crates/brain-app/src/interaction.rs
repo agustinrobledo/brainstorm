@@ -117,10 +117,18 @@ pub struct Landing {
     pub joining: BTreeSet<NodeId>,
 }
 
-/// Where a drop of `dragged` with the pointer at `p` lands: in the smallest
-/// group under the pointer that is not itself in hand. A frame that does not
-/// hold all of it grows around it, and so do the groups around that frame.
-pub fn landing(nodes: &[Node], dragged: &BTreeSet<NodeId>, p: World) -> Option<Landing> {
+/// How far past a frame's edge, in world units, still counts as on it:
+/// snapping to the edge can land a rounding error outside.
+const EDGE_SLACK: f32 = 0.5;
+
+/// Where a drop with the pointer at `p` lands: in the smallest group under the
+/// pointer that is not itself in hand. A frame that does not hold all of the
+/// drop grows around it, and so do the groups around that frame. `origins` are
+/// the dragged nodes where they were picked up, and `pressed` the one held.
+/// While that one only moves within its group, nodes dragged along from
+/// elsewhere do not join: nudging cards of two groups leaves both as they are.
+pub fn landing(nodes: &[Node], origins: &[(NodeId, Rect)], pressed: &NodeId, p: World) -> Option<Landing> {
+    let dragged: BTreeSet<&NodeId> = origins.iter().map(|(id, _)| id).collect();
     let area = |n: &Node| n.rect.w * n.rect.h;
     let target = nodes
         .iter()
@@ -130,12 +138,25 @@ pub fn landing(nodes: &[Node], dragged: &BTreeSet<NodeId>, p: World) -> Option<L
     frames.sort_by(|a, b| area(a).total_cmp(&area(b)));
     frames.insert(0, target);
 
-    let mut inside: Vec<Rect> = nodes.iter().filter(|n| dragged.contains(&n.id)).map(|n| n.rect).collect();
+    let was_inside = |id: &NodeId| origins.iter().any(|(o, r)| o == id && target.rect.encloses(*r));
+    let within = was_inside(pressed);
+    let mut inside: Vec<Rect> = nodes
+        .iter()
+        .filter(|n| dragged.contains(&n.id) && (!within || was_inside(&n.id)))
+        .map(|n| n.rect)
+        .collect();
     let mut grown = Vec::new();
     for frame in &frames {
         let needed = group_rect_around(&inside)?;
         let fits = inside.iter().all(|r| frame.rect.encloses(*r));
-        let rect = if fits { frame.rect } else { union(frame.rect, needed) };
+        let on_edge = inside.iter().all(|r| outset(frame.rect, EDGE_SLACK).encloses(*r));
+        let rect = if fits {
+            frame.rect
+        } else if on_edge {
+            inside.iter().fold(frame.rect, |rect, r| union(rect, outset(*r, EDGE_SLACK)))
+        } else {
+            union(frame.rect, needed)
+        };
         if !fits {
             grown.push((frame.id.clone(), rect));
         }
@@ -152,6 +173,10 @@ pub fn landing(nodes: &[Node], dragged: &BTreeSet<NodeId>, p: World) -> Option<L
         .map(|n| n.id.clone())
         .collect();
     Some(Landing { group: target.id.clone(), grown, joining })
+}
+
+fn outset(r: Rect, by: f32) -> Rect {
+    Rect { x: r.x - by, y: r.y - by, w: r.w + 2.0 * by, h: r.h + 2.0 * by }
 }
 
 /// Where a press takes hold of the node. A group is held by its header strip
@@ -339,8 +364,42 @@ mod tests {
         );
     }
 
+    /// A drop of `dragged`, held by the first, all carried in from far away.
     fn land(nodes: &[Node], dragged: &[&str], x: f32, y: f32) -> Option<Landing> {
-        landing(nodes, &ids(dragged), World { x, y })
+        let away = Rect { x: -9000., y: -9000., w: 200., h: 100. };
+        let origins: Vec<_> = dragged.iter().map(|n| (id(n), away)).collect();
+        landing(nodes, &origins, &id(dragged[0]), World { x, y })
+    }
+
+    /// A drop of `dragged`, held by the first, all where they were picked up.
+    fn nudge(nodes: &[Node], dragged: &[&str], x: f32, y: f32) -> Option<Landing> {
+        let origins: Vec<_> =
+            nodes.iter().filter(|n| dragged.contains(&n.id.0.as_str())).map(|n| (n.id.clone(), n.rect)).collect();
+        landing(nodes, &origins, &id(dragged[0]), World { x, y })
+    }
+
+    #[test]
+    fn moving_a_card_within_its_group_brings_in_nothing_held_along_with_it() {
+        let nodes = [
+            group("outer", 0., 0., 1000., 800.),
+            group("inner", 50., 100., 400., 300.),
+            group("other", 2000., 0., 400., 300.),
+            node("in-inner", 100., 200.),
+            node("in-outer", 700., 600.),
+            node("in-other", 2050., 100.),
+            node("loose", 1500., 100.),
+        ];
+        let l = nudge(&nodes, &["in-inner", "in-outer", "in-other", "loose"], 150., 250.).unwrap();
+        assert_eq!((l.group, l.grown), (id("inner"), vec![]));
+    }
+
+    #[test]
+    fn a_card_a_rounding_error_past_the_edge_joins_without_the_frame_jumping() {
+        let nodes = [group("g", 0., 0., 600., 400.), node("card", 400.0001, 200.)];
+        let l = land(&nodes, &["card"], 450., 250.).unwrap();
+        let rect = l.grown[0].1;
+        assert!(rect.encloses(nodes[1].rect), "{rect:?}");
+        assert!(rect.w < 601. && rect.h == 400., "{rect:?}");
     }
 
     #[test]

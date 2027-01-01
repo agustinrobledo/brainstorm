@@ -1726,6 +1726,25 @@ fn a_group_lights_up_while_a_card_is_over_it_with_what_would_join(cx: &mut TestA
     assert_eq!(targets(&mut b), [false; 4], "nothing stays lit after the drop");
 }
 
+#[gpui::test]
+fn nudging_cards_of_two_groups_together_leaves_both_frames_alone(cx: &mut TestAppContext) {
+    let mut ids = None;
+    let mut b = open(cx, |s| {
+        s.create_note("A", "", Some((100., 300.))).unwrap();
+        let bb = s.create_note("B", "", Some((700., 300.))).unwrap().id;
+        let x = s.create_group("X", Rect { x: 76., y: 244., w: 328., h: 148. }).unwrap().id;
+        let y = s.create_group("Y", Rect { x: 676., y: 244., w: 328., h: 148. }).unwrap().id;
+        ids = Some((bb, x, y));
+    });
+    let (bb, x, y) = ids.unwrap();
+    b.click(at(150., 330.), NONE);
+    b.click(at(750., 330.), SHIFT);
+    drag_with(&mut b, at(150., 330.), at(150., 340.), FREE);
+    assert_eq!(stored_rect(&b, &bb), (700., 310., 280., 68.), "both moved");
+    assert_eq!(stored_rect(&b, &x), (76., 244., 328., 148.));
+    assert_eq!(stored_rect(&b, &y), (676., 244., 328., 148.));
+}
+
 fn zen(b: &mut Bench) -> &'static str {
     b.canvas.read_with(b.cx, |c, _| match c.zen {
         Zen::Closed => "closed",

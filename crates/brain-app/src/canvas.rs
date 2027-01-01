@@ -2701,9 +2701,8 @@ impl Canvas {
     /// have moved. Worked out from the board as it is, so a group Claude
     /// changes or deletes during the drag counts as it now stands.
     fn landing(&self) -> Option<Landing> {
-        let Interaction::DraggingNodes { pointer, origins, moved: true, .. } = &self.interaction else { return None };
-        let dragged = origins.iter().map(|(id, _)| id.clone()).collect();
-        landing(&self.graph.nodes, &dragged, *pointer)
+        let Interaction::DraggingNodes { pointer, pressed, origins, moved: true, .. } = &self.interaction else { return None };
+        landing(&self.graph.nodes, origins, pressed, *pointer)
     }
 
     /// Whether the node wears the edge of something a gesture would land on:
